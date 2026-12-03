@@ -14,10 +14,14 @@ pub(super) async fn connect_and_register(
 
     // Step 1: Connect with hard timeout. Without this, a black-holed route
     // can leave us hung in DNS/TCP/TLS forever. Disable Nagle so small
-    // replies do not wait for earlier data to be acknowledged.
+    // replies do not wait for earlier data to be acknowledged, and size the
+    // WS write buffer above one 512 KiB chunk so large frames flush cleanly.
+    let ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .write_buffer_size(1024 * 1024)
+        .read_buffer_size(256 * 1024);
     let ws_stream = match tokio::time::timeout(
         CONNECT_TIMEOUT,
-        connect_async_with_config(ws_url, None, true),
+        connect_async_with_config(ws_url, Some(ws_config), true),
     ).await {
         Ok(Ok((s, _))) => {
             tracing::info!("Connected to Hub");
@@ -101,6 +105,7 @@ pub(super) async fn connect_and_register(
     // the Register payload, and this agent resolves the name specially.
     capabilities.temp_upload = temp_store.is_some();
     capabilities.ai_agents = Some(runtime.ai_agents_capability());
+    capabilities.binary_file_chunks = true;
     let temp_root = temp_store.map(|store| store.root_info());
     let register = AgentMessage::Register {
         agent_id: Some(runtime.stable_agent_id.clone()),

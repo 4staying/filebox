@@ -35,7 +35,7 @@ pub(super) struct ConnectionSession<'a> {
     search_tx: mpsc::Sender<AgentMessage>,
     office_tx: mpsc::Sender<AgentMessage>,
     stats_tx: mpsc::Sender<AgentMessage>,
-    fs_tx: mpsc::Sender<AgentMessage>,
+    fs_tx: mpsc::Sender<Message>,
     temp_tx: mpsc::Sender<AgentMessage>,
     dir_tx: mpsc::Sender<AgentMessage>,
     ai_agents_tx: mpsc::Sender<AgentMessage>,
@@ -62,8 +62,11 @@ impl<'a> ConnectionSession<'a> {
         let (dir_tx, dir_rx) = mpsc::channel(32);
         let (ai_agents_tx, ai_agents_rx) = mpsc::channel(8);
         let (control_tx, control_rx) = mpsc::channel(CONTROL_QUEUE_CAPACITY);
-        let writer = ConnectionWriter(tokio::spawn(run_connection_writer(
-            write, control_rx, vec![search_rx, office_rx, stats_rx, dir_rx, fs_rx, temp_rx, ai_agents_rx],
+        let writer = ConnectionWriter(tokio::spawn(run_connection_writer_with_framed(
+            write,
+            control_rx,
+            vec![fs_rx],
+            vec![search_rx, office_rx, stats_rx, dir_rx, temp_rx, ai_agents_rx],
         )));
         Self {
             runtime, assigned_agent_id, writer, control_tx, search_tx, office_tx,

@@ -33,6 +33,24 @@ impl PendingResponse {
     }
 }
 
+/// Fast-path waiter for binary WebSocket `FileChunk` frames. Stored directly
+/// on `AppState` behind a short `std::sync::Mutex` so the Hub's shared Agent
+/// WS read loop routes incoming binary chunks without awaiting `state.inner`
+/// or touching JSON.
+pub struct PendingBinaryChunk {
+    pub tx: mpsc::Sender<Result<axum::body::Bytes, String>>,
+    pub agent_id: String,
+    pub connection_id: u64,
+}
+
+impl PendingBinaryChunk {
+    pub(crate) fn deliver(self, value: Result<axum::body::Bytes, String>) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.tx.try_send(value) {
+            tracing::debug!(agent_id = %self.agent_id, "Pending binary chunk reply already queued");
+        }
+    }
+}
+
 /// Upper bound for requests waiting on an Agent response. The outbound Agent
 /// queue is bounded too, but HTTP requests can outlive a queued message while
 /// a filesystem or Office operation is blocked.
@@ -191,6 +209,8 @@ pub struct AppState {
     pub agent_auth_semaphore: Arc<tokio::sync::Semaphore>,
     /// Bounds detached Cancel deliveries while outbound Agent queues are full.
     pub cancel_delivery_semaphore: Arc<tokio::sync::Semaphore>,
+    /// Fast-path routing table for binary WebSocket `FileChunk` frames.
+    pub pending_binary_chunks: Arc<std::sync::Mutex<HashMap<String, PendingBinaryChunk>>>,
     pub secure_cookies: bool,
     /// Opaque suffix for session/CSRF cookie names so multiple hubs on the
     /// same host IP but different ports do not clobber each other (browsers
@@ -335,6 +355,7 @@ impl AppState {
             )),
             agent_auth_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
             cancel_delivery_semaphore: Arc::new(tokio::sync::Semaphore::new(crate::agent_requests::CANCEL_DELIVERY_LIMIT)),
+            pending_binary_chunks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             secure_cookies,
             cookie_suffix: cookie_name_suffix(
                 &config.agent_token_hash,
@@ -364,10 +385,29 @@ impl AppState {
             Self::requeue_pending_response_locked(&mut inner, req_id, resp);
         }
         drop(inner);
+        let binary_victims = self.drain_pending_binary_for_connection(agent_id, connection_id);
+        let total = count + binary_victims.len();
         for (_, resp) in victims {
             resp.deliver(agent_disconnect_pending_error());
         }
-        count
+        for victim in binary_victims {
+            victim.deliver(Err("backend_offline".to_string()));
+        }
+        total
+    }
+
+    pub(crate) fn drain_pending_binary_for_connection(
+        &self,
+        agent_id: &str,
+        connection_id: u64,
+    ) -> Vec<PendingBinaryChunk> {
+        let mut map = self.pending_binary_chunks.lock().unwrap();
+        let keys: Vec<String> = map
+            .iter()
+            .filter(|(_, p)| p.agent_id == agent_id && p.connection_id == connection_id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        keys.into_iter().filter_map(|k| map.remove(&k)).collect()
     }
 
     pub(crate) fn requeue_pending_response_locked(inner: &mut AppStateInner, req_id: &str, resp: &PendingResponse) {

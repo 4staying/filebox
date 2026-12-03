@@ -222,3 +222,96 @@ async fn resource_burst_preserves_both_ordered_control_responses() {
         }
     }).await.unwrap();
 }
+
+#[tokio::test]
+async fn binary_file_read_request_replies_with_compressed_binary_ws_frame() {
+    let (temp, agent, mut hub) = start_test_connection().await;
+    let _agent_guard = ConnectionWriter(agent);
+
+    let root_dir = temp.path().join("docs");
+    std::fs::create_dir_all(&root_dir).unwrap();
+    let content = b"alpha,beta,gamma,delta,0123456789\n".repeat(2000);
+    std::fs::write(root_dir.join("table.csv"), &content).unwrap();
+
+    // Configure the root first.
+    hub.send(Message::Text(
+        serde_json::to_string(&HubMessage::ResourcesSetDesired {
+            req_id: "r1".into(),
+            desired_revision: 1,
+            roots: vec![RootConfig {
+                name: "docs".into(),
+                path: root_dir.to_string_lossy().into_owned(),
+                enabled: true,
+                pinned_folders: vec![],
+            }],
+        })
+        .unwrap()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), hub.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let Message::Text(text) = frame {
+            if matches!(
+                serde_json::from_str::<AgentMessage>(&text),
+                Ok(AgentMessage::ResourcesApplied { .. })
+            ) {
+                break;
+            }
+        }
+    }
+
+    // Request the file with binary=true and verify a compressed Message::Binary reply.
+    hub.send(Message::Text(
+        serde_json::to_string(&HubMessage::FileReadRequest {
+            req_id: "bin-file-1".into(),
+            root: "docs".into(),
+            path: "/table.csv".into(),
+            offset: 0,
+            length: Some(content.len() as u64),
+            binary: true,
+        })
+        .unwrap()
+        .into(),
+    ))
+    .await
+    .unwrap();
+
+    let binary_frame = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match hub.next().await.unwrap().unwrap() {
+                Message::Binary(bytes) => break bytes,
+                Message::Text(text) => {
+                    let msg = serde_json::from_str::<AgentMessage>(&text).unwrap();
+                    assert!(matches!(msg, AgentMessage::Heartbeat), "unexpected text frame: {msg:?}");
+                }
+                other => panic!("unexpected frame: {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    assert!(
+        binary_frame.len() < content.len() / 5,
+        "binary CSV chunk should be zstd-compressed ({} vs {} raw)",
+        binary_frame.len(),
+        content.len()
+    );
+    let decoded = filebox_protocol::binary_chunk::decode_file_chunk(
+        &binary_frame,
+        4 * 1024 * 1024,
+    )
+    .unwrap();
+    assert_eq!(decoded.req_id, "bin-file-1");
+    assert_eq!(decoded.offset, 0);
+    assert!(decoded.done);
+    assert_eq!(decoded.error, None);
+    assert_eq!(decoded.file_size, Some(content.len() as u64));
+    assert_eq!(decoded.data, content);
+}

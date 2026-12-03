@@ -99,6 +99,103 @@ pub(crate) fn response_channel() -> (
     (sender, receiver, owner)
 }
 
+pub(crate) fn binary_chunk_channel() -> (
+    tokio::sync::mpsc::Sender<Result<axum::body::Bytes, String>>,
+    tokio::sync::mpsc::Receiver<Result<axum::body::Bytes, String>>,
+    tokio::sync::mpsc::WeakSender<Result<axum::body::Bytes, String>>,
+) {
+    let (sender, receiver) = tokio::sync::mpsc::channel(1);
+    let owner = sender.downgrade();
+    (sender, receiver, owner)
+}
+
+pub(crate) struct PendingBinaryChunkCleanup {
+    state: AppState,
+    req_id: String,
+    cancel_agent_id: Option<String>,
+    active: bool,
+    owner: tokio::sync::mpsc::WeakSender<Result<axum::body::Bytes, String>>,
+}
+
+impl PendingBinaryChunkCleanup {
+    pub(crate) fn new(
+        state: AppState,
+        req_id: String,
+        cancel_agent_id: Option<String>,
+        owner: tokio::sync::mpsc::WeakSender<Result<axum::body::Bytes, String>>,
+    ) -> Self {
+        Self { state, req_id, cancel_agent_id, active: true, owner }
+    }
+
+    pub(crate) async fn finish(mut self, cancel: bool) {
+        cleanup_binary_chunk(
+            &self.state,
+            &self.req_id,
+            if cancel { self.cancel_agent_id.as_deref() } else { None },
+            Some(&self.owner),
+        )
+        .await;
+        self.active = false;
+    }
+}
+
+impl Drop for PendingBinaryChunkCleanup {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let state = self.state.clone();
+        let req_id = self.req_id.clone();
+        let agent_id = self.cancel_agent_id.clone();
+        let owner = self.owner.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                cleanup_binary_chunk(&state, &req_id, agent_id.as_deref(), Some(&owner)).await;
+            });
+        }
+    }
+}
+
+pub(crate) fn cleanup_pending_binary_now(state: &AppState, req_id: &str) {
+    state.pending_binary_chunks.lock().unwrap().remove(req_id);
+}
+
+async fn cleanup_binary_chunk(
+    state: &AppState,
+    req_id: &str,
+    cancel_agent_id: Option<&str>,
+    owner: Option<&tokio::sync::mpsc::WeakSender<Result<axum::body::Bytes, String>>>,
+) {
+    let removed = {
+        let mut map = state.pending_binary_chunks.lock().unwrap();
+        if let Some(owner) = owner {
+            let owned = owner.upgrade().is_some_and(|tx| {
+                map.get(req_id).is_some_and(|p| p.tx.same_channel(&tx))
+            });
+            if !owned {
+                return;
+            }
+        }
+        map.remove(req_id)
+    };
+    let Some(pending) = removed else {
+        return;
+    };
+    if cancel_agent_id != Some(pending.agent_id.as_str()) {
+        return;
+    }
+    let target = {
+        let inner = state.inner.read().await;
+        inner.agents.get(&pending.agent_id).and_then(|agent| {
+            (agent.connection_id == pending.connection_id)
+                .then(|| (agent.sender.clone(), agent.abort_notify.clone()))
+        })
+    };
+    if let Some((sender, abort)) = target {
+        send_cancel(state, sender, abort, req_id).await;
+    }
+}
+
 pub(crate) async fn send_cancel(
     state: &AppState,
     sender: tokio::sync::mpsc::Sender<HubMessage>, abort: std::sync::Arc<tokio::sync::Notify>, req_id: &str,

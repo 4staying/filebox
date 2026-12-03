@@ -140,6 +140,25 @@ impl SessionStore {
             .find(|s| s.principal_id == principal_id && !s.is_expired())
     }
 
+    /// Read-only fast-path check: returns `true` only when
+    /// [`refresh_session_after_auth`] would actually rotate the session id or
+    /// re-issue a live cookie for a retired grace alias. Allows the session
+    /// middleware to stay on a shared read lock for 99.99% of requests.
+    pub fn needs_refresh_after_auth(&self, session_id: &str) -> bool {
+        let Some(current) = self.sessions.get(session_id) else {
+            // Either expired/missing or a retired grace alias — let the full
+            // path decide under the write lock.
+            return true;
+        };
+        if current.is_expired() {
+            return true;
+        }
+        let now = now_secs();
+        let total = current.expires_at.saturating_sub(current.created_at);
+        let remaining = current.expires_at.saturating_sub(now);
+        total > 0 && remaining > 0 && remaining.saturating_mul(2) < total
+    }
+
     /// Call **only after** CSRF has been validated. Past half-life this:
     /// 1. slides `expires_at` forward by a full `ttl_secs` (active users stay signed in),
     /// 2. rotates the cookie session id (with grace for in-flight stale cookies),

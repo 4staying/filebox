@@ -134,7 +134,7 @@ pub(super) async fn require_session(
     // 1) Look up (grace-aware) WITHOUT rotating. CSRF/access-token must pass
     // before any cookie-id mutation — otherwise a deny response would retire
     // the browser's cookie without Set-Cookie.
-    let (existing, tokens_arc) = {
+    let (existing, needs_refresh, tokens_arc) = {
         let inner = state.inner.read().await;
         let Some(session) = inner.sessions.get_session(&sid).cloned() else {
             return (
@@ -147,7 +147,8 @@ pub(super) async fn require_session(
             )
                 .into_response();
         };
-        (session, inner.get_access_tokens.clone())
+        let needs_refresh = !is_logout && inner.sessions.needs_refresh_after_auth(&sid);
+        (session, needs_refresh, inner.get_access_tokens.clone())
     };
 
     let csrf_ok = csrf_tokens_equal(
@@ -185,9 +186,14 @@ pub(super) async fn require_session(
     }
 
     // 3) Refresh / rotate only after auth (CSRF or access token) succeeded.
-    let (session, cookie_refresh) = {
-        let mut inner = state.inner.write().await;
-        if is_logout {
+    // Fast path: when the live session is not past half-life, skip the global
+    // `state.inner.write()` lock completely so concurrent file streams and
+    // Agent WS messages never stall behind HTTP auth checks.
+    let (session, cookie_refresh) = if is_logout {
+        if csrf_ok {
+            (existing, None)
+        } else {
+            let inner = state.inner.read().await;
             match inner.sessions.get_session(&sid).cloned() {
                 Some(s) => (s, None),
                 None => {
@@ -202,9 +208,15 @@ pub(super) async fn require_session(
                         .into_response();
                 }
             }
+        }
+    } else if !needs_refresh {
+        if csrf_ok {
+            (existing, None)
         } else {
-            match inner.sessions.refresh_session_after_auth(&sid) {
-                Some(pair) => pair,
+            // Re-verify under a shared read lock after awaiting token claim.
+            let inner = state.inner.read().await;
+            match inner.sessions.get_session(&sid).cloned() {
+                Some(s) => (s, None),
                 None => {
                     return (
                         StatusCode::UNAUTHORIZED,
@@ -216,6 +228,22 @@ pub(super) async fn require_session(
                     )
                         .into_response();
                 }
+            }
+        }
+    } else {
+        let mut inner = state.inner.write().await;
+        match inner.sessions.refresh_session_after_auth(&sid) {
+            Some(pair) => pair,
+            None => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({
+                        "error": "session_expired",
+                        "message": "Session expired or invalid. Please login again.",
+                        "retryable": false,
+                    })),
+                )
+                    .into_response();
             }
         }
     };

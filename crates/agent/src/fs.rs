@@ -344,9 +344,17 @@ where
         // Skip hidden files starting with . (but not the directory itself)
         // Actually, we show them but mark as denied if sensitive
         let rel = relative_path(&root_canonical, &entry_path);
-        let entry_canonical = entry_path
-            .canonicalize()
-            .unwrap_or_else(|_| entry_path.clone());
+        // `abs_path` is already canonicalized by `resolve_path`, so a non-symlink
+        // direct child cannot contain any symlink components. Skipping per-entry
+        // `canonicalize()` for regular files/dirs eliminates O(depth * N) lstat
+        // syscalls on large directories and shared NFS/Lustre mounts.
+        let entry_canonical = if metadata.is_symlink() {
+            entry_path
+                .canonicalize()
+                .unwrap_or_else(|_| entry_path.clone())
+        } else {
+            entry_path.clone()
+        };
         let denied = is_path_denied(&rel) || is_sensitive_virtual_path(&entry_canonical) || crate::config::is_private_config(&entry_canonical);
 
         let entry_type = if metadata.is_dir() {
@@ -547,6 +555,81 @@ fn set_file_blocking(_file: &fs::File) -> Result<(), String> {
     Ok(())
 }
 
+/// Hint the kernel page cache for sequential streaming readahead on Linux.
+#[cfg(target_os = "linux")]
+fn advise_sequential(file: &fs::File) {
+    use std::os::fd::AsRawFd;
+    unsafe {
+        let _ = libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn advise_sequential(_file: &fs::File) {}
+
+/// Stateless positional read loop (`pread` on Unix) so multiple pipelined
+/// workers can read different chunks from one shared `Arc<fs::File>` without
+/// seeking or taking locks.
+#[cfg(unix)]
+fn read_at_least_at(file: &fs::File, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    let mut filled = 0usize;
+    let mut would_block = 0u32;
+    while filled < buf.len() {
+        match file.read_at(&mut buf[filled..], offset.saturating_add(filled as u64)) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                would_block = would_block.saturating_add(1);
+                if would_block > 1_000 {
+                    return Err(e);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
+}
+
+#[cfg(unix)]
+fn direct_range_pread(
+    file: &fs::File,
+    offset: u64,
+    length: Option<u64>,
+    file_len: u64,
+    modified: Option<String>,
+) -> Result<FileReadRange, String> {
+    if offset >= file_len {
+        return Ok(FileReadRange {
+            data: vec![],
+            done: true,
+            file_size: Some(file_len),
+            modified,
+        });
+    }
+
+    let remaining = file_len - offset;
+    let to_read = length.unwrap_or(remaining).min(remaining);
+    let to_read = to_read.min(FILE_CHUNK_MAX_BYTES);
+
+    let mut buf = vec![0u8; to_read as usize];
+    let bytes_read = read_at_least_at(file, offset, &mut buf)
+        .map_err(|e| format!("Failed to read: {}", e))?;
+
+    buf.truncate(bytes_read);
+    let done = offset + bytes_read as u64 >= file_len;
+
+    Ok(FileReadRange {
+        data: buf,
+        done,
+        file_size: Some(file_len),
+        modified,
+    })
+}
+
 fn serve_from_cache(
     cache: &Arc<ContentCache>,
     abs_path: &Path,
@@ -657,6 +740,29 @@ pub fn read_file_range_with_metadata(
                 return Err("request_cancelled".to_string());
             }
         }
+        // Large / streaming file fast path: reuse a recently validated open fd
+        // with stateless `pread` so pipelined chunks skip canonicalize/openat/close
+        // while `fstat` on the already-open fd still detects in-place changes.
+        #[cfg(unix)]
+        if let Some((open_file, cached_len, cached_mtime, cached_modified)) =
+            cache.get_open_file(root_name, rel_key)
+        {
+            if let Ok(md) = open_file.metadata() {
+                if md.is_file() && md.len() == cached_len && md.modified().ok() == cached_mtime {
+                    if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+                        return Err("request_cancelled".to_string());
+                    }
+                    return direct_range_pread(
+                        &open_file,
+                        offset,
+                        length,
+                        cached_len,
+                        cached_modified,
+                    );
+                }
+            }
+            cache.forget_open_file(root_name, rel_key);
+        }
     }
 
     let (abs_path, root_canonical) = resolve_path(roots, root_name, path)?;
@@ -678,6 +784,7 @@ pub fn read_file_range_with_metadata(
         return Err(format!("Not a file: {}", path));
     }
     set_file_blocking(&file)?;
+    advise_sequential(&file);
 
     let file_len = file_metadata.len();
     let file_mtime = file_metadata.modified().ok();
@@ -702,13 +809,52 @@ pub fn read_file_range_with_metadata(
                 cache.touch_logical(root_name, rel_key);
                 return Ok(range);
             }
-            // Do not wait on this fill: we already hold an open fd.
+            if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return Err("request_cancelled".to_string());
+            }
+            if offset == 0 {
+                let range = direct_range_read(&mut file, 0, length, file_len, modified)?;
+                if range.done && range.data.len() as u64 == file_len {
+                    // Whole file fit in one chunk: cache directly with zero
+                    // thread spawn, zero second open, and zero second read.
+                    cache.insert_direct(abs_path, file_len, mtime, range.data.clone());
+                } else if !range.data.is_empty() {
+                    // Hand the already-open fd (positioned right after chunk 0)
+                    // plus chunk 0's bytes to the background fill thread so it
+                    // continues sequentially from chunk 1 with no double-open.
+                    cache.begin_fill_with_seed(
+                        abs_path,
+                        file,
+                        range.data.clone(),
+                        file_len,
+                        mtime,
+                    );
+                }
+                return Ok(range);
+            }
+            // Non-zero initial offset: start background fill from 0 while we
+            // serve this range from the already-open fd.
             cache.begin_fill(abs_path.clone(), file_len, mtime);
         }
     }
 
     if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
         return Err("request_cancelled".to_string());
+    }
+    #[cfg(unix)]
+    if let Some(cache) = content_cache {
+        if file_len > cache_cap {
+            let file_arc = Arc::new(file);
+            cache.remember_open_file(
+                root_name,
+                rel_key,
+                Arc::clone(&file_arc),
+                file_len,
+                file_mtime,
+                modified.clone(),
+            );
+            return direct_range_pread(&file_arc, offset, length, file_len, modified);
+        }
     }
     direct_range_read(&mut file, offset, length, file_len, modified)
 }
@@ -1442,5 +1588,40 @@ mod tests {
             Err(err) => assert!(err.contains("cancelled"), "{err}"),
             Ok(_) => panic!("cancelled read must not succeed"),
         }
+    }
+
+    #[test]
+    fn large_file_reuses_open_fd_and_detects_in_place_modification() {
+        let sb = Sandbox::new();
+        // Exceed the 4 KiB max_file_bytes in small_cache so the open-fd pread
+        // streaming fast path is exercised.
+        let payload: Vec<u8> = (0..16_384).map(|i| (i % 239) as u8).collect();
+        sb.write_file("large.bin", &payload);
+        let roots = vec![sb.root()];
+        let cache = Arc::new(ContentCache::new(4096, 4096));
+
+        let c1 = read_file_range_with_metadata(
+            &roots, "test", "large.bin", 0, Some(4096), Some(&cache), None,
+        )
+        .unwrap();
+        assert_eq!(c1.data, payload[..4096]);
+        assert!(cache.get_open_file("test", "large.bin").is_some());
+
+        let c2 = read_file_range_with_metadata(
+            &roots, "test", "large.bin", 8192, Some(4096), Some(&cache), None,
+        )
+        .unwrap();
+        assert_eq!(c2.data, payload[8192..12288]);
+
+        // Modify the file in-place (different length): cached fd must detect
+        // the change via fstat and return fresh bytes.
+        let updated = vec![0x5Au8; 20_000];
+        sb.write_file("large.bin", &updated);
+        let c3 = read_file_range_with_metadata(
+            &roots, "test", "large.bin", 0, Some(4096), Some(&cache), None,
+        )
+        .unwrap();
+        assert_eq!(c3.file_size, Some(20_000));
+        assert_eq!(c3.data, updated[..4096]);
     }
 }
