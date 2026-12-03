@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitepress'
 
 // Bilingual docs: English (default, `/`) + Chinese (`/zh/`).
-// Published to GitHub Pages at the site root: https://zhimingye.github.io/filebox/
+// Published to GitHub Pages at the site root: https://4staying.github.io/filebox/
 // Legacy URLs (/filebox/en/..., /filebox/docs/..., /filebox/docs/en/...) redirect
 // via stubs on the gh-pages branch (scripts/gen-legacy-redirects.mjs). Trailing
 // slash URLs (/features/browse/) are covered by fix-clean-url-slashes.mjs
@@ -12,7 +12,7 @@ const enNav = [
   { text: 'Guide', link: '/guide/introduction' },
   { text: 'Features', link: '/features/browse' },
   { text: 'Ops', link: '/ops/hub' },
-  { text: 'GitHub', link: 'https://github.com/ZhimingYe/filebox' },
+  { text: 'GitHub', link: 'https://github.com/4staying/filebox' },
 ]
 
 const enSidebar = {
@@ -63,7 +63,7 @@ const zhNav = [
   { text: '指南', link: '/zh/guide/introduction' },
   { text: '功能', link: '/zh/features/browse' },
   { text: '运维', link: '/zh/ops/hub' },
-  { text: 'GitHub', link: 'https://github.com/ZhimingYe/filebox' },
+  { text: 'GitHub', link: 'https://github.com/4staying/filebox' },
 ]
 
 const zhSidebar = {
@@ -122,7 +122,7 @@ export default defineConfig({
     ['link', { rel: 'icon', href: '/filebox/favicon.svg', type: 'image/svg+xml' }],
     ['meta', { name: 'theme-color', content: '#6366f1' }],
     ['meta', { property: 'og:type', content: 'website' }],
-    ['meta', { property: 'og:image', content: 'https://zhimingye.github.io/filebox/screenshots/14-tabs-pdf.png' }],
+    ['meta', { property: 'og:image', content: 'https://4staying.github.io/filebox/screenshots/14-tabs-pdf.png' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
     // Legacy + trailing-slash recovery on the site-wide 404 page (GitHub Pages
     // serves /404.html for unknown paths). Per-page stubs on gh-pages cover the
@@ -156,14 +156,14 @@ export default defineConfig({
         siteTitle: 'filebox',
         nav: enNav,
         sidebar: enSidebar,
-        socialLinks: [{ icon: 'github', link: 'https://github.com/ZhimingYe/filebox' }],
+        socialLinks: [{ icon: 'github', link: 'https://github.com/4staying/filebox' }],
         editLink: {
-          pattern: 'https://github.com/ZhimingYe/filebox/edit/main/website/docs/:path',
+          pattern: 'https://github.com/4staying/filebox/edit/main/website/docs/:path',
           text: 'Edit this page on GitHub',
         },
         footer: {
           message:
-            'Released under the <a href="https://github.com/ZhimingYe/filebox/blob/main/LICENSE">Apache License 2.0</a> · <a href="https://github.com/ZhimingYe/filebox">GitHub</a> · <a href="https://github.com/ZhimingYe/filebox/releases/latest">Download release</a>',
+            'Released under the <a href="https://github.com/4staying/filebox/blob/main/LICENSE">Apache License 2.0</a> · <a href="https://github.com/4staying/filebox">GitHub</a> · <a href="https://github.com/4staying/filebox/releases/latest">Download release</a>',
           copyright: 'Copyright © filebox contributors',
         },
         outline: { label: 'On this page', level: [2, 3] },
@@ -199,14 +199,14 @@ export default defineConfig({
         siteTitle: 'filebox',
         nav: zhNav,
         sidebar: zhSidebar,
-        socialLinks: [{ icon: 'github', link: 'https://github.com/ZhimingYe/filebox' }],
+        socialLinks: [{ icon: 'github', link: 'https://github.com/4staying/filebox' }],
         editLink: {
-          pattern: 'https://github.com/ZhimingYe/filebox/edit/main/website/docs/:path',
+          pattern: 'https://github.com/4staying/filebox/edit/main/website/docs/:path',
           text: '在 GitHub 上编辑此页',
         },
         footer: {
           message:
-            '基于 <a href="https://github.com/ZhimingYe/filebox/blob/main/LICENSE">Apache License 2.0</a> 发布 · <a href="https://github.com/ZhimingYe/filebox">GitHub</a> · <a href="https://github.com/ZhimingYe/filebox/releases/latest">下载 Release</a>',
+            '基于 <a href="https://github.com/4staying/filebox/blob/main/LICENSE">Apache License 2.0</a> 发布 · <a href="https://github.com/4staying/filebox">GitHub</a> · <a href="https://github.com/4staying/filebox/releases/latest">下载 Release</a>',
           copyright: 'Copyright © filebox contributors',
         },
         outline: { label: '本页目录', level: [2, 3] },

@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 const DEFAULT_RELEASE_BASE_URL: &str =
-    "https://github.com/ZhimingYe/filebox/releases/latest/download";
+    "https://github.com/4staying/filebox/releases/latest/download";
 const SUPPORTED_ARCHIVE_SUFFIX: &str = "-x86_64-musl.tar.gz";
 const FRONTEND_DIST_RELATIVE_PATH: &str = "frontend/dist";
 

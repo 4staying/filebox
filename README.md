@@ -3,7 +3,7 @@
 **Browse the files on any server from one secure web page.**
 
 <p align="center">
-  <a href="https://zhimingye.github.io/filebox/">
+  <a href="https://4staying.github.io/filebox/">
     <img src=".github/assets/filebox-multitab-pdf.png" alt="filebox web UI: six preview tabs open (PDF report, figure, Python script, CSV, Markdown, PowerPoint); the active tab shows a multi-page PDF lab report with a correlation heatmap and a QC table" width="100%">
   </a>
 </p>
@@ -14,13 +14,13 @@ control, and open a single URL — from your desktop or your phone, wherever
 you are. Every machine is one click away, with no public IP on the target,
 no port forwarding, and no SSH gymnastics.
 
-[![Release](https://img.shields.io/github/v/release/ZhimingYe/filebox?sort=semver)](https://github.com/ZhimingYe/filebox/releases/latest)
+[![Release](https://img.shields.io/github/v/release/4staying/filebox?sort=semver)](https://github.com/4staying/filebox/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **[Documentation →](https://zhimingye.github.io/filebox/)** — install,
+> **[Documentation →](https://4staying.github.io/filebox/)** — install,
 > connect, and use every feature, with screenshots of the real UI.
 >
-> **[中文文档 →](https://zhimingye.github.io/filebox/zh/)** — 安装、连接、浏览、多标签预览、搜索、合集、传输与 Herdr。
+> **[中文文档 →](https://4staying.github.io/filebox/zh/)** — 安装、连接、浏览、多标签预览、搜索、合集、传输与 Herdr。
 
 ## Why filebox
 
@@ -187,7 +187,7 @@ reach. Browsers only ever talk to the hub.
 ### Step 1 — Deploy the hub on a central server
 
 Download the latest
-[release](https://github.com/ZhimingYe/filebox/releases/latest)
+[release](https://github.com/4staying/filebox/releases/latest)
 (`filebox-hub-<version>-x86_64-musl.tar.gz`), extract it, and start:
 
 ```bash
@@ -274,7 +274,7 @@ from there, whether you are at your desk or on the go.
 ### Building from source
 
 ```bash
-git clone https://github.com/ZhimingYe/filebox.git
+git clone https://github.com/4staying/filebox.git
 cd filebox && cd frontend && npm install && npm run build && cd ..
 cargo build --release
 ```

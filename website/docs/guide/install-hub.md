@@ -11,7 +11,7 @@ The Hub runs on a central host you control (small VPS, LAN box, or container). B
 ## Install
 
 ```bash
-# Download from https://github.com/ZhimingYe/filebox/releases/latest
+# Download from https://github.com/4staying/filebox/releases/latest
 tar xzf filebox-hub-*-x86_64-musl.tar.gz
 cd filebox-hub-*
 ./bin/hub --init-config

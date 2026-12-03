@@ -1,12 +1,12 @@
 # Quick start
 
-About four steps: download → init Hub → start Hub → init and connect Agent. Then log in in the browser, Add Root, and browse. Commands match the [README](https://github.com/ZhimingYe/filebox/blob/main/README.md).
+About four steps: download → init Hub → start Hub → init and connect Agent. Then log in in the browser, Add Root, and browse. Commands match the [README](https://github.com/4staying/filebox/blob/main/README.md).
 
 ![Sidebar and Files overview](/screenshots/00-sidebar-overview.png)
 
 ## 1. Download
 
-Grab the latest musl static packages from [Releases](https://github.com/ZhimingYe/filebox/releases/latest) (docs align with **v3.2.0**):
+Grab the latest musl static packages from [Releases](https://github.com/4staying/filebox/releases/latest) (docs align with **v3.2.0**):
 
 - `filebox-hub-<ver>-x86_64-musl.tar.gz` — on a host you can expose over HTTPS
 - `filebox-agent-<ver>-x86_64-musl.tar.gz` — on each backend host you want to browse
@@ -14,7 +14,7 @@ Grab the latest musl static packages from [Releases](https://github.com/ZhimingY
 Most users do not need to build from source. To build from source:
 
 ```bash
-git clone https://github.com/ZhimingYe/filebox.git
+git clone https://github.com/4staying/filebox.git
 cd filebox && cd frontend && npm install && npm run build && cd ..
 cargo build --release
 ```

@@ -1,7 +1,7 @@
 /**
  * Generate redirect stubs for legacy docs URLs.
  *
- * Layout history of https://zhimingye.github.io/filebox/ :
+ * Layout history of https://4staying.github.io/filebox/ :
  *   1. /filebox/docs/<p>     Chinese (default)   /filebox/docs/en/<p>  English
  *   2. /filebox/<p>          Chinese (default)   /filebox/en/<p>       English
  *   3. /filebox/<p>          English (default)   /filebox/zh/<p>       Chinese   ← current
@@ -28,7 +28,7 @@ if (!distDir || !outDir) {
   process.exit(1)
 }
 const BASE = '/filebox/'
-const ORIGIN = 'https://zhimingye.github.io'
+const ORIGIN = 'https://4staying.github.io'
 
 async function walk(dir, rel = '') {
   const out = []

@@ -114,7 +114,7 @@ for _, _, lic in results:
 with open("NOTICE", "w") as f:
     # Apache-2.0 project notice first, then the third-party summary.
     f.write("filebox\nCopyright 2026 Zhiming Ye\n\n")
-    f.write("This product includes software developed by Zhiming Ye\n(https://github.com/ZhimingYe/filebox).\n\n")
+    f.write("This product includes software developed by Zhiming Ye\n(https://github.com/4staying/filebox).\n\n")
     f.write("Licensed under the Apache License, Version 2.0; see the LICENSE file.\n\n")
     f.write("-" * 72 + "\n\n")
     f.write("Third-party license summary for Rust dependencies (Cargo.lock).\n")

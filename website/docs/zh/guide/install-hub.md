@@ -11,7 +11,7 @@ Hub 跑在你控制的中心机上（小 VPS、内网机或容器）。浏览器
 ## 安装
 
 ```bash
-# 从 https://github.com/ZhimingYe/filebox/releases/latest 下载
+# 从 https://github.com/4staying/filebox/releases/latest 下载
 tar xzf filebox-hub-*-x86_64-musl.tar.gz
 cd filebox-hub-*
 ./bin/hub --init-config

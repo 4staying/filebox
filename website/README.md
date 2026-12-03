@@ -2,8 +2,8 @@
 
 Bilingual how-to docs (English default + 中文 `/zh/`), built and published as the GitHub Pages site root.
 
-- Docs (en): https://zhimingye.github.io/filebox/  — sources in `docs/` (`index.md`, `guide/`, `features/`, `ops/`)
-- Docs (zh): https://zhimingye.github.io/filebox/zh/ — sources in `docs/zh/`
+- Docs (en): https://4staying.github.io/filebox/  — sources in `docs/` (`index.md`, `guide/`, `features/`, `ops/`)
+- Docs (zh): https://4staying.github.io/filebox/zh/ — sources in `docs/zh/`
 - Legacy links redirect to the matching page (stubs on gh-pages + 404 fallback):
   `/filebox/en/<p>` and `/filebox/docs/en/<p>` → `/filebox/<p>`; `/filebox/docs/<p>` → `/filebox/zh/<p>`.
 

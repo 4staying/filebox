@@ -2,7 +2,7 @@
 
 Helper scripts that live alongside the source. None of them are required to
 use filebox — pre-built binaries and step-by-step instructions live on the
-[Releases page](https://github.com/ZhimingYe/filebox/releases). These are
+[Releases page](https://github.com/4staying/filebox/releases). These are
 developer-facing tools.
 
 ## What's here
@@ -71,7 +71,7 @@ were removed once the GitHub Release pipeline was in place. To install
 filebox now:
 
 1. Download the appropriate tarball from the
-   [latest release](https://github.com/ZhimingYe/filebox/releases/latest)
+   [latest release](https://github.com/4staying/filebox/releases/latest)
 2. Extract: `tar xzf filebox-{hub,agent}-VERSION-x86_64-musl.tar.gz`
 3. Generate config: `./bin/hub --init-config` or `./agent --init-config`
 4. Run the binary
