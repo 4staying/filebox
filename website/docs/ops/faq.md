@@ -44,4 +44,4 @@ There is no hosted live demo — filebox needs your own Hub and Agent to browse 
 
 ## Local debugging?
 
-See [`docs/local-debugging.md`](https://github.com/ZhimingYe/filebox/blob/main/docs/local-debugging.md) in the repo (`FILEBOX_DEV_MODE=1`, etc.). Repo-root `docs/` is developer runbooks and is **not** part of this user docs site.
+See [`docs/local-debugging.md`](https://github.com/4staying/filebox/blob/main/docs/local-debugging.md) in the repo (`FILEBOX_DEV_MODE=1`, etc.). Repo-root `docs/` is developer runbooks and is **not** part of this user docs site.

@@ -660,7 +660,7 @@ filebox/
 ## Deployment
 
 **Pre-built Release (recommended):** static musl Linux x86_64 binaries on
-the [Releases page](https://github.com/ZhimingYe/filebox/releases). The
+the [Releases page](https://github.com/4staying/filebox/releases). The
 pipeline (`.github/workflows/release.yml`) fires on `v*` tag, which
 `scripts/release.sh` creates and pushes. Each release ships:
 

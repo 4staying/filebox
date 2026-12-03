@@ -26,7 +26,7 @@ if (!siteRoot) {
 }
 
 const BASE = '/filebox'
-const ORIGIN = 'https://zhimingye.github.io'
+const ORIGIN = 'https://4staying.github.io'
 
 /** Section directories without an index.md → land on the sidebar's first page. */
 const SECTION_INDEX = {

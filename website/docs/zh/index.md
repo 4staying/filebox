@@ -14,7 +14,7 @@ hero:
       link: /zh/features/browse
     - theme: alt
       text: GitHub
-      link: https://github.com/ZhimingYe/filebox
+      link: https://github.com/4staying/filebox
 heroShot:
   alt: filebox 真实界面：6 个预览标签同时打开，当前为多页 PDF 实验报告（相关性热图与 QC 表格）
   caption: 真实 Hub + Agent 界面 · 多标签同时打开 PDF、图、代码、CSV、Markdown 与 PPT

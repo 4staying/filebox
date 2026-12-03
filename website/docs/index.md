@@ -14,7 +14,7 @@ hero:
       link: /features/browse
     - theme: alt
       text: GitHub
-      link: https://github.com/ZhimingYe/filebox
+      link: https://github.com/4staying/filebox
 heroShot:
   alt: Real filebox UI with six preview tabs open; the active tab is a multi-page PDF lab report with a correlation heatmap and QC table
   caption: Real Hub + Agent UI · PDF, figure, code, CSV, Markdown and PPT open side by side in tabs

@@ -44,4 +44,4 @@ Agent 上是否配置了可用的 `soffice`？见 [Office 预览](./office)。�
 
 ## 开发联调？
 
-见仓库 [`docs/local-debugging.md`](https://github.com/ZhimingYe/filebox/blob/main/docs/local-debugging.md)（`FILEBOX_DEV_MODE=1` 等）。仓库根目录 `docs/` 是开发者 runbook，**不**并入本用户文档站。
+见仓库 [`docs/local-debugging.md`](https://github.com/4staying/filebox/blob/main/docs/local-debugging.md)（`FILEBOX_DEV_MODE=1` 等）。仓库根目录 `docs/` 是开发者 runbook，**不**并入本用户文档站。

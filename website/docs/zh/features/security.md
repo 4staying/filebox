@@ -40,7 +40,7 @@ filebox 的默认姿态是：**浏览只读、路径牢笼、敏感文件拒绝*
 ## 架构向说明
 
 更底层的 Hub↔Agent 信任边界、token、限流等见仓库内开发文档
-[`docs/hub-agent-security-model.md`](https://github.com/ZhimingYe/filebox/blob/main/docs/hub-agent-security-model.md)（中文）。
+[`docs/hub-agent-security-model.md`](https://github.com/4staying/filebox/blob/main/docs/hub-agent-security-model.md)（中文）。
 
 ## AI Agents 与提示词审核
 

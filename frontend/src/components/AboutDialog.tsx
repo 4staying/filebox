@@ -134,12 +134,12 @@ export function AboutDialog({ open, health, agents, healthError, isLikelyDev, on
           <div style={styles.row}>
             <span style={styles.label}>Homepage</span>
             <a
-              href="https://zhimingye.github.io/filebox/"
+              href="https://4staying.github.io/filebox/"
               target="_blank"
               rel="noopener noreferrer"
               style={styles.link}
             >
-              zhimingye.github.io/filebox
+              4staying.github.io/filebox
             </a>
           </div>
           <div style={styles.row}>

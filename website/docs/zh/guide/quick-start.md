@@ -1,12 +1,12 @@
 # 快速开始
 
-大约四步：下载 → 初始化 Hub → 启动 Hub → 初始化并连接 Agent。完成后在浏览器里登录、Add Root，即可浏览。下面命令与 [README](https://github.com/ZhimingYe/filebox/blob/main/README.md) 一致。
+大约四步：下载 → 初始化 Hub → 启动 Hub → 初始化并连接 Agent。完成后在浏览器里登录、Add Root，即可浏览。下面命令与 [README](https://github.com/4staying/filebox/blob/main/README.md) 一致。
 
 ![侧栏与 Files 总览](/screenshots/00-sidebar-overview.png)
 
 ## 1. 下载
 
-从 [Releases](https://github.com/ZhimingYe/filebox/releases/latest) 取最新 musl 静态包（当前文档对齐 **v3.2.0**）：
+从 [Releases](https://github.com/4staying/filebox/releases/latest) 取最新 musl 静态包（当前文档对齐 **v3.2.0**）：
 
 - `filebox-hub-<ver>-x86_64-musl.tar.gz` — 放在你能暴露 HTTPS 的机器上
 - `filebox-agent-<ver>-x86_64-musl.tar.gz` — 放在每台要浏览的后端机上
@@ -14,7 +14,7 @@
 多数用户不需要从源码编译。若要从源码构建：
 
 ```bash
-git clone https://github.com/ZhimingYe/filebox.git
+git clone https://github.com/4staying/filebox.git
 cd filebox && cd frontend && npm install && npm run build && cd ..
 cargo build --release
 ```

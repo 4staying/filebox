@@ -1,6 +1,6 @@
 # 发布到 GitHub Pages（站点根目录 `/filebox/`）
 
-文档站即首页：`https://zhimingye.github.io/filebox/`（English，默认）与 `https://zhimingye.github.io/filebox/zh/`（中文）。
+文档站即首页：`https://4staying.github.io/filebox/`（English，默认）与 `https://4staying.github.io/filebox/zh/`（中文）。
 旧地址由 gh-pages 上的跳转页重定向（保留子路径、查询串与锚点）：
 
 | 旧地址 | 新地址 |

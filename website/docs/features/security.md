@@ -40,7 +40,7 @@ Browse is strictly limited to added roots; `..` and symlink escapes are blocked.
 ## Architecture notes
 
 Deeper Hub↔Agent trust boundaries, tokens, and rate limits live in the repo developer doc
-[`docs/hub-agent-security-model.md`](https://github.com/ZhimingYe/filebox/blob/main/docs/hub-agent-security-model.md) (Chinese).
+[`docs/hub-agent-security-model.md`](https://github.com/4staying/filebox/blob/main/docs/hub-agent-security-model.md) (Chinese).
 
 ## AI Agents and prompt review
 
