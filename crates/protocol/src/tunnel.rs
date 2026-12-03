@@ -1,8 +1,47 @@
+use std::cell::RefCell;
 use thiserror::Error;
 
 pub const MAX_DATA_CHUNK: usize = 32 * 1024;
 pub const MAX_WS_MESSAGE: usize = 64 * 1024;
 const FRAME_HEADER: usize = 3;
+
+thread_local! {
+    static ZSTD_COMPRESSOR: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
+    static ZSTD_DECOMPRESSOR: RefCell<Option<zstd::bulk::Decompressor<'static>>> = const { RefCell::new(None) };
+}
+
+fn compress_into(data: &[u8], dst: &mut [u8]) -> Result<Option<usize>, FrameError> {
+    ZSTD_COMPRESSOR.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let compressor = match slot.as_mut() {
+            Some(c) => c,
+            None => {
+                let c = zstd::bulk::Compressor::new(1).map_err(|_| FrameError::Compression)?;
+                slot.insert(c)
+            }
+        };
+        match compressor.compress_to_buffer(data, dst) {
+            Ok(written) => Ok(Some(written)),
+            Err(_) => Ok(None),
+        }
+    })
+}
+
+fn decompress_with_limit(payload: &[u8], max_len: usize) -> Result<Vec<u8>, FrameError> {
+    ZSTD_DECOMPRESSOR.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let decompressor = match slot.as_mut() {
+            Some(d) => d,
+            None => {
+                let d = zstd::bulk::Decompressor::new().map_err(|_| FrameError::Compression)?;
+                slot.insert(d)
+            }
+        };
+        decompressor
+            .decompress(payload, max_len)
+            .map_err(|_| FrameError::Compression)
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Frame {
@@ -32,15 +71,15 @@ pub fn encode_data(data: &[u8], compression: bool) -> Result<Vec<u8>, FrameError
     let mut frame = Vec::with_capacity(FRAME_HEADER + data.len());
     frame.extend_from_slice(&[1, 0, 0]);
     if compression && data.len() >= 1024 {
-        let compressed = zstd::bulk::compress(data, 1).map_err(|_| FrameError::Compression)?;
-        if compressed.len() * 10 <= data.len() * 9 {
-            frame[2] = 1;
-            frame.extend_from_slice(&compressed);
-            if frame.len() <= MAX_WS_MESSAGE {
+        let max_compressed = (data.len() * 9) / 10;
+        if max_compressed > 0 && FRAME_HEADER + max_compressed <= MAX_WS_MESSAGE {
+            frame.resize(FRAME_HEADER + max_compressed, 0);
+            if let Some(written) = compress_into(data, &mut frame[FRAME_HEADER..])? {
+                frame[2] = 1;
+                frame.truncate(FRAME_HEADER + written);
                 return Ok(frame);
             }
             frame.truncate(FRAME_HEADER);
-            frame[2] = 0;
         }
     }
     frame.extend_from_slice(data);
@@ -82,8 +121,7 @@ pub fn decode_frame(frame: &[u8], compression: bool) -> Result<(Frame, Vec<u8>),
                 if size != payload.len() {
                     return Err(FrameError::Compression);
                 }
-                let decoded = zstd::bulk::decompress(payload, MAX_DATA_CHUNK + 1)
-                    .map_err(|_| FrameError::Compression)?;
+                let decoded = decompress_with_limit(payload, MAX_DATA_CHUNK + 1)?;
                 if decoded.len() > MAX_DATA_CHUNK {
                     return Err(FrameError::TooLarge);
                 }

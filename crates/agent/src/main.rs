@@ -2,6 +2,7 @@ use tracing_subscriber::EnvFilter;
 
 mod config;
 mod tunnel;
+mod tunnel_mux;
 mod trusted_ports;
 mod config_store;
 mod connection;

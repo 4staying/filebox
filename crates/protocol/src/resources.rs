@@ -165,6 +165,11 @@ pub struct Capabilities {
     /// upgrades.
     #[serde(default)]
     pub binary_file_chunks: bool,
+    /// Whether this agent supports persistent multiplexed WebSocket lanes
+    /// (`HubMessage::TunnelMuxOpen` + `tunnel_mux` framing) for web port
+    /// forwarding. Defaults to `false` for rolling upgrades.
+    #[serde(default)]
+    pub tunnel_mux: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -251,6 +256,7 @@ impl Default for Capabilities {
             temp_upload: false,
             ai_agents: None,
             binary_file_chunks: false,
+            tunnel_mux: false,
         }
     }
 }

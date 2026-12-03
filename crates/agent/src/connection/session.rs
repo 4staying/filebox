@@ -41,6 +41,7 @@ pub(super) struct ConnectionSession<'a> {
     ai_agents_tx: mpsc::Sender<AgentMessage>,
     fs_admission: Arc<Semaphore>,
     tunnel_admission: Arc<Semaphore>,
+    allowed_forward_ports: Arc<std::sync::RwLock<std::collections::HashSet<u16>>>,
     stats_admission: Arc<Semaphore>,
     dir_list_admission: Arc<Semaphore>,
     fs_cancellations: FsCancellationMap,
@@ -68,11 +69,15 @@ impl<'a> ConnectionSession<'a> {
             vec![fs_rx],
             vec![search_rx, office_rx, stats_rx, dir_rx, temp_rx, ai_agents_rx],
         )));
+        let allowed_forward_ports = Arc::new(std::sync::RwLock::new(
+            runtime.resource_mgr.config.forwards.iter().map(|f| f.port).collect(),
+        ));
         Self {
             runtime, assigned_agent_id, writer, control_tx, search_tx, office_tx,
             stats_tx, fs_tx, temp_tx, dir_tx, ai_agents_tx,
             fs_admission: Arc::new(Semaphore::new(FS_MAX_INFLIGHT)),
             tunnel_admission: Arc::new(Semaphore::new(256)),
+            allowed_forward_ports,
             stats_admission: Arc::new(Semaphore::new(8)),
             dir_list_admission: Arc::new(Semaphore::new(DIR_LIST_MAX_INFLIGHT)),
             fs_cancellations: Arc::new(Mutex::new(HashMap::new())),
@@ -172,13 +177,42 @@ impl<'a> ConnectionSession<'a> {
                 }
                 Ok(())
             }
+            HubMessage::TunnelMuxOpen { ticket, compression } => {
+                if !self.runtime.port_forward {
+                    if !queue_agent_message(&self.control_tx, &AgentMessage::TunnelFailed { ticket, code: "disabled".into() }) {
+                        return Err(DisconnectReason::ControlQueueClosed);
+                    }
+                } else {
+                    let policy = crate::tunnel_mux::ForwardPolicy {
+                        enabled: self.runtime.port_forward,
+                        trusted_ports: self.runtime.resource_mgr.trusted_ports.clone(),
+                        allowed_ports: self.allowed_forward_ports.clone(),
+                    };
+                    let admission = self.tunnel_admission.clone();
+                    let url = build_ws_url(&self.runtime.hub_url).replace("/ws/agent", "/ws/agent-data");
+                    let agent = self.runtime.stable_agent_id.clone();
+                    let tx = self.control_tx.clone();
+                    self.tasks.spawn(async move {
+                        if let Err(error) = crate::tunnel_mux::run_lane(url, agent, ticket.clone(), compression, policy, admission).await {
+                            tracing::debug!(%error, "Multiplexed forward tunnel lane ended");
+                            let response = AgentMessage::TunnelFailed { ticket, code: "refused".into() };
+                            let _ = tx.send(Message::Text(serde_json::to_string(&response).unwrap().into())).await;
+                        }
+                    });
+                }
+                Ok(())
+            }
             HubMessage::ForwardsSetDesired { req_id, desired_revision, forwards } => {
                 let untrusted = self.runtime.resource_mgr.new_untrusted_forward_port(&forwards).is_some();
                 let response = match self.runtime.resource_mgr.apply_forwards_desired(desired_revision, forwards) {
-                    Ok(forwards_revision) => AgentMessage::ForwardsApplied {
-                        req_id, forwards_revision,
-                        forwards: self.runtime.resource_mgr.reported_forwards(),
-                    },
+                    Ok(forwards_revision) => {
+                        let next_ports: std::collections::HashSet<u16> = self.runtime.resource_mgr.config.forwards.iter().map(|f| f.port).collect();
+                        *self.allowed_forward_ports.write().unwrap() = next_ports;
+                        AgentMessage::ForwardsApplied {
+                            req_id, forwards_revision,
+                            forwards: self.runtime.resource_mgr.reported_forwards(),
+                        }
+                    }
                     Err(message) => AgentMessage::ForwardsRejected { req_id, error: if untrusted { "port_not_trusted" } else { "invalid_forward" }.into(), message },
                 };
                 if queue_agent_message(&self.control_tx, &response) { Ok(()) }

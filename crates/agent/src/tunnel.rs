@@ -15,8 +15,8 @@ pub async fn run(url: String, agent: String, ticket: String, port: u16, compress
     let config = WebSocketConfig::default()
         .max_message_size(Some(tunnel::MAX_WS_MESSAGE))
         .max_frame_size(Some(tunnel::MAX_WS_MESSAGE))
-        .write_buffer_size(256 * 1024)
-        .read_buffer_size(256 * 1024);
+        .write_buffer_size(512 * 1024)
+        .read_buffer_size(512 * 1024);
     let (mut socket, _) = tokio::time::timeout(Duration::from_secs(300), connect_async_with_config(request, Some(config), true)).await??;
     tokio::time::timeout(Duration::from_secs(10), socket.send(Message::Binary(tunnel::encode_ready().into()))).await??;
     let (sink, mut source) = socket.split();
@@ -34,7 +34,7 @@ pub async fn run(url: String, agent: String, ticket: String, port: u16, compress
                 }
             };
             let frame = if count == 0 { tunnel::encode_eof() } else { tunnel::encode_data(&buffer[..count], compression)? };
-            tokio::time::timeout(Duration::from_secs(10), sink.lock().await.send(Message::Binary(frame.into()))).await??;
+            tokio::time::timeout(Duration::from_secs(25), sink.lock().await.send(Message::Binary(frame.into()))).await??;
             if count == 0 { return Ok::<_, Error>(()); }
         }
     };
@@ -56,7 +56,7 @@ pub async fn run(url: String, agent: String, ticket: String, port: u16, compress
     Ok(())
 }
 
-async fn dial(port: u16) -> std::io::Result<TcpStream> {
+pub(crate) async fn dial(port: u16) -> std::io::Result<TcpStream> {
     match TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await {
         Ok(stream) => Ok(stream),
         Err(_) => TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port)).await,

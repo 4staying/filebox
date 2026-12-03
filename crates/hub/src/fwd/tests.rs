@@ -450,3 +450,234 @@ async fn sse_flushes_through_full_router_without_compression_or_eof() {
     let first = tokio::time::timeout(Duration::from_secs(2), response.chunk()).await.unwrap().unwrap().unwrap();
     assert_eq!(first, "data: first\n\n");
 }
+
+#[tokio::test]
+async fn mux_tunnel_handles_high_concurrency_large_streaming_ws_sse_rst_and_stale_retry() {
+    use filebox_protocol::tunnel_mux as proto_mux;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    let harness = harness().await;
+    // Upgrade mock agent to advertise tunnel_mux and spawn a real mux lane responder
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let untrusted_override = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let untrusted_flag = untrusted_override.clone();
+    let mux_lanes_opened = Arc::new(AtomicUsize::new(0));
+    let lanes_counter = mux_lanes_opened.clone();
+    let hub_ws_url = format!("{}/ws/agent-data", harness.hub.replace("http:", "ws:"));
+    {
+        let mut inner = harness.state.inner.write().await;
+        inner.agents.register(
+            "agent".into(),
+            "mock-mux".into(),
+            tx,
+            Arc::new(tokio::sync::Notify::new()),
+            0,
+            vec![],
+            0,
+            vec![],
+            Capabilities { port_forward: true, tunnel_mux: true, ..Default::default() },
+            None,
+        );
+        inner.agents.get_mut("agent").unwrap().forwards = vec![
+            ForwardConfig { port: harness.port, name: "local".into(), keep_prefix: false, trusted: true },
+        ];
+    }
+
+    let agent_mux_task = tokio::spawn(async move {
+        while let Some(message) = rx.recv().await {
+            if let HubMessage::TunnelMuxOpen { ticket, compression } = message {
+                lanes_counter.fetch_add(1, Ordering::SeqCst);
+                let url = hub_ws_url.clone();
+                let untrusted = untrusted_flag.clone();
+                tokio::spawn(async move {
+                    let mut req = url.into_client_request().unwrap();
+                    req.headers_mut().insert("x-filebox-ticket", ticket.parse().unwrap());
+                    req.headers_mut().insert("x-filebox-agent", "agent".parse().unwrap());
+                    let Ok((mut socket, _)) = tokio_tungstenite::connect_async(req).await else { return; };
+                    let _ = socket.send(WsMsg::Binary(proto_mux::encode_lane_ready().into())).await;
+                    let (mut sink, mut source) = socket.split();
+                    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<WsMsg>();
+                    let writer = tokio::spawn(async move {
+                        while let Some(msg) = out_rx.recv().await {
+                            if sink.send(msg).await.is_err() { break; }
+                        }
+                    });
+                    let streams: Arc<Mutex<HashMap<u32, (tokio::sync::mpsc::UnboundedSender<Option<Vec<u8>>>, Arc<AtomicUsize>, Arc<tokio::sync::Notify>)>>> =
+                        Arc::new(Mutex::new(HashMap::new()));
+                    while let Some(Ok(WsMsg::Binary(raw))) = source.next().await {
+                        let Ok((hdr, payload)) = proto_mux::decode_header(&raw, compression) else { break; };
+                        match hdr.kind {
+                            proto_mux::MuxKind::Open => {
+                                let port = proto_mux::decode_open_port(payload).unwrap();
+                                if untrusted.load(Ordering::SeqCst) {
+                                    let _ = out_tx.send(WsMsg::Binary(proto_mux::encode_rst(hdr.stream_id, proto_mux::RST_PORT_NOT_TRUSTED).into()));
+                                    continue;
+                                }
+                                let (in_tx, mut in_rx) = tokio::sync::mpsc::unbounded_channel::<Option<Vec<u8>>>();
+                                let win = Arc::new(AtomicUsize::new(proto_mux::MUX_INITIAL_WINDOW as usize));
+                                let notify = Arc::new(tokio::sync::Notify::new());
+                                streams.lock().unwrap().insert(hdr.stream_id, (in_tx, win.clone(), notify.clone()));
+                                let out = out_tx.clone();
+                                let smap = streams.clone();
+                                let sid = hdr.stream_id;
+                                tokio::spawn(async move {
+                                    let Ok(tcp) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+                                        smap.lock().unwrap().remove(&sid);
+                                        let _ = out.send(WsMsg::Binary(proto_mux::encode_rst(sid, proto_mux::RST_REFUSED).into()));
+                                        return;
+                                    };
+                                    let _ = tcp.set_nodelay(true);
+                                    let (mut tr, mut tw) = tcp.into_split();
+                                    let out_r = out.clone();
+                                    let to_hub = async move {
+                                        let mut buf = vec![0u8; proto_mux::MUX_MAX_DATA_CHUNK];
+                                        let mut comp = proto_mux::AdaptiveCompressor::new(compression);
+                                        loop {
+                                            let budget = loop {
+                                                let avail = win.load(Ordering::Acquire);
+                                                if avail > 0 { break avail.min(proto_mux::MUX_MAX_DATA_CHUNK); }
+                                                let n = notify.notified();
+                                                if win.load(Ordering::Acquire) > 0 { continue; }
+                                                n.await;
+                                            };
+                                            let n = tr.read(&mut buf[..budget]).await.unwrap_or(0);
+                                            if n == 0 {
+                                                let _ = out_r.send(WsMsg::Binary(proto_mux::encode_fin(sid).into()));
+                                                break;
+                                            }
+                                            let frame = comp.encode_data(sid, &buf[..n]).unwrap();
+                                            win.fetch_sub(frame.len() - proto_mux::MUX_HEADER_LEN, Ordering::AcqRel);
+                                            if out_r.send(WsMsg::Binary(frame.into())).is_err() { break; }
+                                        }
+                                    };
+                                    let out_w = out.clone();
+                                    let to_tcp = async move {
+                                        let mut consumed = 0usize;
+                                        while let Some(item) = in_rx.recv().await {
+                                            match item {
+                                                Some(data) => {
+                                                    let wire = data.len();
+                                                    if tw.write_all(&data).await.is_err() { break; }
+                                                    consumed += wire;
+                                                    if consumed >= (proto_mux::MUX_INITIAL_WINDOW as usize) / 2 {
+                                                        let _ = out_w.send(WsMsg::Binary(proto_mux::encode_window_update(sid, consumed as u32).into()));
+                                                        consumed = 0;
+                                                    }
+                                                }
+                                                None => { let _ = tw.shutdown().await; break; }
+                                            }
+                                        }
+                                    };
+                                    let _ = tokio::join!(to_hub, to_tcp);
+                                    smap.lock().unwrap().remove(&sid);
+                                });
+                            }
+                            proto_mux::MuxKind::Data => {
+                                let data = if hdr.is_compressed() {
+                                    proto_mux::decompress_data(payload).unwrap()
+                                } else {
+                                    payload.to_vec()
+                                };
+                                if let Some((tx, _, _)) = streams.lock().unwrap().get(&hdr.stream_id) {
+                                    let _ = tx.send(Some(data));
+                                }
+                            }
+                            proto_mux::MuxKind::Fin => {
+                                if let Some((tx, _, _)) = streams.lock().unwrap().get(&hdr.stream_id) {
+                                    let _ = tx.send(None);
+                                }
+                            }
+                            proto_mux::MuxKind::Rst => {
+                                streams.lock().unwrap().remove(&hdr.stream_id);
+                            }
+                            proto_mux::MuxKind::WindowUpdate => {
+                                let inc = proto_mux::decode_window_increment(payload).unwrap();
+                                if let Some((_, win, notify)) = streams.lock().unwrap().get(&hdr.stream_id) {
+                                    win.fetch_add(inc as usize, Ordering::AcqRel);
+                                    notify.notify_waiters();
+                                }
+                            }
+                            proto_mux::MuxKind::LaneReady => {}
+                        }
+                    }
+                    writer.abort();
+                });
+            }
+        }
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("{}/_fwd/agent/{}", harness.hub, harness.port);
+
+    // 1. 48 concurrent requests share <= 4 persistent mux lanes!
+    let mut futs = Vec::new();
+    for _ in 0..48 {
+        let client = client.clone();
+        let url = format!("{base}/");
+        let cookie = harness.cookie.clone();
+        futs.push(tokio::spawn(async move {
+            let resp = client.get(&url).header(header::COOKIE, &cookie).header(header::ACCEPT, "text/html").send().await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let text = resp.text().await.unwrap();
+            assert!(text.contains("local service"));
+            assert!(text.contains("__fileboxForwardShim"));
+        }));
+    }
+    for fut in futs { fut.await.unwrap(); }
+    let lanes = mux_lanes_opened.load(Ordering::SeqCst);
+    assert!((1..=4).contains(&lanes), "expected 1..=4 mux lanes for 48 concurrent requests, got {lanes}");
+
+    // 2. Large 8 MiB streaming across flow-control window updates + 2 MiB POST echo
+    let large = client.get(format!("{base}/large")).header(header::COOKIE, &harness.cookie).header(header::ACCEPT, "text/html").send().await.unwrap();
+    assert_eq!(large.status(), StatusCode::OK);
+    let body = large.text().await.unwrap();
+    assert_eq!(body.len(), 8 * 1024 * 1024 + 6 + super::rewrite::SHIM.len() + 17);
+
+    let payload = vec![b'q'; 2 * 1024 * 1024];
+    let echoed = client.post(format!("{base}/echo")).header(header::COOKIE, &harness.cookie).header("sec-fetch-site", "same-origin").body(payload.clone()).send().await.unwrap();
+    assert_eq!(echoed.status(), StatusCode::OK);
+    assert_eq!(echoed.bytes().await.unwrap().as_ref(), payload);
+
+    // 3. WebSocket upgrade + echo over mux
+    let mut ws_req = format!("{}/socket", base.replace("http:", "ws:")).into_client_request().unwrap();
+    ws_req.headers_mut().insert(header::COOKIE, harness.cookie.parse().unwrap());
+    ws_req.headers_mut().insert(header::ORIGIN, harness.hub.parse().unwrap());
+    ws_req.headers_mut().insert("sec-fetch-site", "same-origin".parse().unwrap());
+    let (mut ws, ws_resp) = tokio_tungstenite::connect_async(ws_req).await.unwrap();
+    assert_eq!(ws_resp.status(), StatusCode::SWITCHING_PROTOCOLS);
+    ws.send(WsMsg::Text("mux-echo".into())).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap().into_text().unwrap(), "mux-echo");
+
+    // 4. SSE flushes immediately over mux without compression
+    let mut sse = client.get(format!("{base}/events")).header(header::COOKIE, &harness.cookie).header(header::ACCEPT_ENCODING, "zstd, gzip").send().await.unwrap();
+    assert_eq!(sse.status(), StatusCode::OK);
+    assert!(sse.headers().get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(tokio::time::timeout(Duration::from_secs(2), sse.chunk()).await.unwrap().unwrap().unwrap(), "data: first\n\n");
+
+    // 5. Agent-side RST_PORT_NOT_TRUSTED maps to 403 Forbidden even when Hub thinks trusted
+    harness.state.tunnels.idle.lock().unwrap().clear();
+    untrusted_override.store(true, Ordering::SeqCst);
+    let denied = client.get(format!("{base}/")).header(header::COOKIE, &harness.cookie).send().await.unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(denied.text().await.unwrap().contains("Port not trusted by agent"));
+    untrusted_override.store(false, Ordering::SeqCst);
+
+    // 6. Stale pooled connection transparent 1x retry: poison idle pool with a closed peer
+    let (io, peer) = tokio::io::duplex(1024);
+    let (sender, driver) = hyper::client::conn::http1::handshake::<_, axum::body::Body>(hyper_util::rt::TokioIo::new(io)).await.unwrap();
+    tokio::spawn(driver);
+    drop(peer); // peer closed before request!
+    harness.state.tunnels.put_idle(("agent".into(), harness.port), pool::Connection {
+        sender,
+        cancel: CancellationToken::new(),
+        reset_code: Arc::new(AtomicU8::new(mux::RST_NONE)),
+        received_any_data: Arc::new(AtomicBool::new(false)),
+        from_pool: true,
+    });
+    let retried = client.get(format!("{base}/")).header(header::COOKIE, &harness.cookie).header(header::ACCEPT, "text/html").send().await.unwrap();
+    assert_eq!(retried.status(), StatusCode::OK);
+    assert!(retried.text().await.unwrap().contains("local service"));
+
+    agent_mux_task.abort();
+}

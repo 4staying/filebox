@@ -102,12 +102,13 @@
       return false;
     };
     if (window.Element) patch(Element.prototype, 'setAttribute', original => function (name, value) {
-      if (String(name).toLowerCase() === 'href' && manifest(this, value)) return;
-      const href = this.localName === 'link' && String(name).toLowerCase() === 'rel' && manifestRel(value) ? this.getAttribute('href') : null;
+      const lower = String(name).toLowerCase();
+      if (lower === 'href' && manifest(this, value)) return;
+      const href = lower === 'rel' && this.localName === 'link' && manifestRel(value) ? this.getAttribute('href') : null;
       if (href) Reflect.apply(nativeRemoveAttribute, this, ['href']);
-      try { if (supported(this) && attributes.has(String(name).toLowerCase())) value = fix(value); } catch (_) {}
+      try { if (attributes.has(lower) && supported(this)) value = fix(value); } catch (_) {}
       const result = Reflect.apply(original, this, [name, value]);
-      manifest(this, href || undefined);
+      if (this.localName === 'link') manifest(this, href || undefined);
       return result;
     });
     try {
@@ -164,7 +165,13 @@
       });
     }
     const scan = node => {
-      try { manifest(node); for (const link of node.querySelectorAll?.('link[rel]') || []) manifest(link); } catch (_) {}
+      try {
+        if (!node || (node.nodeType !== 1 && node.nodeType !== 11 && node.nodeType !== 9)) return;
+        if (node.localName === 'link') { manifest(node); return; }
+        if (!node.firstElementChild) return;
+        const links = node.getElementsByTagName ? node.getElementsByTagName('link') : node.querySelectorAll?.('link[rel]');
+        if (links) for (let i = 0; i < links.length; i++) manifest(links[i]);
+      } catch (_) {}
     };
     for (const prototype of [window.Node?.prototype, window.Element?.prototype, window.Document?.prototype, window.DocumentFragment?.prototype].filter(Boolean)) {
       for (const key of ['appendChild', 'insertBefore', 'replaceChild', 'append', 'prepend', 'replaceChildren', 'insertAdjacentElement']) {
@@ -176,7 +183,13 @@
     }
     scan(document);
     if (window.MutationObserver) new MutationObserver(records => {
-      for (const record of records) { scan(record.target); for (const node of record.addedNodes || []) scan(node); }
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          if (record.target?.localName === 'link') manifest(record.target);
+        } else {
+          for (const node of record.addedNodes || []) scan(node);
+        }
+      }
     }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['rel', 'crossorigin', 'href'] });
     try {
       let prototype = document;

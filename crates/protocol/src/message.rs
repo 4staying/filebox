@@ -249,6 +249,7 @@ fn is_false(v: &bool) -> bool {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubMessage {
     TunnelOpen { ticket: String, port: u16, compression: bool },
+    TunnelMuxOpen { ticket: String, compression: bool },
     ForwardsSetDesired {
         req_id: String,
         desired_revision: u64,

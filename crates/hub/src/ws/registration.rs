@@ -120,12 +120,23 @@ impl Registration {
                 }
             }
         }
+        let should_prewarm_mux = {
+            let agent = inner.agents.get(&self.agent_id);
+            agent.is_some_and(|a| {
+                a.capabilities.port_forward
+                    && a.capabilities.tunnel_mux
+                    && a.forwards.iter().any(|f| f.trusted)
+            })
+        };
         // Registration and event publication are one ordered operation: a
         // browser responding to the event must already see the new generation.
         AppState::emit_sse_locked(&inner, "agent_connected", serde_json::json!({
             "agent_id": self.agent_id, "name": self.name,
         })).await;
         drop(inner);
+        if should_prewarm_mux {
+            crate::fwd::prewarm_mux(&state, &self.agent_id, connection_id);
+        }
         AgentContext { state, agent_id: self.agent_id, connection_id }
     }
 }

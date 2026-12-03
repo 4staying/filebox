@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use axum::{body::Body, http::StatusCode};
 use hyper::client::conn::http1::SendRequest;
 use hyper_util::rt::TokioIo;
@@ -7,6 +8,17 @@ use super::*;
 pub(super) struct Connection {
     pub sender: SendRequest<Body>,
     pub cancel: CancellationToken,
+    pub reset_code: Arc<AtomicU8>,
+    pub received_any_data: Arc<AtomicBool>,
+    pub from_pool: bool,
+}
+impl Connection {
+    pub(super) fn reset_code(&self) -> u8 {
+        self.reset_code.load(Ordering::Acquire)
+    }
+    pub(super) fn received_any_data(&self) -> bool {
+        self.received_any_data.load(Ordering::Acquire)
+    }
 }
 impl Drop for Connection {
     fn drop(&mut self) { self.cancel.cancel(); }
@@ -59,20 +71,33 @@ impl TunnelStore {
 pub(super) async fn connect(state: &AppState, agent: &str, port: u16, pooled: bool) -> Result<Connection, StatusCode> {
     if pooled {
         while let Some(mut connection) = state.tunnels.take_idle(&(agent.into(), port)) {
-            if connection.sender.ready().await.is_ok() && !connection.cancel.is_cancelled() { return Ok(connection); }
+            if connection.sender.ready().await.is_ok() && !connection.cancel.is_cancelled() {
+                connection.from_pool = true;
+                return Ok(connection);
+            }
         }
     }
     let opened = super::open(state, agent, port).await?;
     let cancel = opened.cancel;
-    let (sender, driver) = match hyper::client::conn::http1::handshake::<_, Body>(TokioIo::new(opened.stream)).await {
-        Ok(result) => result, Err(_) => { cancel.cancel(); return Err(StatusCode::BAD_GATEWAY); }
+    let reset_code = opened.reset_code;
+    let received_any_data = opened.received_any_data;
+    let (sender, driver) = match hyper::client::conn::http1::Builder::new()
+        .writev(true)
+        .handshake::<_, Body>(TokioIo::new(opened.stream))
+        .await
+    {
+        Ok(result) => result,
+        Err(_) => {
+            cancel.cancel();
+            return Err(mux::reset_code_to_status(reset_code.load(Ordering::Acquire)));
+        }
     };
     let driver_cancel = cancel.clone();
     tokio::spawn(async move {
         let result = tokio::select! { _ = driver_cancel.cancelled() => return, result = driver.with_upgrades() => result };
         if result.is_err() { driver_cancel.cancel(); }
     });
-    Ok(Connection { sender, cancel })
+    Ok(Connection { sender, cancel, reset_code, received_any_data, from_pool: false })
 }
 
 #[cfg(test)]

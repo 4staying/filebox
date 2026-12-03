@@ -75,10 +75,19 @@ pub(super) async fn dispatch(context: &AgentContext, text: &str) {
             if agent.pending_forwards.as_ref().is_some_and(|(id, _)| id == &req_id) {
                 agent.pending_forwards = None;
             }
+            let should_prewarm_mux = inner.agents.get(&context.agent_id).is_some_and(|agent| {
+                agent.capabilities.port_forward
+                    && agent.capabilities.tunnel_mux
+                    && agent.forwards.iter().any(|f| f.trusted)
+            });
             AppState::emit_sse_locked(&inner, "forwards_updated", serde_json::json!({
                 "agent_id": context.agent_id, "forwards_revision": forwards_revision, "state": "applied",
                 "forwards": inner.agents.get(&context.agent_id).map(|agent| &agent.forwards),
             })).await;
+            drop(inner);
+            if should_prewarm_mux {
+                crate::fwd::prewarm_mux(&context.state, &context.agent_id, context.connection_id);
+            }
         }
         AgentMessage::ForwardsRejected { req_id, error, message } => {
             let mut inner = context.state.inner.write().await;

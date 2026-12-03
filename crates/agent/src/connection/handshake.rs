@@ -89,6 +89,7 @@ pub(super) async fn connect_and_register(
     capabilities.pinned_folders = true;
     capabilities.collections = true;
     capabilities.port_forward = config.port_forward;
+    capabilities.tunnel_mux = config.port_forward;
     capabilities.workspace_search = true;
     // Temporary runtime degradation is request-scoped, not a capability
     // change. Keeping the configured capability advertised lets a later
