@@ -55,7 +55,7 @@ impl ConnectionSession<'_> {
     pub(super) fn handle_uploads(&mut self, message: HubMessage) -> Result<(), DisconnectReason> {
         let fs_workers = &self.runtime.fs_workers;
         let temp_store = self.runtime.temp_store.as_ref();
-        let fs_tx = &self.fs_tx;
+        let temp_tx = &self.temp_tx;
         let control_tx = &self.control_tx;
         let fs_admission = &self.fs_admission;
         let fs_cancellations = &self.fs_cancellations;
@@ -141,7 +141,7 @@ impl ConnectionSession<'_> {
                     tasks,
                     fs_admission,
                     fs_workers,
-                    fs_tx,
+                    temp_tx,
                     req_id.clone(),
                     fs_cancellations,
                     move |cancelled| match store {

@@ -241,6 +241,10 @@ mod base64_bytes {
 
 // ── Hub → Agent ──────────────────────────────────────────────────────────────
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubMessage {
@@ -296,6 +300,11 @@ pub enum HubMessage {
         path: String,
         offset: u64,
         length: Option<u64>,
+        /// When true, the agent replies with a compact binary WS `FileChunk`
+        /// frame (with opportunistic zstd compression) instead of Base64 JSON.
+        /// Omitted when false so older peers never see an unknown field.
+        #[serde(default, skip_serializing_if = "is_false")]
+        binary: bool,
     },
     Cancel {
         req_id: String,
@@ -921,7 +930,10 @@ mod tests {
             path: "sub/file.txt".to_string(),
             offset: 100,
             length: Some(200),
+            binary: false,
         };
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(!json.contains("\"binary\""), "binary=false must be omitted for rolling upgrades");
         let back = round_trip_hub(&msg);
         match back {
             HubMessage::FileReadRequest {
@@ -930,27 +942,33 @@ mod tests {
                 path,
                 offset,
                 length,
+                binary,
             } => {
                 assert_eq!(req_id, "f1");
                 assert_eq!(root, "docs");
                 assert_eq!(path, "sub/file.txt");
                 assert_eq!(offset, 100);
                 assert_eq!(length, Some(200));
+                assert!(!binary);
             }
             _ => panic!("wrong variant"),
         }
 
-        // Without length (read to end)
+        // Without length (read to end) and with binary=true
         let msg = HubMessage::FileReadRequest {
             req_id: "f2".to_string(),
             root: "docs".to_string(),
             path: "p".to_string(),
             offset: 0,
             length: None,
+            binary: true,
         };
         let back = round_trip_hub(&msg);
         match back {
-            HubMessage::FileReadRequest { length, .. } => assert!(length.is_none()),
+            HubMessage::FileReadRequest { length, binary, .. } => {
+                assert!(length.is_none());
+                assert!(binary);
+            }
             _ => panic!("wrong variant"),
         }
     }

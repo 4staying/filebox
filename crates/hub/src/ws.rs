@@ -54,6 +54,7 @@ pub async fn ws_handler(
 
     ws.max_message_size(MAX_AGENT_WS_MESSAGE_SIZE)
         .max_frame_size(MAX_AGENT_WS_MESSAGE_SIZE)
+        .write_buffer_size(256 * 1024)
         .on_upgrade(|socket| handle_socket(socket, state, ip))
         .into_response()
 }
@@ -102,18 +103,33 @@ async fn send_hub_frame(
     ws_sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     message: &HubMessage,
 ) -> bool {
-    let text = match serde_json::to_string(message) {
-        Ok(text) => text,
-        Err(error) => {
-            tracing::error!("Failed to serialize Hub WS message: {}", error);
-            return false;
+    send_hub_frames_batch(ws_sink, std::slice::from_ref(message)).await
+}
+
+/// Feed a burst of already-queued Hub messages into tungstenite's write buffer
+/// and flush once so pipelined `FileReadRequest` batches go out in one TCP/TLS
+/// write instead of N separate flushes.
+async fn send_hub_frames_batch(
+    ws_sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    messages: &[HubMessage],
+) -> bool {
+    let mut encoded = Vec::with_capacity(messages.len());
+    for message in messages {
+        match serde_json::to_string(message) {
+            Ok(text) => encoded.push(Message::Text(text.into())),
+            Err(error) => {
+                tracing::error!("Failed to serialize Hub WS message: {}", error);
+                return false;
+            }
         }
-    };
+    }
     matches!(
-        tokio::time::timeout(
-            WS_WRITE_TIMEOUT,
-            ws_sink.send(Message::Text(text.into())),
-        )
+        tokio::time::timeout(WS_WRITE_TIMEOUT, async {
+            for frame in encoded {
+                ws_sink.feed(frame).await?;
+            }
+            ws_sink.flush().await
+        })
         .await,
         Ok(Ok(()))
     )

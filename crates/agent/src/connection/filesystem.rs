@@ -178,30 +178,75 @@ impl ConnectionSession<'_> {
                     }
                 }
             }
-            HubMessage::FileReadRequest { req_id, root, path, offset, length } => {
-                tracing::debug!("FS read: root={}, path={}, offset={}, len={:?}", root, path, offset, length);
+            HubMessage::FileReadRequest { req_id, root, path, offset, length, binary } => {
+                tracing::debug!(
+                    "FS read: root={}, path={}, offset={}, len={:?}, binary={}",
+                    root, path, offset, length, binary
+                );
                 let roots_vec = roots_with_temp(resource_mgr, temp_store);
                 let runtime = office_runtime.cloned();
                 let content_cache_ref = content_cache.clone();
-                let rid = req_id.clone();
-                let panic_response = AgentMessage::FileChunk {
-                    req_id: rid,
-                    offset: 0,
-                    data: vec![],
-                    done: true,
-                    error: Some("agent_internal_error".to_string()),
-                    file_size: None,
-                    modified: None,
+                let encode_chunk_frame = move |req_id: String,
+                                          offset: u64,
+                                          data: Vec<u8>,
+                                          done: bool,
+                                          error: Option<String>,
+                                          file_size: Option<u64>,
+                                          modified: Option<String>,
+                                          try_compress: bool|
+                 -> Message {
+                    if binary {
+                        match filebox_protocol::binary_chunk::encode_file_chunk(
+                            &req_id,
+                            offset,
+                            &data,
+                            done,
+                            error.as_deref(),
+                            file_size,
+                            modified.as_deref(),
+                            try_compress,
+                        ) {
+                            Ok(bytes) => return Message::Binary(bytes.into()),
+                            Err(err) => {
+                                tracing::warn!("Binary file chunk encode failed, falling back to JSON: {}", err);
+                            }
+                        }
+                    }
+                    let msg = AgentMessage::FileChunk {
+                        req_id,
+                        offset,
+                        data,
+                        done,
+                        error,
+                        file_size,
+                        modified,
+                    };
+                    Message::Text(
+                        serde_json::to_string(&msg)
+                            .expect("AgentMessage::FileChunk serialization cannot fail")
+                            .into(),
+                    )
                 };
-                let cancelled_response = AgentMessage::FileChunk {
-                    req_id: req_id.clone(),
+                let panic_response = encode_chunk_frame(
+                    req_id.clone(),
+                    0,
+                    vec![],
+                    true,
+                    Some("agent_internal_error".to_string()),
+                    None,
+                    None,
+                    false,
+                );
+                let cancelled_response = encode_chunk_frame(
+                    req_id.clone(),
                     offset,
-                    data: vec![],
-                    done: true,
-                    error: Some("request_cancelled".to_string()),
-                    file_size: None,
-                    modified: None,
-                };
+                    vec![],
+                    true,
+                    Some("request_cancelled".to_string()),
+                    None,
+                    None,
+                    false,
+                );
                 let job_req_id = req_id.clone();
                 let accepted = try_spawn_fs_job(
                     tasks,
@@ -212,15 +257,16 @@ impl ConnectionSession<'_> {
                     fs_cancellations,
                     move |cancelled| {
                         if cancelled.load(Ordering::Acquire) {
-                            return AgentMessage::FileChunk {
-                                req_id: job_req_id.clone(),
+                            return encode_chunk_frame(
+                                job_req_id,
                                 offset,
-                                data: vec![],
-                                done: true,
-                                error: Some("request_cancelled".to_string()),
-                                file_size: None,
-                                modified: None,
-                            };
+                                vec![],
+                                true,
+                                Some("request_cancelled".to_string()),
+                                None,
+                                None,
+                                false,
+                            );
                         }
                         let read_result = if let Some(cache) =
                             crate::office_convert::parse_cache_virtual_path(&path)
@@ -256,53 +302,61 @@ impl ConnectionSession<'_> {
                             )
                         };
                         if cancelled.load(Ordering::Acquire) {
-                            return AgentMessage::FileChunk {
-                                req_id: job_req_id.clone(),
+                            return encode_chunk_frame(
+                                job_req_id,
                                 offset,
-                                data: vec![],
-                                done: true,
-                                error: Some("request_cancelled".to_string()),
-                                file_size: None,
-                                modified: None,
-                            };
+                                vec![],
+                                true,
+                                Some("request_cancelled".to_string()),
+                                None,
+                                None,
+                                false,
+                            );
                         }
                         match read_result {
-                            Ok(result) => AgentMessage::FileChunk {
-                                req_id: job_req_id,
-                                offset,
-                                data: result.data,
-                                done: result.done,
-                                error: None,
-                                file_size: result.file_size,
-                                modified: result.modified,
-                            },
-                            Err(e) => AgentMessage::FileChunk {
-                                req_id: job_req_id,
-                                offset: 0,
-                                data: vec![],
-                                done: true,
-                                error: Some(e),
-                                file_size: None,
-                                modified: None,
-                            },
+                            Ok(result) => {
+                                let try_compress = filebox_protocol::binary_chunk::should_try_compress(
+                                    &path,
+                                    result.data.len(),
+                                );
+                                encode_chunk_frame(
+                                    job_req_id,
+                                    offset,
+                                    result.data,
+                                    result.done,
+                                    None,
+                                    result.file_size,
+                                    result.modified,
+                                    try_compress,
+                                )
+                            }
+                            Err(e) => encode_chunk_frame(
+                                job_req_id,
+                                0,
+                                vec![],
+                                true,
+                                Some(e),
+                                None,
+                                None,
+                                false,
+                            ),
                         }
                     },
                     cancelled_response,
                     panic_response,
                 );
                 if !accepted {
-                    let response = AgentMessage::FileChunk {
+                    let frame = encode_chunk_frame(
                         req_id,
-                        offset: 0,
-                        data: vec![],
-                        done: true,
-                        error: Some(
-                            "agent_overloaded: file I/O queue is full".to_string(),
-                        ),
-                        file_size: None,
-                        modified: None,
-                    };
-                    if !queue_agent_message(control_tx, &response) {
+                        0,
+                        vec![],
+                        true,
+                        Some("agent_overloaded: file I/O queue is full".to_string()),
+                        None,
+                        None,
+                        false,
+                    );
+                    if !queue_frame(control_tx, frame) {
                         tracing::warn!("Failed to send file read overload response, reconnecting");
                         return Err(DisconnectReason::ControlQueueClosed);
                     }

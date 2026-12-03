@@ -1,4 +1,8 @@
-use crate::agent_requests::{cleanup_pending, PendingResponseCleanup};
+use crate::agent_requests::{
+    binary_chunk_channel, cleanup_pending, cleanup_pending_binary_now, PendingBinaryChunkCleanup,
+    PendingResponseCleanup,
+};
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use axum::extract::{Extension, Path, Query, State};
@@ -74,7 +78,7 @@ fn is_inline_type(content_type: &str) -> bool {
 use filebox_protocol::message::HubMessage;
 
 use crate::state::{
-    AppState, AuthenticatedSession, PendingResponse, PreviewSession,
+    AppState, AuthenticatedSession, PendingBinaryChunk, PendingResponse, PreviewSession,
     MAX_PENDING_RESPONSES,
 };
 
@@ -289,13 +293,24 @@ struct RawBodyStart {
     offset_start: u64,
     body_len: u64,
     is_partial: bool,
-    first_chunk: Option<(Vec<u8>, bool)>,
+    first_chunk: Option<(axum::body::Bytes, bool)>,
 }
 
 /// Bytes requested per Agent round-trip while proxying a raw/preview stream.
 /// Matches [`filebox_protocol::message::FILE_CHUNK_MAX_BYTES`] so hub asks and
 /// agent clamps stay aligned on slow or jittery links.
 const RAW_STREAM_CHUNK_BYTES: u64 = filebox_protocol::message::FILE_CHUNK_MAX_BYTES;
+
+/// Adaptive sliding-window pipelining depth (in chunks) per raw file stream.
+/// Starts at 4 (2 MiB) and ramps up to 16 (8 MiB) when Hub semaphore headroom
+/// is available so even high-bandwidth, high-RTT links (e.g. 20–50 MB/s at
+/// 200–400 ms RTT) stay 100% saturated; under concurrent multi-stream load it
+/// settles at 8 (4 MiB) to keep sharing fair.
+const RAW_STREAM_PIPELINE_INITIAL: usize = 4;
+const RAW_STREAM_PIPELINE_CONTESTED_MAX: usize = 8;
+const RAW_STREAM_PIPELINE_MAX: usize = 16;
+/// Bounded body channel between the pipelined producer and HTTP writer.
+const RAW_STREAM_BODY_QUEUE_CAPACITY: usize = 16;
 
 /// Pause between raw-chunk retries while waiting for a flaky agent to recover.
 const RAW_CHUNK_RETRY_DELAY: Duration = Duration::from_millis(500);
@@ -360,7 +375,7 @@ async fn send_raw_body_item(
     )
 }
 
-type RawStreamChunk = (Vec<u8>, bool, Option<u64>, Option<String>);
+type RawStreamChunk = (axum::body::Bytes, bool, Option<u64>, Option<String>);
 
 /// One Agent FileRead round-trip, bounded by the hub raw-read semaphore.
 async fn fetch_raw_stream_chunk(
@@ -394,6 +409,90 @@ fn spawn_raw_chunk_prefetch(
     }))
 }
 
+/// Ordered sliding-window pipeline of in-flight Agent `FileReadRequest`s.
+/// Keeps up to `window` chunks concurrently in flight so high-RTT links stay
+/// continuously saturated while delivering chunks strictly in offset order.
+/// Dropping the pipeline aborts every in-flight prefetch and cancels Agent work.
+struct ChunkPipeline {
+    state: AppState,
+    target: RawFileTarget,
+    end_offset: u64,
+    next_queued_offset: u64,
+    window: usize,
+    inflight: VecDeque<(u64, AbortOnDropHandle<Result<RawStreamChunk, String>>)>,
+}
+
+impl ChunkPipeline {
+    fn new(state: AppState, target: RawFileTarget, start_offset: u64, end_offset: u64) -> Self {
+        Self {
+            state,
+            target,
+            end_offset,
+            next_queued_offset: start_offset,
+            window: RAW_STREAM_PIPELINE_INITIAL,
+            inflight: VecDeque::with_capacity(RAW_STREAM_PIPELINE_MAX),
+        }
+    }
+
+    fn fill(&mut self) {
+        while self.inflight.len() < self.window && self.next_queued_offset < self.end_offset {
+            let offset = self.next_queued_offset;
+            let remaining = self.end_offset - offset;
+            let len = remaining.min(RAW_STREAM_CHUNK_BYTES);
+            self.next_queued_offset = offset.saturating_add(len);
+            let handle = spawn_raw_chunk_prefetch(
+                self.state.clone(),
+                self.target.clone(),
+                offset,
+                len,
+            );
+            self.inflight.push_back((offset, handle));
+        }
+    }
+
+    fn realign(&mut self, expected_offset: u64) {
+        let misaligned = self
+            .inflight
+            .front()
+            .map(|(off, _)| *off != expected_offset)
+            .unwrap_or(self.next_queued_offset != expected_offset);
+        if misaligned {
+            self.inflight.clear();
+            self.next_queued_offset = expected_offset;
+        }
+    }
+
+    async fn next_chunk(&mut self, expected_offset: u64) -> Result<RawStreamChunk, String> {
+        self.realign(expected_offset);
+        self.fill();
+        let (_, handle) = self
+            .inflight
+            .pop_front()
+            .expect("pipeline must queue at least one chunk before end_offset");
+        let result = match handle.join().await {
+            Ok(res) => res,
+            Err(_) => Err("File chunk prefetch cancelled".to_string()),
+        };
+        if result.is_ok() {
+            let cap = if self.state.raw_read_semaphore.available_permits() >= RAW_STREAM_PIPELINE_MAX {
+                RAW_STREAM_PIPELINE_MAX
+            } else {
+                RAW_STREAM_PIPELINE_CONTESTED_MAX
+            };
+            if self.window < cap {
+                self.window = (self.window + 2).min(cap);
+            } else if self.window > cap {
+                self.window = cap;
+            }
+        }
+        result
+    }
+
+    fn abort_all(&mut self) {
+        self.inflight.clear();
+    }
+}
+
 /// Tokio JoinHandle does not abort on drop. HTML document collection is the
 /// handler future, so Cancel/unmount must kill an in-flight prefetch or it
 /// keeps a raw-read permit for the retry budget.
@@ -402,12 +501,6 @@ struct AbortOnDropHandle<T>(Option<tokio::task::JoinHandle<T>>);
 impl<T> AbortOnDropHandle<T> {
     fn new(handle: tokio::task::JoinHandle<T>) -> Self {
         Self(Some(handle))
-    }
-
-    fn abort(&self) {
-        if let Some(handle) = self.0.as_ref() {
-            handle.abort();
-        }
     }
 
     async fn join(mut self) -> Result<T, tokio::task::JoinError> {
@@ -783,9 +876,7 @@ async fn serve_raw_file(
     let body = if is_head {
         axum::body::Body::empty()
     } else {
-        // Capacity 2: the producer can queue the next Agent chunk while the
-        // HTTP client is still draining the current one.
-        let (body_tx, body_rx) = mpsc::channel(2);
+        let (body_tx, body_rx) = mpsc::channel(RAW_STREAM_BODY_QUEUE_CAPACITY);
         let producer_state = state.clone();
         let producer_target = target.clone();
         let producer_modified = initial_modified.clone();
@@ -796,6 +887,21 @@ async fn serve_raw_file(
                 (chunk, done, Some(file_size), expected_modified.clone())
             });
             let mut first_chunk_pending = prefetched.is_some();
+            let end_offset = offset_start.saturating_add(body_len);
+            let initial_pipeline_offset = match prefetched.as_ref() {
+                Some((chunk, false, _, _)) => offset_start.saturating_add(chunk.len() as u64),
+                Some((_, true, _, _)) => end_offset,
+                None => offset_start,
+            };
+            let mut pipeline = ChunkPipeline::new(
+                producer_state.clone(),
+                producer_target.clone(),
+                initial_pipeline_offset,
+                end_offset,
+            );
+            // Kick off the sliding window immediately while delivering chunk 0
+            // (or before awaiting the first range chunk) so the pipe fills right away.
+            pipeline.fill();
             while sent < body_len {
                 // The no-stat flow's first chunk was already fetched (and
                 // preview-budgeted) before the response started; it enters
@@ -806,17 +912,10 @@ async fn serve_raw_file(
                     if let Some(chunk) = prefetched.take() {
                         chunk
                     } else {
-                        let remaining = body_len - sent;
-                        match fetch_raw_stream_chunk(
-                            &producer_state,
-                            &producer_target,
-                            offset_start + sent,
-                            remaining.min(RAW_STREAM_CHUNK_BYTES),
-                        )
-                        .await
-                        {
+                        match pipeline.next_chunk(offset_start + sent).await {
                             Ok(chunk) => chunk,
                             Err(err) => {
+                                pipeline.abort_all();
                                 let _ = send_raw_body_item(
                                     &body_tx,
                                     Err(std::io::Error::new(
@@ -841,6 +940,7 @@ async fn serve_raw_file(
                     chunk_modified,
                     &expected_modified,
                 ) {
+                    pipeline.abort_all();
                     let _ = send_raw_body_item(&body_tx, Err(failure.to_io_error())).await;
                     return;
                 }
@@ -850,6 +950,7 @@ async fn serve_raw_file(
                             .await
                             .is_err()
                     {
+                        pipeline.abort_all();
                         let _ = send_raw_body_item(
                             &body_tx,
                             Err(std::io::Error::new(
@@ -863,40 +964,19 @@ async fn serve_raw_file(
                 }
                 sent = sent.saturating_add(chunk.len() as u64);
                 let done_early = done && sent != body_len;
-                let prefetch = if !done_early && sent < body_len {
-                    let remaining = body_len - sent;
-                    Some(spawn_raw_chunk_prefetch(
-                        producer_state.clone(),
-                        producer_target.clone(),
-                        offset_start + sent,
-                        remaining.min(RAW_STREAM_CHUNK_BYTES),
-                    ))
+                if !done_early && sent < body_len {
+                    pipeline.realign(offset_start + sent);
+                    pipeline.fill();
                 } else {
-                    None
-                };
+                    pipeline.abort_all();
+                }
                 let send_ok = send_raw_body_item(
                     &body_tx,
-                    Ok(axum::body::Bytes::from(chunk)),
+                    Ok(chunk),
                 )
                 .await;
-                if let Some(handle) = prefetch {
-                    if !send_ok {
-                        handle.abort();
-                        return;
-                    }
-                    match handle.join().await {
-                        Ok(Ok(next)) => prefetched = Some(next),
-                        Ok(Err(err)) => {
-                            let _ = send_raw_body_item(
-                                &body_tx,
-                                Err(std::io::Error::new(std::io::ErrorKind::Other, err)),
-                            )
-                            .await;
-                            return;
-                        }
-                        Err(_) => return,
-                    }
-                } else if !send_ok {
+                if !send_ok {
+                    pipeline.abort_all();
                     return;
                 }
                 if done_early {
@@ -1049,37 +1129,16 @@ async fn collect_raw_file(
     let mut bytes = Vec::with_capacity(file_size as usize);
     let mut sent = 0u64;
     let expected_modified = initial_modified;
-    let mut prefetched: Option<RawStreamChunk> = None;
+    let mut pipeline = ChunkPipeline::new(state.clone(), target.clone(), 0, file_size);
+    pipeline.fill();
     while sent < file_size {
         let remaining = file_size - sent;
-        let chunk_result = if let Some(chunk) = prefetched.take() {
-            Ok(chunk)
-        } else {
-            fetch_raw_stream_chunk(
-                state,
-                target,
-                sent,
-                remaining.min(RAW_STREAM_CHUNK_BYTES),
-            )
-            .await
-        };
-
-        let (chunk, done, chunk_file_size, chunk_modified) = match chunk_result {
+        let (chunk, done, chunk_file_size, chunk_modified) = match pipeline.next_chunk(sent).await {
             Ok(chunk) => chunk,
             Err(err) => {
+                pipeline.abort_all();
                 return Err(collect_raw_chunk_error(&err));
             }
-        };
-        let next_offset = sent.saturating_add(chunk.len() as u64);
-        let prefetch = if !done && next_offset < file_size {
-            Some(spawn_raw_chunk_prefetch(
-                state.clone(),
-                target.clone(),
-                next_offset,
-                (file_size - next_offset).min(RAW_STREAM_CHUNK_BYTES),
-            ))
-        } else {
-            None
         };
         if let Err(failure) = check_raw_chunk(
             &chunk,
@@ -1089,9 +1148,7 @@ async fn collect_raw_file(
             chunk_modified,
             &expected_modified,
         ) {
-            if let Some(handle) = &prefetch {
-                handle.abort();
-            }
+            pipeline.abort_all();
             return Err(match failure {
                 RawChunkFailure::FileChanged => error_response(
                     StatusCode::CONFLICT,
@@ -1118,9 +1175,7 @@ async fn collect_raw_file(
                 .await
                 .is_err()
             {
-                if let Some(handle) = &prefetch {
-                    handle.abort();
-                }
+                pipeline.abort_all();
                 return Err(error_response(
                     StatusCode::UNAUTHORIZED,
                     "preview_expired",
@@ -1130,11 +1185,9 @@ async fn collect_raw_file(
             }
         }
         bytes.extend_from_slice(&chunk);
-        sent = next_offset;
+        sent = sent.saturating_add(chunk.len() as u64);
         if done && sent != file_size {
-            if let Some(handle) = prefetch {
-                handle.abort();
-            }
+            pipeline.abort_all();
             return Err(error_response(
                 StatusCode::BAD_GATEWAY,
                 "file_unavailable",
@@ -1142,19 +1195,9 @@ async fn collect_raw_file(
                 true,
             ));
         }
-        if let Some(handle) = prefetch {
-            match handle.join().await {
-                Ok(Ok(next)) => prefetched = Some(next),
-                Ok(Err(err)) => return Err(collect_raw_chunk_error(&err)),
-                Err(_) => {
-                    return Err(error_response(
-                        StatusCode::BAD_GATEWAY,
-                        "preview_document_error",
-                        "Failed to read the HTML document: prefetch cancelled",
-                        true,
-                    ))
-                }
-            }
+        if sent < file_size {
+            pipeline.realign(sent);
+            pipeline.fill();
         }
     }
     Ok(bytes)
@@ -1186,7 +1229,7 @@ fn collect_raw_chunk_error(err: &str) -> Response {
 async fn fetch_first_chunk(
     state: &AppState,
     target: &RawFileTarget,
-) -> Result<(Vec<u8>, bool, u64, Option<String>), Response> {
+) -> Result<(axum::body::Bytes, bool, u64, Option<String>), Response> {
     let (chunk, done, chunk_file_size, chunk_modified) = match request_raw_chunk(
         state,
         target,
@@ -1307,7 +1350,7 @@ async fn request_raw_chunk_with_retry(
     target: &RawFileTarget,
     offset: u64,
     length: u64,
-) -> Result<(Vec<u8>, bool, Option<u64>, Option<String>), String> {
+) -> Result<RawStreamChunk, String> {
     let deadline = tokio::time::Instant::now() + RAW_CHUNK_RETRY_BUDGET;
     let mut attempt = 0u32;
     let mut last_err: Option<String> = None;
@@ -1353,54 +1396,196 @@ async fn request_raw_chunk_with_retry(
     }
 }
 
+// Keep rolling upgrades compatible with the historical 4 MiB agent
+// limit, but reject arbitrary payloads before they can be accepted into
+// the raw response path. Current agents and Hub requests use 512 KiB.
+const MAX_ACCEPTED_AGENT_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
 async fn request_raw_chunk(
     state: &AppState,
     target: &RawFileTarget,
     offset: u64,
     length: u64,
     timeout: Duration,
-) -> Result<(Vec<u8>, bool, Option<u64>, Option<String>), String> {
+) -> Result<RawStreamChunk, String> {
     let req_id = format!("file_{}", Uuid::new_v4());
-    let value = request_raw_agent(
-        state,
-        target,
-        req_id.clone(),
-        HubMessage::FileReadRequest {
-            req_id,
-            root: target.root.clone(),
-            path: target.path.clone(),
-            offset,
-            length: Some(length),
-        },
-        timeout,
-    )
-    .await?;
-    if let Some(err) = value["error"].as_str() {
-        return Err(err.to_string());
+    // Single registry read decides binary vs legacy JSON and enqueues the
+    // request atomically against the captured connection generation.
+    enum Waiter {
+        Binary(
+            mpsc::Receiver<Result<axum::body::Bytes, String>>,
+            tokio::sync::mpsc::WeakSender<Result<axum::body::Bytes, String>>,
+        ),
+        Json(
+            mpsc::Receiver<serde_json::Value>,
+            tokio::sync::mpsc::WeakSender<serde_json::Value>,
+        ),
     }
-    let returned_offset = value["offset"]
-        .as_u64()
-        .ok_or_else(|| "Agent returned an invalid file chunk offset".to_string())?;
-    if returned_offset != offset {
-        return Err("Agent returned a mismatched file chunk offset".to_string());
+
+    let waiter = {
+        let inner = state.inner.read().await;
+        let Some(agent) = inner.agents.get(&target.agent_id) else {
+            return Err("Agent not found or offline".to_string());
+        };
+        if agent.status == crate::agent_registry::AgentStatus::Offline {
+            return Err("Agent is offline".to_string());
+        }
+        let connection_id = agent.connection_id;
+        let use_binary = agent.capabilities.binary_file_chunks;
+        if use_binary {
+            let (resp_tx, resp_rx, response_owner) = binary_chunk_channel();
+            let pending_json_len = inner.pending_responses.read().await.len();
+            {
+                let mut binary_map = state.pending_binary_chunks.lock().unwrap();
+                if pending_json_len + binary_map.len() >= MAX_PENDING_RESPONSES {
+                    return Err("Hub pending request limit reached".to_string());
+                }
+                binary_map.insert(
+                    req_id.clone(),
+                    PendingBinaryChunk {
+                        tx: resp_tx,
+                        agent_id: target.agent_id.clone(),
+                        connection_id,
+                    },
+                );
+            }
+            let send_ok = inner.agents.send_to_agent(
+                &target.agent_id,
+                HubMessage::FileReadRequest {
+                    req_id: req_id.clone(),
+                    root: target.root.clone(),
+                    path: target.path.clone(),
+                    offset,
+                    length: Some(length),
+                    binary: true,
+                },
+            );
+            if !send_ok {
+                cleanup_pending_binary_now(state, &req_id);
+                return Err("Failed to send request to agent".to_string());
+            }
+            Waiter::Binary(resp_rx, response_owner)
+        } else {
+            let (resp_tx, resp_rx, response_owner) = crate::agent_requests::response_channel();
+            let mut pending = inner.pending_responses.write().await;
+            let binary_len = state.pending_binary_chunks.lock().unwrap().len();
+            if pending.len() + binary_len >= MAX_PENDING_RESPONSES {
+                return Err("Hub pending request limit reached".to_string());
+            }
+            pending.insert(
+                req_id.clone(),
+                PendingResponse {
+                    tx: resp_tx,
+                    agent_id: target.agent_id.clone(),
+                    connection_id,
+                    session_id: target.session_id.clone(),
+                    desired_roots: None,
+                    desired_collections: None,
+                },
+            );
+            drop(pending);
+            let send_ok = inner.agents.send_to_agent(
+                &target.agent_id,
+                HubMessage::FileReadRequest {
+                    req_id: req_id.clone(),
+                    root: target.root.clone(),
+                    path: target.path.clone(),
+                    offset,
+                    length: Some(length),
+                    binary: false,
+                },
+            );
+            if !send_ok {
+                drop(inner);
+                cleanup_pending(state, &req_id).await;
+                return Err("Failed to send request to agent".to_string());
+            }
+            Waiter::Json(resp_rx, response_owner)
+        }
+    };
+
+    match waiter {
+        Waiter::Binary(mut resp_rx, response_owner) => {
+            let cleanup = PendingBinaryChunkCleanup::new(
+                state.clone(),
+                req_id,
+                Some(target.agent_id.clone()),
+                response_owner,
+            );
+            let response = tokio::time::timeout(timeout, resp_rx.recv()).await;
+            let cancelled = !matches!(response, Ok(Some(_)));
+            cleanup.finish(cancelled).await;
+            let frame = match response {
+                Ok(Some(Ok(frame))) => frame,
+                Ok(Some(Err(err))) => return Err(err),
+                _ => return Err("Agent did not respond in time".to_string()),
+            };
+            let header = filebox_protocol::binary_chunk::decode_file_chunk_header(&frame)
+                .map_err(|e| format!("Invalid binary file chunk: {}", e))?;
+            if let Some(err) = header.error {
+                return Err(err);
+            }
+            if header.offset != offset {
+                return Err("Agent returned a mismatched file chunk offset".to_string());
+            }
+            let data = if header.compressed {
+                let decoded = filebox_protocol::binary_chunk::decompress_payload(
+                    &frame[header.payload_offset..],
+                    MAX_ACCEPTED_AGENT_CHUNK_BYTES,
+                )
+                .map_err(|e| format!("Invalid binary file chunk: {}", e))?;
+                axum::body::Bytes::from(decoded)
+            } else {
+                // Zero-copy slice directly out of the WebSocket frame buffer.
+                let payload = frame.slice(header.payload_offset..);
+                if payload.len() > MAX_ACCEPTED_AGENT_CHUNK_BYTES {
+                    return Err("Agent returned an oversized file chunk".to_string());
+                }
+                payload
+            };
+            if data.len() as u64 > length {
+                return Err("Agent returned more bytes than requested".to_string());
+            }
+            Ok((data, header.done, header.file_size, header.modified))
+        }
+        Waiter::Json(mut resp_rx, response_owner) => {
+            let cleanup = PendingResponseCleanup::new(
+                state.clone(),
+                req_id,
+                Some(target.agent_id.clone()),
+                response_owner,
+            );
+            let response = tokio::time::timeout(timeout, resp_rx.recv()).await;
+            let cancelled = !matches!(response, Ok(Some(_)));
+            cleanup.finish(cancelled).await;
+            let value = match response {
+                Ok(Some(value)) => value,
+                _ => return Err("Agent did not respond in time".to_string()),
+            };
+            if let Some(err) = value["error"].as_str() {
+                return Err(err.to_string());
+            }
+            let returned_offset = value["offset"]
+                .as_u64()
+                .ok_or_else(|| "Agent returned an invalid file chunk offset".to_string())?;
+            if returned_offset != offset {
+                return Err("Agent returned a mismatched file chunk offset".to_string());
+            }
+            let data = decode_file_chunk_data(&value["data"])?;
+            if data.len() > MAX_ACCEPTED_AGENT_CHUNK_BYTES {
+                return Err("Agent returned an oversized file chunk".to_string());
+            }
+            if data.len() as u64 > length {
+                return Err("Agent returned more bytes than requested".to_string());
+            }
+            Ok((
+                axum::body::Bytes::from(data),
+                value["done"].as_bool().unwrap_or(true),
+                value["file_size"].as_u64(),
+                value["modified"].as_str().map(str::to_string),
+            ))
+        }
     }
-    let data = decode_file_chunk_data(&value["data"])?;
-    // Keep rolling upgrades compatible with the historical 4 MiB agent
-    // limit, but reject arbitrary payloads before they can be accepted into
-    // the raw response path. Current agents and Hub requests use 512 KiB.
-    const MAX_ACCEPTED_AGENT_CHUNK_BYTES: usize = 4 * 1024 * 1024;
-    if data.len() > MAX_ACCEPTED_AGENT_CHUNK_BYTES {
-        return Err("Agent returned an oversized file chunk".to_string());
-    }
-    if data.len() as u64 > length {
-        return Err("Agent returned more bytes than requested".to_string());
-    }
-    Ok((
-        data,
-        value["done"].as_bool().unwrap_or(true),
-        value["file_size"].as_u64(),
-        value["modified"].as_str().map(str::to_string),
-    ))
 }
 
 async fn request_raw_agent(
@@ -3126,6 +3311,298 @@ mod tests {
         );
         let body = axum::body::to_bytes(second.into_body(), 1024).await.unwrap();
         assert!(body.is_empty(), "a 304 must carry no body");
+
+        agent_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn file_raw_handler_streams_binary_zstd_chunks_with_concurrent_pipelining() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let state = AppState::new(&test_config(), true);
+        let chunk = filebox_protocol::message::FILE_CHUNK_MAX_BYTES;
+        let file_total = chunk * 8; // 4 MiB (8 chunks)
+        let source: Vec<u8> = (0..file_total as usize)
+            .map(|i| b"0123456789abcdef\n"[i % 17])
+            .collect();
+        let source_arc = Arc::new(source.clone());
+
+        let (tx, mut rx) = mpsc::channel::<HubMessage>(256);
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let wire_bytes = Arc::new(AtomicUsize::new(0));
+
+        let active_clone = active.clone();
+        let max_active_clone = max_active.clone();
+        let wire_bytes_clone = wire_bytes.clone();
+        let state_for_agent = state.clone();
+        let agent_handle = tokio::spawn(async move {
+            let mut workers = JoinSet::new();
+            while let Some(msg) = rx.recv().await {
+                let HubMessage::FileReadRequest {
+                    req_id,
+                    offset,
+                    length,
+                    binary,
+                    ..
+                } = msg
+                else {
+                    continue;
+                };
+                assert!(binary, "Hub must request binary=true when agent advertises binary_file_chunks");
+                let src = source_arc.clone();
+                let st = state_for_agent.clone();
+                let act = active_clone.clone();
+                let max_act = max_active_clone.clone();
+                let wire = wire_bytes_clone.clone();
+                workers.spawn(async move {
+                    let now = act.fetch_add(1, Ordering::AcqRel) + 1;
+                    max_act.fetch_max(now, Ordering::AcqRel);
+                    // Simulate 25ms RTT per chunk so concurrent pipelining is observable.
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    let start = offset as usize;
+                    let remaining = src.len().saturating_sub(start);
+                    let len = length.unwrap_or(chunk).min(chunk) as usize;
+                    let end = start + remaining.min(len);
+                    let done = end >= src.len();
+                    let frame = filebox_protocol::binary_chunk::encode_file_chunk(
+                        &req_id,
+                        offset,
+                        &src[start..end],
+                        done,
+                        None,
+                        Some(src.len() as u64),
+                        Some(MOCK_MODIFIED),
+                        true,
+                    )
+                    .unwrap();
+                    wire.fetch_add(frame.len(), Ordering::AcqRel);
+                    let pending = st.pending_binary_chunks.lock().unwrap().remove(&req_id);
+                    if let Some(p) = pending {
+                        p.deliver(Ok(axum::body::Bytes::from(frame)));
+                    }
+                    act.fetch_sub(1, Ordering::AcqRel);
+                });
+            }
+            while workers.join_next().await.is_some() {}
+        });
+
+        {
+            let mut inner = state.inner.write().await;
+            inner.agents.register(
+                "a1".to_string(),
+                "BinaryAgent".to_string(),
+                tx,
+                Arc::new(Notify::new()),
+                0,
+                vec![],
+                0,
+                vec![],
+                Capabilities {
+                    binary_file_chunks: true,
+                    ..Capabilities::default()
+                },
+                None,
+            );
+        }
+
+        let response = file_raw_handler(
+            State(state.clone()),
+            test_session(),
+            Query(FileRawParams {
+                agent_id: "a1".to_string(),
+                root: "test".to_string(),
+                path: "data.csv".to_string(),
+            }),
+            build_raw_request(None),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), file_total as usize + 1024)
+            .await
+            .unwrap();
+        assert_eq!(bytes.as_ref(), source.as_slice());
+        assert!(
+            max_active.load(Ordering::Acquire) >= RAW_STREAM_PIPELINE_INITIAL,
+            "sliding-window pipeline must keep at least {} chunks concurrently in flight, saw {}",
+            RAW_STREAM_PIPELINE_INITIAL,
+            max_active.load(Ordering::Acquire),
+        );
+        assert!(
+            wire_bytes.load(Ordering::Acquire) < (file_total as usize) / 10,
+            "compressible CSV should shrink dramatically on the wire (sent {} of {} bytes)",
+            wire_bytes.load(Ordering::Acquire),
+            file_total,
+        );
+        assert_eq!(state.raw_read_semaphore.available_permits(), 96);
+
+        agent_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn file_raw_handler_realigns_pipeline_when_agent_returns_short_chunks() {
+        // Legacy/custom agent returning 128 KiB per chunk (smaller than 512 KiB
+        // RAW_STREAM_CHUNK_BYTES): ChunkPipeline must realign offsets cleanly
+        // and still deliver exact bytes without corruption.
+        let state = AppState::new(&test_config(), true);
+        let file_total: u64 = 1024 * 1024;
+        let short_cap: u64 = 128 * 1024;
+        let (tx, agent_handle) =
+            spawn_mock_file_agent(state.clone(), "a1", file_total, short_cap);
+        register_mock_agent(&state, "a1", tx).await;
+
+        let response = file_raw_handler(
+            State(state.clone()),
+            test_session(),
+            Query(FileRawParams {
+                agent_id: "a1".to_string(),
+                root: "test".to_string(),
+                path: "short_chunks.bin".to_string(),
+            }),
+            build_raw_request(None),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), file_total as usize + 1024)
+            .await
+            .unwrap();
+        assert_eq!(bytes.len(), file_total as usize);
+        assert!(bytes.iter().all(|&b| b == 0xAB));
+        assert_eq!(state.raw_read_semaphore.available_permits(), 96);
+
+        agent_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn disconnect_fails_pending_binary_chunk_waiters_immediately() {
+        let state = AppState::new(&test_config(), true);
+        let (tx, mut rx, _owner) = binary_chunk_channel();
+        state.pending_binary_chunks.lock().unwrap().insert(
+            "bin-req-1".to_string(),
+            PendingBinaryChunk {
+                tx,
+                agent_id: "a1".to_string(),
+                connection_id: 42,
+            },
+        );
+        let failed = state.fail_pending_for_connection("a1", 42).await;
+        assert_eq!(failed, 1);
+        let reply = rx.recv().await.unwrap();
+        assert_eq!(reply.unwrap_err(), "backend_offline");
+        assert!(state.pending_binary_chunks.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn file_raw_handler_ramps_adaptive_pipeline_past_eight_on_uncompressed_binary_file() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let state = AppState::new(&test_config(), true);
+        let chunk = filebox_protocol::message::FILE_CHUNK_MAX_BYTES;
+        let file_total = chunk * 18; // 9 MiB (18 chunks)
+        let (tx, mut rx) = mpsc::channel::<HubMessage>(256);
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+
+        let active_clone = active.clone();
+        let max_active_clone = max_active.clone();
+        let state_for_agent = state.clone();
+        let agent_handle = tokio::spawn(async move {
+            let mut workers = JoinSet::new();
+            while let Some(msg) = rx.recv().await {
+                let HubMessage::FileReadRequest {
+                    req_id,
+                    offset,
+                    length,
+                    binary,
+                    ..
+                } = msg
+                else {
+                    continue;
+                };
+                assert!(binary);
+                let st = state_for_agent.clone();
+                let act = active_clone.clone();
+                let max_act = max_active_clone.clone();
+                workers.spawn(async move {
+                    let now = act.fetch_add(1, Ordering::AcqRel) + 1;
+                    max_act.fetch_max(now, Ordering::AcqRel);
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let remaining = file_total.saturating_sub(offset);
+                    let len = length.unwrap_or(chunk).min(chunk).min(remaining) as usize;
+                    let done = offset + len as u64 >= file_total;
+                    // Send uncompressed binary chunk (exercises zero-copy Bytes::slice path).
+                    let payload = vec![((offset / chunk) as u8).wrapping_add(1); len];
+                    let frame = filebox_protocol::binary_chunk::encode_file_chunk(
+                        &req_id,
+                        offset,
+                        &payload,
+                        done,
+                        None,
+                        Some(file_total),
+                        Some(MOCK_MODIFIED),
+                        false,
+                    )
+                    .unwrap();
+                    if let Some(p) = st.pending_binary_chunks.lock().unwrap().remove(&req_id) {
+                        p.deliver(Ok(axum::body::Bytes::from(frame)));
+                    }
+                    act.fetch_sub(1, Ordering::AcqRel);
+                });
+            }
+            while workers.join_next().await.is_some() {}
+        });
+
+        {
+            let mut inner = state.inner.write().await;
+            inner.agents.register(
+                "a1".to_string(),
+                "FastAgent".to_string(),
+                tx,
+                Arc::new(Notify::new()),
+                0,
+                vec![],
+                0,
+                vec![],
+                Capabilities {
+                    binary_file_chunks: true,
+                    ..Capabilities::default()
+                },
+                None,
+            );
+        }
+
+        let response = file_raw_handler(
+            State(state.clone()),
+            test_session(),
+            Query(FileRawParams {
+                agent_id: "a1".to_string(),
+                root: "test".to_string(),
+                path: "video.mp4".to_string(),
+            }),
+            build_raw_request(None),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), file_total as usize + 1024)
+            .await
+            .unwrap();
+        assert_eq!(bytes.len(), file_total as usize);
+        for idx in 0..18u64 {
+            let start = (idx * chunk) as usize;
+            let expected = (idx as u8).wrapping_add(1);
+            assert_eq!(bytes[start], expected);
+            assert_eq!(bytes[start + chunk as usize - 1], expected);
+        }
+        assert!(
+            max_active.load(Ordering::Acquire) > RAW_STREAM_PIPELINE_CONTESTED_MAX,
+            "adaptive pipeline should scale past {} under idle headroom, saw {}",
+            RAW_STREAM_PIPELINE_CONTESTED_MAX,
+            max_active.load(Ordering::Acquire),
+        );
+        assert_eq!(state.raw_read_semaphore.available_permits(), 96);
 
         agent_handle.abort();
     }

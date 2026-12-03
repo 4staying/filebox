@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod binary_chunk;
 pub mod denylist;
 pub mod ai_agents;
 pub mod message;

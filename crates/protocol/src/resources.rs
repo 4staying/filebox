@@ -159,6 +159,12 @@ pub struct Capabilities {
     /// feature; `available` reflects effective enablement and backend presence.
     #[serde(default)]
     pub ai_agents: Option<AiAgentsCapability>,
+    /// Whether this agent supports compact binary WebSocket `FileChunk` frames
+    /// (with opportunistic zstd compression) when requested via
+    /// `FileReadRequest { binary: true }`. Defaults to `false` for rolling
+    /// upgrades.
+    #[serde(default)]
+    pub binary_file_chunks: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -244,6 +250,7 @@ impl Default for Capabilities {
             office_timeout_secs: None,
             temp_upload: false,
             ai_agents: None,
+            binary_file_chunks: false,
         }
     }
 }

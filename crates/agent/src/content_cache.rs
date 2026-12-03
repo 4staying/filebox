@@ -69,6 +69,13 @@ const LOGICAL_RESTAT_COOLDOWN_MS: u64 = 2000;
 /// Bound on (root, rel-path) aliases. Each is a handful of bytes; this is
 /// just a leak cap if a client walks a huge tree without evicting content.
 const MAX_LOGICAL_ALIASES: usize = 4096;
+/// Max cached open read-only file descriptors for streaming files larger than
+/// `max_file_bytes` (or uncached ranges). Reuses one fd across pipelined
+/// `pread` chunks without repeating `canonicalize` / `openat` / `close`.
+const MAX_OPEN_FILES: usize = 16;
+/// Hard ceiling on keeping a cached open fd before re-opening via path
+/// resolution (detects atomic renames / replacements promptly).
+const MAX_OPEN_FILE_AGE: Duration = Duration::from_secs(10);
 
 /// Result of waiting on an in-flight fill. Cancel is distinct from miss so a
 /// cancelled request does not fall through to canonicalize/open.
@@ -91,7 +98,22 @@ pub struct ContentCache {
     /// (root name, relative path) → last successful open's canonical key.
     /// Lets sequential FileReadRequests skip NFS metadata for a few seconds.
     logical: Mutex<HashMap<(String, String), LogicalAlias>>,
+    /// (root name, relative path) → recently validated open `File` handle for
+    /// stateless positional `pread` on large / streaming files.
+    open_files: Mutex<HashMap<(String, String), OpenFileEntry>>,
     restat_cooldown_ms: AtomicU64,
+}
+
+/// Cached open read-only file handle validated through `resolve_path` +
+/// `open_resolved_leaf`. Dropped on root reconfigure (`clear()`) and after
+/// idle/max-age expiration.
+pub struct OpenFileEntry {
+    pub file: Arc<File>,
+    pub size: u64,
+    pub mtime: Option<SystemTime>,
+    pub modified: Option<String>,
+    opened_at: Instant,
+    last_used: Instant,
 }
 
 /// Last successful open of a logical (root, rel) path. Validated `size` +
@@ -124,6 +146,20 @@ struct Fills {
     active: usize,
 }
 
+enum FillBuffer {
+    Reading(Vec<u8>),
+    Completed(Arc<Vec<u8>>),
+}
+
+impl FillBuffer {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            FillBuffer::Reading(buf) => buf.as_slice(),
+            FillBuffer::Completed(arc) => arc.as_slice(),
+        }
+    }
+}
+
 /// In-flight background fill for one file.
 struct FillState {
     /// File state the fill is keyed on. Requests only serve from the buffer
@@ -132,8 +168,9 @@ struct FillState {
     size: u64,
     mtime: SystemTime,
     /// Bytes read so far; grows as the fill progresses and is the source of
-    /// truth for range coverage.
-    data: Mutex<Vec<u8>>,
+    /// truth for range coverage. Swapped to `Completed(Arc)` without cloning
+    /// once EOF is reached.
+    data: Mutex<FillBuffer>,
     cancelled: AtomicBool,
     /// Set just before the fill thread drops its in-flight entry so waiters
     /// can distinguish "still reading" from "gone".
@@ -165,6 +202,7 @@ impl ContentCache {
             }),
             generation: AtomicU64::new(0),
             logical: Mutex::new(HashMap::new()),
+            open_files: Mutex::new(HashMap::new()),
             restat_cooldown_ms: AtomicU64::new(LOGICAL_RESTAT_COOLDOWN_MS),
         }
     }
@@ -225,16 +263,23 @@ impl ContentCache {
 
     #[cfg(test)]
     pub fn insert(&self, path: PathBuf, size: u64, mtime: SystemTime, data: Vec<u8>) {
-        self.insert_with_generation(None, path, size, mtime, data);
+        self.insert_arc_with_generation(None, path, size, mtime, Arc::new(data));
     }
 
-    fn insert_with_generation(
+    /// Insert an already-read whole file directly (e.g. a <=512 KiB file read
+    /// in one shot), avoiding a redundant background thread spawn and second
+    /// disk read.
+    pub fn insert_direct(&self, path: PathBuf, size: u64, mtime: SystemTime, data: Vec<u8>) {
+        self.insert_arc_with_generation(None, path, size, mtime, Arc::new(data));
+    }
+
+    fn insert_arc_with_generation(
         &self,
         required_generation: Option<u64>,
         path: PathBuf,
         size: u64,
         mtime: SystemTime,
-        data: Vec<u8>,
+        data: Arc<Vec<u8>>,
     ) {
         if self.max_total_bytes == 0 {
             return;
@@ -264,7 +309,7 @@ impl ContentCache {
             Entry {
                 size,
                 mtime,
-                data: Arc::new(data),
+                data,
                 last_used: clock,
             },
         );
@@ -286,6 +331,7 @@ impl ContentCache {
         fills.in_flight.clear();
         drop(fills);
         self.logical.lock().unwrap().clear();
+        self.open_files.lock().unwrap().clear();
         let mut inner = self.inner.lock().unwrap();
         inner.entries.clear();
         inner.total_bytes = 0;
@@ -357,25 +403,132 @@ impl ContentCache {
         }
     }
 
+    /// Look up a recently opened read-only `File` handle for stateless `pread`
+    /// streaming on large/uncached files. Respects `restat_cooldown_ms` and
+    /// `MAX_OPEN_FILE_AGE`.
+    pub fn get_open_file(
+        &self,
+        root: &str,
+        rel: &str,
+    ) -> Option<(Arc<File>, u64, Option<SystemTime>, Option<String>)> {
+        let cooldown = self.restat_cooldown();
+        if cooldown.is_zero() {
+            return None;
+        }
+        let now = Instant::now();
+        let mut map = self.open_files.lock().unwrap();
+        let key = (root.to_string(), rel.to_string());
+        let expired = map
+            .get(&key)
+            .is_some_and(|e| now.duration_since(e.last_used) > cooldown || now.duration_since(e.opened_at) > MAX_OPEN_FILE_AGE);
+        if expired {
+            map.remove(&key);
+            return None;
+        }
+        let entry = map.get_mut(&key)?;
+        entry.last_used = now;
+        Some((
+            Arc::clone(&entry.file),
+            entry.size,
+            entry.mtime,
+            entry.modified.clone(),
+        ))
+    }
+
+    pub fn remember_open_file(
+        &self,
+        root: &str,
+        rel: &str,
+        file: Arc<File>,
+        size: u64,
+        mtime: Option<SystemTime>,
+        modified: Option<String>,
+    ) {
+        let cooldown = self.restat_cooldown();
+        if cooldown.is_zero() {
+            return;
+        }
+        let now = Instant::now();
+        let mut map = self.open_files.lock().unwrap();
+        map.retain(|_, e| {
+            now.duration_since(e.last_used) <= cooldown
+                && now.duration_since(e.opened_at) <= MAX_OPEN_FILE_AGE
+        });
+        map.insert(
+            (root.to_string(), rel.to_string()),
+            OpenFileEntry {
+                file,
+                size,
+                mtime,
+                modified,
+                opened_at: now,
+                last_used: now,
+            },
+        );
+        while map.len() > MAX_OPEN_FILES {
+            let oldest = map
+                .iter()
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(k, _)| k.clone());
+            let Some(oldest) = oldest else { break };
+            map.remove(&oldest);
+        }
+    }
+
+    pub fn forget_open_file(&self, root: &str, rel: &str) {
+        self.open_files
+            .lock()
+            .unwrap()
+            .remove(&(root.to_string(), rel.to_string()));
+    }
+
     /// Start a background whole-file fill for `path` (stat key
     /// `size`/`mtime`) if one isn't already running and a slot is free.
     /// The fill re-opens the file itself, aborts if the stat no longer
     /// matches, reads the whole file in segments, and inserts the finished
     /// entry. Returns `true` when a fill is running or was started.
     pub fn begin_fill(self: &Arc<Self>, path: PathBuf, size: u64, mtime: SystemTime) -> bool {
+        self.begin_fill_inner(path, size, mtime, None)
+    }
+
+    /// Start a background whole-file fill reusing an already-open `File`
+    /// positioned immediately after `seed` (bytes `0..seed.len()`). Eliminates
+    /// both the second `open()` and double-reading the first 512 KiB chunk.
+    pub fn begin_fill_with_seed(
+        self: &Arc<Self>,
+        path: PathBuf,
+        file: File,
+        seed: Vec<u8>,
+        size: u64,
+        mtime: SystemTime,
+    ) -> bool {
+        self.begin_fill_inner(path, size, mtime, Some((file, seed)))
+    }
+
+    fn begin_fill_inner(
+        self: &Arc<Self>,
+        path: PathBuf,
+        size: u64,
+        mtime: SystemTime,
+        seeded: Option<(File, Vec<u8>)>,
+    ) -> bool {
         if self.max_total_bytes == 0 || size == 0 || size > self.max_file_bytes as u64 {
             return false;
         }
         // Read the generation BEFORE registering the fill state. A fill
         // registered under a pre-clear generation can never pass
-        // `insert_with_generation`'s check after `clear()` bumps the
+        // `insert_arc_with_generation`'s check after `clear()` bumps the
         // generation, and one that registers after a clear has finished is
-        // a fresh post-clear fill (legitimate). Reading it after
-        // registration would let a fill registered pre-clear capture the
-        // post-clear generation when `clear()` is preempted between its
-        // `fetch_add` and its cancel loop, and slip stale bytes in after
-        // the entries were wiped.
+        // a fresh post-clear fill (legitimate).
         let generation = self.generation.load(Ordering::Acquire);
+        let (seed_file, initial_buf) = match seeded {
+            Some((file, seed)) => {
+                let mut buf = Vec::with_capacity(size as usize);
+                buf.extend_from_slice(&seed);
+                (Some(file), buf)
+            }
+            None => (None, Vec::new()),
+        };
         let state = {
             let mut fills = self.fills.lock().unwrap();
             if fills.in_flight.contains_key(&path) {
@@ -387,7 +540,7 @@ impl ContentCache {
             let state = Arc::new(FillState {
                 size,
                 mtime,
-                data: Mutex::new(Vec::new()),
+                data: Mutex::new(FillBuffer::Reading(initial_buf)),
                 cancelled: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
                 cond: Condvar::new(),
@@ -401,7 +554,7 @@ impl ContentCache {
         let thread_state = Arc::clone(&state);
         if std::thread::Builder::new()
             .name("content-cache-fill".to_string())
-            .spawn(move || fill_thread(cache, thread_path, generation, thread_state))
+            .spawn(move || fill_thread(cache, thread_path, generation, thread_state, seed_file))
             .is_err()
         {
             // Thread spawn failed (resource exhaustion): free the slot and
@@ -442,7 +595,8 @@ impl ContentCache {
             return None;
         }
         let data = state.data.lock().unwrap();
-        let data_len = data.len() as u64;
+        let slice = data.as_slice();
+        let data_len = slice.len() as u64;
         if data_len < offset {
             return None;
         }
@@ -455,7 +609,7 @@ impl ContentCache {
             return None;
         }
         let start = offset as usize;
-        Some(data[start..start + to_read].to_vec())
+        Some(slice[start..start + to_read].to_vec())
     }
 
     /// Wait until the in-flight fill covers a full wire chunk at `offset`
@@ -497,7 +651,11 @@ impl ContentCache {
         if want == 0 {
             return FillWait::Ready(Vec::new());
         }
-        let slack = max_chunk as u64;
+        // Accommodate Hub adaptive sliding-window pipelining (up to 16 chunks
+        // ahead) so pipelined sequential reads ride the single sequential
+        // fill thread instead of spawning competing disk opens, while small
+        // far-ahead random range probes still return Unavailable promptly.
+        let slack = (max_chunk as u64).saturating_mul(20);
         loop {
             if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) {
                 return FillWait::Cancelled;
@@ -506,7 +664,8 @@ impl ContentCache {
                 return FillWait::Unavailable;
             }
             let guard = state.data.lock().unwrap();
-            let len = guard.len() as u64;
+            let slice = guard.as_slice();
+            let len = slice.len() as u64;
             if len + slack < offset && !state.finished.load(Ordering::Acquire) {
                 // Fill is still reading from the start; this request jumped
                 // far ahead. Don't wait.
@@ -517,7 +676,7 @@ impl ContentCache {
                 let finished = state.finished.load(Ordering::Acquire);
                 if available >= want {
                     let start = offset as usize;
-                    return FillWait::Ready(guard[start..start + want].to_vec());
+                    return FillWait::Ready(slice[start..start + want].to_vec());
                 }
                 if finished {
                     if available == 0 {
@@ -525,7 +684,7 @@ impl ContentCache {
                     }
                     if len >= size {
                         let start = offset as usize;
-                        return FillWait::Ready(guard[start..start + available].to_vec());
+                        return FillWait::Ready(slice[start..start + available].to_vec());
                     }
                     return FillWait::Unavailable;
                 }
@@ -587,7 +746,13 @@ impl ContentCache {
 /// FS job pool) so a long fill can never occupy one of the request workers.
 /// Reads in segments, publishing each segment into the shared buffer so
 /// live chunk reads can start serving from it as soon as it passes them.
-fn fill_thread(cache: Arc<ContentCache>, path: PathBuf, generation: u64, state: Arc<FillState>) {
+fn fill_thread(
+    cache: Arc<ContentCache>,
+    path: PathBuf,
+    generation: u64,
+    state: Arc<FillState>,
+    seed_file: Option<File>,
+) {
     let size = state.size;
     let mtime = state.mtime;
     let display_path = path.display().to_string();
@@ -596,13 +761,27 @@ fn fill_thread(cache: Arc<ContentCache>, path: PathBuf, generation: u64, state: 
     // the path can never be cached again until a root reconfigure.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         (|| -> std::io::Result<()> {
-            let mut file = File::open(&path)?;
-            let meta = file.metadata()?;
-            // The file changed since the request that started this fill: abort.
-            // A fresh request will start a new fill with the current stat.
-            if !meta.is_file() || meta.len() != size || meta.modified().ok() != Some(mtime) {
-                return Ok(());
-            }
+            let mut file = match seed_file {
+                Some(file) => file,
+                None => {
+                    let file = File::open(&path)?;
+                    let meta = file.metadata()?;
+                    // The file changed since the request that started this fill: abort.
+                    // A fresh request will start a new fill with the current stat.
+                    if !meta.is_file() || meta.len() != size || meta.modified().ok() != Some(mtime) {
+                        return Ok(());
+                    }
+                    // Pre-allocate once metadata matches so we avoid repeated
+                    // Vec reallocations (up to 128 MiB of copies for a 64 MiB file).
+                    let mut shared = state.data.lock().unwrap();
+                    if let FillBuffer::Reading(ref mut vec) = *shared {
+                        if vec.capacity() < size as usize {
+                            vec.reserve_exact((size as usize).saturating_sub(vec.len()));
+                        }
+                    }
+                    file
+                }
+            };
             let segment = FILL_SEGMENT_BYTES.min(size as usize).max(1);
             let mut buf = vec![0u8; segment];
             loop {
@@ -627,16 +806,28 @@ fn fill_thread(cache: Arc<ContentCache>, path: PathBuf, generation: u64, state: 
                 }
                 {
                     let mut shared = state.data.lock().unwrap();
-                    shared.extend_from_slice(&buf[..filled]);
+                    if let FillBuffer::Reading(ref mut vec) = *shared {
+                        vec.extend_from_slice(&buf[..filled]);
+                    }
                     state.cond.notify_all();
                 }
             }
-            // Short/oversized reads (file shrank or grew mid-fill) are rejected
-            // by the insert guard; the entry is keyed by the stat captured here.
-            // Take the bytes from the shared buffer — the same bytes live chunk
-            // reads have been served from all along.
-            let final_data = state.data.lock().unwrap().clone();
-            cache.insert_with_generation(Some(generation), path.clone(), size, mtime, final_data);
+            // Move the buffer into an Arc with ZERO clone and publish it to
+            // both waiters and the cache entry map.
+            let final_arc = {
+                let mut shared = state.data.lock().unwrap();
+                let owned = match std::mem::replace(&mut *shared, FillBuffer::Reading(Vec::new())) {
+                    FillBuffer::Reading(vec) => vec,
+                    FillBuffer::Completed(arc) => {
+                        *shared = FillBuffer::Completed(Arc::clone(&arc));
+                        return Ok(());
+                    }
+                };
+                let arc = Arc::new(owned);
+                *shared = FillBuffer::Completed(Arc::clone(&arc));
+                arc
+            };
+            cache.insert_arc_with_generation(Some(generation), path.clone(), size, mtime, final_arc);
             Ok(())
         })()
     }));
@@ -991,5 +1182,38 @@ mod tests {
             cache.wait_fill_slice(&path, size, mtime, 0, Some(1024), 1024, Some(&flag)),
             FillWait::Unavailable
         ));
+    }
+
+    #[test]
+    fn begin_fill_with_seed_reuses_open_file_and_completes_without_corruption() {
+        let (_dir, path, mtime, size) = temp_file(FILL_SEGMENT_BYTES * 2 + 123);
+        let cache = Arc::new(ContentCache::new(16 * 1024 * 1024, 4 * 1024 * 1024));
+        let mut file = File::open(&path).unwrap();
+        let mut seed = vec![0u8; FILL_SEGMENT_BYTES];
+        file.read_exact(&mut seed).unwrap();
+
+        assert!(cache.begin_fill_with_seed(path.clone(), file, seed, size, mtime));
+        assert!(
+            wait_until(|| cache.len() == 1, Duration::from_secs(5)),
+            "seeded fill should complete and insert whole entry"
+        );
+        let whole = cache.get(&path, size, mtime).expect("completed entry");
+        let on_disk = std::fs::read(&path).unwrap();
+        assert_eq!(whole.as_slice(), on_disk.as_slice());
+    }
+
+    #[test]
+    fn open_file_cache_stores_reuses_and_clears_handles() {
+        let (_dir, path, mtime, size) = temp_file(2048);
+        let cache = ContentCache::new(1024, 1024);
+        let file = Arc::new(File::open(&path).unwrap());
+        cache.remember_open_file("root", "a.bin", Arc::clone(&file), size, Some(mtime), None);
+        let (hit, hit_size, hit_mtime, _) = cache.get_open_file("root", "a.bin").expect("open fd hit");
+        assert!(Arc::ptr_eq(&hit, &file));
+        assert_eq!(hit_size, size);
+        assert_eq!(hit_mtime, Some(mtime));
+
+        cache.clear();
+        assert!(cache.get_open_file("root", "a.bin").is_none());
     }
 }

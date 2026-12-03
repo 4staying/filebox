@@ -52,6 +52,9 @@ impl Registration {
                 AppState::requeue_pending_response_locked(&mut inner, &req_id, &victim);
                 victim.deliver(crate::state::agent_disconnect_pending_error());
             }
+            for victim in state.drain_pending_binary_for_connection(&self.agent_id, old_id) {
+                victim.deliver(Err("backend_offline".to_string()));
+            }
         }
         let pending_roots = inner.agents.get(&self.agent_id).and_then(|a| a.pending_update.clone());
         let pending_collections = inner.agents.get(&self.agent_id).and_then(|a| a.pending_collections_update.clone());

@@ -68,7 +68,9 @@ pub async fn data_socket(State(state): State<AppState>, headers: HeaderMap, ws: 
     let inner = state.inner.read().await;
     let Some(connection) = inner.agents.get(agent).filter(|a| a.status != AgentStatus::Offline) else { return StatusCode::UNAUTHORIZED.into_response(); };
     let Some(pending) = state.tunnels.take(ticket, agent, connection.connection_id) else { return StatusCode::UNAUTHORIZED.into_response(); };
-    ws.max_message_size(tunnel::MAX_WS_MESSAGE).max_frame_size(tunnel::MAX_WS_MESSAGE)
+    ws.max_message_size(tunnel::MAX_WS_MESSAGE)
+        .max_frame_size(tunnel::MAX_WS_MESSAGE)
+        .write_buffer_size(256 * 1024)
         .on_upgrade(move |socket| async move { let _ = pending.tx.send(Ok(socket)); })
 }
 
@@ -110,7 +112,7 @@ async fn open(state: &AppState, agent: &str, port: u16) -> Result<Opened, Status
     };
     let ready = tokio::time::timeout(Duration::from_secs(300), socket.recv()).await;
     if !matches!(ready, Ok(Some(Ok(Message::Binary(ref data)))) if tunnel::decode_frame(data, true).is_ok_and(|(kind, _)| kind == Frame::Ready)) { return Err(StatusCode::BAD_GATEWAY); }
-    let (stream, peer) = tokio::io::duplex(256 * 1024);
+    let (stream, peer) = tokio::io::duplex(1024 * 1024);
     let bridge_cancel = cancel.clone();
     tokio::spawn(async move {
         if bridge(socket, peer, bridge_cancel.clone(), permit).await.is_err() { bridge_cancel.cancel(); }

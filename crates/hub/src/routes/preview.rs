@@ -228,6 +228,7 @@ pub(super) async fn request_preview_read_probe(
         path: path.to_string(),
         offset: 0,
         length: Some(0),
+        binary: false,
     };
     let value = request_agent_once(state, session_id, agent_id, req_id, msg).await?;
     if let Some(err) = value["error"].as_str() {

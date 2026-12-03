@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use tokio::sync::{mpsc, Notify, Semaphore};
 use tokio::task::JoinSet;
 use tokio_tungstenite::connect_async_with_config;
@@ -139,9 +139,24 @@ impl Drop for ConnectionWriter {
 /// Each response class has a bounded queue. Round-robin polling prevents a
 /// backlog of file chunks from sitting ahead of directory/control responses.
 /// Only this task waits on socket writes; the receiver can still handle Cancel.
+#[cfg(test)]
 async fn run_connection_writer<W>(
+    write: W,
+    control: mpsc::Receiver<Message>,
+    responses: Vec<mpsc::Receiver<AgentMessage>>,
+) where
+    W: SinkExt<Message> + Unpin,
+{
+    run_connection_writer_with_framed(write, control, vec![], responses).await;
+}
+
+/// Fair round-robin writer supporting both pre-framed `Message` queues (such as
+/// file chunks pre-encoded/compressed on worker threads so the writer does zero
+/// CPU work) and `AgentMessage` JSON queues.
+async fn run_connection_writer_with_framed<W>(
     mut write: W,
     control: mpsc::Receiver<Message>,
+    framed_responses: Vec<mpsc::Receiver<Message>>,
     responses: Vec<mpsc::Receiver<AgentMessage>>,
 ) where
     W: SinkExt<Message> + Unpin,
@@ -150,6 +165,11 @@ async fn run_connection_writer<W>(
         rx.recv().await.map(|msg| (Ok(msg), rx))
     }).boxed();
     let mut streams = vec![control];
+    for rx in framed_responses {
+        streams.push(futures_util::stream::unfold(rx, |mut rx| async {
+            rx.recv().await.map(|msg| (Ok(msg), rx))
+        }).boxed());
+    }
     for rx in responses {
         streams.push(futures_util::stream::unfold(rx, |mut rx| async {
             rx.recv().await.map(|msg| {
@@ -157,18 +177,81 @@ async fn run_connection_writer<W>(
             })
         }).boxed());
     }
+    const COALESCE_MAX_BYTES: usize = 256 * 1024;
+    // Keep batches small so control/directory frames can never be buried behind
+    // queued file frames on a congested socket while still coalescing bursts of
+    // small compressed chunks.
+    const COALESCE_MAX_FRAMES: usize = 3;
+
     let mut messages = futures_util::stream::select_all(streams);
-    while let Some(message) = messages.next().await {
-        let message = match message {
+    while let Some(first) = messages.next().await {
+        let first = match first {
             Ok(message) => message,
             Err(error) => {
                 tracing::error!("Failed to serialize agent message: {}", error);
                 break;
             }
         };
-        let closing = matches!(message, Message::Close(_));
-        if !send_with_timeout(&mut write, message).await || closing {
+        let mut closing = matches!(first, Message::Close(_));
+        let mut buffered_bytes = message_wire_len(&first);
+        let mut batch = vec![first];
+
+        // Greedily coalesce already-ready small frames (e.g. compressed file
+        // chunks or control replies) into one flush without ever waiting.
+        // Full 512 KiB chunks exceed COALESCE_MAX_BYTES and flush immediately.
+        while !closing
+            && batch.len() < COALESCE_MAX_FRAMES
+            && buffered_bytes < COALESCE_MAX_BYTES
+        {
+            match messages.next().now_or_never() {
+                Some(Some(Ok(next))) => {
+                    closing = matches!(next, Message::Close(_));
+                    buffered_bytes = buffered_bytes.saturating_add(message_wire_len(&next));
+                    batch.push(next);
+                }
+                Some(Some(Err(error))) => {
+                    tracing::error!("Failed to serialize agent message: {}", error);
+                    return;
+                }
+                Some(None) | None => break,
+            }
+        }
+
+        if !send_batch_with_timeout(&mut write, batch).await || closing {
             break;
+        }
+    }
+}
+
+fn message_wire_len(msg: &Message) -> usize {
+    match msg {
+        Message::Binary(b) => b.len(),
+        Message::Text(t) => t.len(),
+        Message::Ping(p) | Message::Pong(p) => p.len(),
+        _ => 0,
+    }
+}
+
+async fn send_batch_with_timeout<W>(write: &mut W, batch: Vec<Message>) -> bool
+where
+    W: SinkExt<Message> + Unpin,
+{
+    match tokio::time::timeout(WS_WRITE_TIMEOUT, async {
+        for msg in batch {
+            write.feed(msg).await?;
+        }
+        write.flush().await
+    })
+    .await
+    {
+        Ok(Ok(_)) => true,
+        Ok(Err(_)) => {
+            tracing::warn!("WS write failed");
+            false
+        }
+        Err(_) => {
+            tracing::warn!("WS write timed out after {}s", WS_WRITE_TIMEOUT.as_secs());
+            false
         }
     }
 }
@@ -240,19 +323,20 @@ fn queue_agent_message(tx: &mpsc::Sender<Message>, msg: &AgentMessage) -> bool {
     queue_frame(tx, Message::Text(text.into()))
 }
 
-fn try_spawn_fs_job<F>(
+fn try_spawn_fs_job<T, F>(
     tasks: &mut JoinSet<()>,
     admission: &Arc<Semaphore>,
     workers: &Arc<Semaphore>,
-    tx: &mpsc::Sender<AgentMessage>,
+    tx: &mpsc::Sender<T>,
     req_id: String,
     cancellations: &FsCancellationMap,
     job: F,
-    cancelled_response: AgentMessage,
-    panic_response: AgentMessage,
+    cancelled_response: T,
+    panic_response: T,
 ) -> bool
 where
-    F: FnOnce(Arc<AtomicBool>) -> AgentMessage + Send + 'static,
+    T: Clone + Send + 'static,
+    F: FnOnce(Arc<AtomicBool>) -> T + Send + 'static,
 {
     let Ok(admission_permit) = admission.clone().try_acquire_owned() else {
         return false;

@@ -1,6 +1,34 @@
 use super::*;
 use serde::Deserialize;
 
+/// Zero-JSON, zero-decompression routing for binary WebSocket `FileChunk` frames.
+/// Extracts `req_id` from the fixed binary header in O(1) and delivers the raw
+/// frame directly to the waiting HTTP consumer without touching `state.inner`.
+pub(super) fn dispatch_binary(context: &AgentContext, bytes: axum::body::Bytes) {
+    let Some(req_id) = filebox_protocol::binary_chunk::peek_req_id(&bytes) else {
+        tracing::debug!(
+            agent_id = %context.agent_id,
+            bytes = bytes.len(),
+            "Invalid binary agent frame"
+        );
+        return;
+    };
+    let pending = {
+        let mut map = context.state.pending_binary_chunks.lock().unwrap();
+        let matches = map.get(req_id).is_some_and(|p| {
+            p.agent_id == context.agent_id && p.connection_id == context.connection_id
+        });
+        if matches {
+            map.remove(req_id)
+        } else {
+            None
+        }
+    };
+    if let Some(pending) = pending {
+        pending.deliver(Ok(bytes));
+    }
+}
+
 pub(super) async fn dispatch(context: &AgentContext, text: &str) {
     // Parse JSON once. Forward response values intact, including extension
     // fields used by rolling-upgrade peers. File bytes are decoded only by the

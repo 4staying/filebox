@@ -35,8 +35,18 @@ pub(super) async fn run(
 ) {
     let lease = ConnectionLease { context: context.clone(), sender, active: true };
     let mut writer = WriterTask(tokio::spawn(async move {
-        while let Some(message) = outbound.recv().await {
-            if !send_hub_frame(&mut sink, &message).await {
+        const MAX_WRITE_BATCH: usize = 16;
+        let mut batch = Vec::with_capacity(MAX_WRITE_BATCH);
+        while let Some(first) = outbound.recv().await {
+            batch.clear();
+            batch.push(first);
+            while batch.len() < MAX_WRITE_BATCH {
+                match outbound.try_recv() {
+                    Ok(next) => batch.push(next),
+                    Err(_) => break,
+                }
+            }
+            if !send_hub_frames_batch(&mut sink, &batch).await {
                 tracing::warn!("Agent WS write failed or stalled; closing connection");
                 break;
             }
@@ -57,6 +67,7 @@ pub(super) async fn run(
                 last_message = tokio::time::Instant::now();
                 match frame {
                     Message::Text(text) => dispatch::dispatch(&context, &text).await,
+                    Message::Binary(bytes) => dispatch::dispatch_binary(&context, bytes),
                     Message::Ping(_) => {
                         let inner = context.state.inner.read().await;
                         if inner.agents.is_current_connection(&context.agent_id, context.connection_id) {
