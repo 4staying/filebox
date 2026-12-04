@@ -136,10 +136,12 @@ pub(super) async fn dispatch(context: &AgentContext, message: AgentMessage) {
                     "error": error,
                 }));
             }
-            AppState::emit_sse_locked(&inner, "ai_agent_settings_updated", serde_json::json!({
-                "agent_id": id,
-                "ai_agents": ai_agents,
-            })).await;
+            if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
+                AppState::emit_sse_locked(&inner, "ai_agent_settings_updated", serde_json::json!({
+                    "agent_id": id,
+                    "ai_agents": ai_agents,
+                })).await;
+            }
         }
         _ => unreachable!("only resource, collection, and AI agent settings updates are dispatched here"),
     }

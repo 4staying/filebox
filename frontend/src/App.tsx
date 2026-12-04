@@ -39,6 +39,7 @@ import { PortsView } from './components/PortsView';
 import { AiAgentsView } from './components/AiAgentsView';
 import { AiAgentAttention } from './components/AiAgentAttention';
 import { aiAgentBackendKey, useAiAgentAttention, type AiAgentAttention as AiAgentNotice } from './hooks/useAiAgentAttention';
+import { AI_AGENTS_ENABLED } from './lib/features';
 import {
   IconChevronLeft,
   IconFolder,
@@ -546,13 +547,13 @@ export default function App() {
   // and hands the files to TempTransferView via `uploadRequest`.
   const tempRootName = selectedAgent?.temp_root_name ?? null;
   const tempCapable = !!selectedAgent?.capabilities?.temp_upload && !!tempRootName;
-  const aiAgentsCapable = !!selectedAgent?.capabilities?.ai_agents?.available;
-  const aiAgentsVisible = !!selectedAgent && (!selectedAgent.capabilities?.ai_agents
+  const aiAgentsCapable = AI_AGENTS_ENABLED && !!selectedAgent?.capabilities?.ai_agents?.available;
+  const aiAgentsVisible = AI_AGENTS_ENABLED && !!selectedAgent && (!selectedAgent.capabilities?.ai_agents
     || aiAgentsCapable || !!selectedAgent.capabilities.ai_agents.settings.enabled);
   const currentAiAgentBackendKey = selectedAgent
     ? aiAgentBackendKey(selectedAgent.id, selectedAgent.capabilities?.ai_agents?.backend)
     : null;
-  const aiAgentsAttention = useAiAgentAttention(agents, loggedIn === true,
+  const aiAgentsAttention = useAiAgentAttention(agents, AI_AGENTS_ENABLED && loggedIn === true,
     view === 'ai-agents' && aiAgentsCapable ? currentAiAgentBackendKey : null);
   const [aiAgentsFocus, setAiAgentFocus] = useState<{ backendKey: string; target: string; nonce: number } | null>(null);
   const openAiAgentNotice = (notice: AiAgentNotice) => {
@@ -714,7 +715,7 @@ export default function App() {
       evt.event === 'resources_updated' ||
       evt.event === 'collections_updated' ||
       evt.event === 'forwards_updated' ||
-      evt.event === 'ai_agent_settings_updated' ||
+      (AI_AGENTS_ENABLED && evt.event === 'ai_agent_settings_updated') ||
       evt.event === 'sync_required'
     ) {
       refresh();
@@ -832,7 +833,7 @@ export default function App() {
     // Transfer is only meaningful on a temp-capable agent.
     { v: 'transfer' as const, label: 'Transfer', Icon: IconUpload },
     // Keep setup reachable before installation, but hide disabled integrations.
-    { v: 'ai-agents' as const, label: 'AI Agents', Icon: IconAiAgents },
+    ...(AI_AGENTS_ENABLED ? [{ v: 'ai-agents' as const, label: 'AI Agents', Icon: IconAiAgents }] : []),
     { v: 'search' as const, label: 'Search', Icon: IconSearch },
     { v: 'settings' as const, label: 'Settings', Icon: IconSettings },
     { v: 'stats' as const, label: 'System', Icon: IconStats },
@@ -1169,9 +1170,11 @@ export default function App() {
         )}
 
         {/* Content area */}
-        <AiAgentAttention notices={aiAgentsAttention.notices} agents={agents}
-          onAcknowledge={aiAgentsAttention.acknowledge} onOpen={openAiAgentNotice} isMobile={isMobile} />
-        {selectedAgent && view !== 'ai-agents' && <AiAgentsIntroduction key={selectedAgent.id}
+        {AI_AGENTS_ENABLED && (
+          <AiAgentAttention notices={aiAgentsAttention.notices} agents={agents}
+            onAcknowledge={aiAgentsAttention.acknowledge} onOpen={openAiAgentNotice} isMobile={isMobile} />
+        )}
+        {AI_AGENTS_ENABLED && selectedAgent && view !== 'ai-agents' && <AiAgentsIntroduction key={selectedAgent.id}
           agent={selectedAgent} onOpen={() => navigate('ai-agents')} />}
         <div style={styles.contentArea}>
           {!selectedAgent ? (
@@ -1386,7 +1389,7 @@ export default function App() {
                   <PortsView key={selectedAgent.id} agent={selectedAgent} onRefresh={refresh} />
                 </div>
               )}
-              {view === 'ai-agents' && (
+              {AI_AGENTS_ENABLED && view === 'ai-agents' && (
                 <div style={styles.secondaryView}>
                   {aiAgentsCapable ? (
                     <AiAgentsView key={currentAiAgentBackendKey ?? selectedAgent.id} agent={selectedAgent}

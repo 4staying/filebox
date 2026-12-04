@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AgentInfo } from '../api/client';
 import { RootManager } from './RootManager';
 import { AiAgentsToggle } from './AiAgentsSetup';
+import { AI_AGENTS_ENABLED } from '../lib/features';
 import { SettingsSwitch } from './SettingsSwitch';
 import {
   readOfficePdfPreviewPref,
@@ -168,14 +169,16 @@ export function AgentSettings({ agent, onRefresh }: Props) {
             </div>
           </section>
 
-          <section style={styles.card} aria-labelledby="settings-coding-agents-title">
-            <div style={styles.cardHeader}>
-              <h3 id="settings-coding-agents-title" style={styles.cardTitle}>
-                Coding agents
-              </h3>
-            </div>
-            <AiAgentsToggle agent={agent} onRefresh={onRefresh} />
-          </section>
+          {AI_AGENTS_ENABLED && (
+            <section style={styles.card} aria-labelledby="settings-coding-agents-title">
+              <div style={styles.cardHeader}>
+                <h3 id="settings-coding-agents-title" style={styles.cardTitle}>
+                  Coding agents
+                </h3>
+              </div>
+              <AiAgentsToggle agent={agent} onRefresh={onRefresh} />
+            </section>
+          )}
 
           {/* ── Workspace roots ────────────────────────────────────────── */}
           <section style={styles.card} aria-labelledby="settings-roots-title">
