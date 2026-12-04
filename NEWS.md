@@ -2,6 +2,17 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v3.3.0
+
+### Performance
+- **Multiplexed forwarding tunnels** — add multi-lane muxed WebSocket data tunnels with fair scheduling and streaming browser compression for smoother forwarded web apps on weak/high-latency networks.
+- **Pipelined binary zstd file reads** — stream file chunks over compact binary WebSocket frames with opportunistic zstd compression and optimized WS/disk paths for faster browsing and previews.
+
+### Changed
+- **Ports UI polish** — align Ports view layout with Transfer, add a clear security notice, and fix view issues.
+- **Repository migration** — migrate GitHub repository and documentation URLs to `4staying/filebox`.
+- **AI Agents disabled** — shield the AI Agents (Herdr TUI & herdr-core / `hc`) integration end-to-end across frontend, Hub, Agent, and CLI while retaining the implementation in-tree.
+
 ## v3.2.0
 
 ### Fixed
