@@ -20,7 +20,7 @@ no port forwarding, and no SSH gymnastics.
 > **[Documentation →](https://4staying.github.io/filebox/)** — install,
 > connect, and use every feature, with screenshots of the real UI.
 >
-> **[中文文档 →](https://4staying.github.io/filebox/zh/)** — 安装、连接、浏览、多标签预览、搜索、合集、传输与 Herdr。
+> **[中文文档 →](https://4staying.github.io/filebox/zh/)** — 安装、连接、浏览、多标签预览、搜索、合集、传输与端口转发。
 
 ## Why filebox
 
@@ -75,10 +75,10 @@ on its own, with no duplicate entries and no lost configuration.
 - View items side by side, remove them, or jump to their original location
 - Stored on the machine; nothing is moved or copied — they are virtual references
 
-### Ports
+### Ports (Web port forwarding)
 
-- Open multiple Agent-local, loopback-only web services at `/_fwd/<agent>/<port>/` with no app base-path setup; manage links in **Ports**, or disable forwarding with `FILEBOX_AGENT_PORT_FORWARD=off` (or `port_forward = false` in `agent.toml`).
-- **Agent-side trust (breaking default):** no ports are trusted until you set `trusted_ports = "3080,8888,9000-9010"` in `agent.toml` or `FILEBOX_AGENT_TRUSTED_PORTS="3080,8888,9000-9010"`, then restart the Agent. The environment overrides TOML, including an empty value (deny all). Use comma-separated decimal ports (1–65535) and inclusive ascending ranges; whitespace is accepted. Case-insensitive `"all"` is supported but logs a warning and is **not recommended**. The policy stays Agent-local: the Hub receives only each saved forward's trust flag, not the allowed ports. Untrusted additions are rejected without replacing the saved list; existing untrusted forwards stay saved but cannot open. Upgrade Agent and Hub together: older Agents cannot enforce this setting, and a missing trust flag is treated as untrusted by current Hubs.
+- Open multiple Agent-local, loopback-only (`127.0.0.1` / `::1`) web services (such as Jupyter, TensorBoard, Marimo, or internal dashboards) at `/_fwd/<agent>/<port>/` over multi-lane multiplexed WebSocket tunnels — supporting HTTP, streaming responses, WebSockets, and automatic URL/cookie rewriting with no app base-path setup required. Manage links in **Ports**, or disable forwarding entirely with `FILEBOX_AGENT_PORT_FORWARD=off` (or `port_forward = false` in `agent.toml`).
+- **Agent-side trust (deny-all by default):** no ports are trusted until you set `trusted_ports = "3080,8888,9000-9010"` in `agent.toml` or `FILEBOX_AGENT_TRUSTED_PORTS="3080,8888,9000-9010"`, then restart the Agent. The environment overrides TOML, including an empty value (deny all). Use comma-separated decimal ports (1–65535) and inclusive ascending ranges; whitespace is accepted. Case-insensitive `"all"` is supported but logs a warning and is **not recommended**. The policy stays Agent-local: the Hub receives only each saved forward's trust flag, not the allowed ports. Untrusted additions are rejected without replacing the saved list; existing untrusted forwards stay saved but cannot open. Upgrade Agent and Hub together: older Agents cannot enforce this setting, and a missing trust flag is treated as untrusted by current Hubs.
 - For apps already configured with a base path, enable **App uses this base path** under **Advanced** when adding a port, or toggle it on an existing row. Copy the displayed `/_fwd/<agent>/<port>/` prefix into the app configuration. This persists `keep_prefix = true`; the Hub then preserves the prefix in upstream HTTP and WebSocket paths. The default (`false`, including older saved forwards) strips it.
 - **Security:** A forwarded service retains its local powers (e.g. Jupyter can write files and run code), bypassing Filebox's read-only/temp-upload-only invariant. Forwarding is not a Filebox file-write path and must never be used to implement one. Forwarded pages also share the Hub origin, so their scripts can call Filebox APIs as the signed-in user. Only forward trusted apps; true isolation would require a separate origin.
 
@@ -107,9 +107,8 @@ on its own, with no duplicate entries and no lost configuration.
 ### Security
 
 - Browsing is read-only. Transfer writes only to its dedicated scratch folder;
-  the separate AI Agents integration permits whitelisted coding-agent operations.
-- AI agent prompts must pass a Hub-side LLM security review before they reach
-  the coding agent
+  Ports forwards only Agent-local loopback services explicitly allowlisted in
+  the Agent's `trusted_ports` (deny-all by default)
 - Per-user logins; a separate token authenticates each machine
 - Sensitive files (credentials, private keys, shell history, `.env`, and
   more) are denied by default, even inside allowed folders
@@ -136,30 +135,6 @@ on its own, with no duplicate entries and no lost configuration.
   is never browsable as a normal root.
 - Paste screenshots or copied images with Ctrl/Cmd+V in Transfer; they use
   the same limits as dropped files
-
-### Coding agents (optional)
-
-- **AI Agents** view: list coding agents, read their output, send prompts and
-  answer with allowlisted keys (pi, Claude Code and Codex profiles), with
-  reminders when an agent needs input. Install the
-  [Herdr CLI](https://herdr.ink) (checked against v0.9.5) on the Agent
-  machine, or set `FILEBOX_AGENT_HERDR`, then use **Check installation**.
-  Turn it on or off per backend in Agent Settings;
-  `FILEBOX_AGENT_AI_AGENTS_ENABLED=0`/`1` at Agent startup overrides and locks
-  that switch. Reminders need an open
-  page. See [the shortcut guide](docs/herdr-shortcuts.md).
-- **Experimental hc backend**: select **hc (experimental)** in Agent Settings
-  to automatically list and control local live herdr-core terminals reporting a coding agent via OSC 7501, with read-only colored output snapshots; the existing Herdr backend is unchanged.
-  See [hc setup and compatibility](docs/hc-compatibility.md).
-- Every prompt passes a Hub-side LLM security review first: destructive
-  commands, permanent deletion and secret extraction are blocked; normal data
-  analysis and development go through. The reviewer sees the prompt and the
-  window's recent output. Configured only in `hub.json`
-  (`prompt_review`), never in the web UI. `hub --init-llm` sets it up. If
-  it is missing or the review fails, the prompt is refused. Start the Hub with
-  `FILEBOX_HUB_PROMPT_REVIEW_ENABLED=0` to turn review off. The AI Agents
-  view shows the review state (on with its model, off, or not configured). See
-  [Herdr compatibility and prompt review](docs/herdr-compatibility.md).
 
 ## Markdown math
 
@@ -290,12 +265,6 @@ Most users never need this — see [`docs/`](docs/) for development details.
 | `listen_addr` | Address the hub listens on | `0.0.0.0:3000` |
 | `agent_token_hash` | Hash of the agent token (set during init) | required |
 | `users` | Login accounts | required |
-| `llm_providers` | Named LLM providers (`protocol`, `base_url`, `model`, optional `path`, `api_key` or `api_key_env`, `timeout_secs`). See [docs/llm-providers.md](docs/llm-providers.md). | unset |
-| `prompt_review` | LLM security review for AI agent prompts; use `{"provider":"<name>"}` to reference `llm_providers` or keep the legacy inline provider config. File-only; `hub --init-llm` configures it. While review is on, prompts are rejected if this is missing or the review fails. See [docs/herdr-compatibility.md](docs/herdr-compatibility.md). | unset (prompts rejected) |
-
-| Environment variable | Description | Default |
-|---------------------|-------------|---------|
-| `FILEBOX_HUB_PROMPT_REVIEW_ENABLED` | Read once at Hub startup. `0` / `false` turns AI agent prompt review off (prompts are forwarded unreviewed). Unset, `1`, `true`, or an invalid value keeps review on and mandatory. | `1` |
 
 ### Agent (`agent.toml`, created by `--init-config`)
 
@@ -308,13 +277,8 @@ Most users never need this — see [`docs/`](docs/) for development details.
 | — | `FILEBOX_AGENT_CONFIG` | Agent TOML file to load; environment values override TOML | `./agent.toml` |
 | `port_forward` | `FILEBOX_AGENT_PORT_FORWARD` | Loopback web forwarding: TOML `false` disables, `true` enables. Environment overrides TOML: `off`, `false`, or `0` (case-insensitive) disables; any other value enables. Disabled Agents advertise no forwarding capability and refuse all opens. Restart after changing | `true` |
 | `trusted_ports` | `FILEBOX_AGENT_TRUSTED_PORTS` | Agent-local string: comma-separated ports / inclusive ranges, e.g. `"3080,8888,9000-9010"`. Empty/unset denies all; case-insensitive `"all"` is allowed but not recommended. Environment overrides TOML; restart after changing | empty (deny all) |
-| — | `FILEBOX_AGENT_AI_AGENTS_ENABLED` | Startup override: `0`/`false` disables discovery, probing and commands; `1`/`true` enables and locks the web switch. Invalid values disable. Restart after changing | unset (saved `ai_agents_enabled`, initially `true`) |
-| — | `FILEBOX_AGENT_HERDR` | Explicit Herdr executable path; cannot override `FILEBOX_AGENT_AI_AGENTS_ENABLED=0` | search `PATH` |
 | — | `FILEBOX_AGENT_SOFFICE` | Path to `soffice` (enables Office preview) | unset |
 | — | `FILEBOX_AGENT_SOFFICE_DIR` | Directory containing `soffice` | unset |
-
-The `ai_agents_enabled` setting is Agent-owned persisted state, not a TOML bootstrap
-field. Do not put it in `agent.toml`; use Agent Settings or the startup override.
 
 ## Office preview (optional)
 
@@ -424,6 +388,13 @@ a file's location in Files.
 Open Search, choose Files (file names) or Content (text inside files), pick
 a root and optional folder, and click a hit to open its parent folder.
 Ignore lists and depth limits are set in the UI and applied per request.
+
+### Forward local web apps (Ports)
+
+1. On the Agent host, allowlist the ports you trust via `trusted_ports = "8888,6006"` in `agent.toml` (or `FILEBOX_AGENT_TRUSTED_PORTS="8888,6006"`) and restart the Agent.
+2. In the web UI, select the machine and open **Ports**.
+3. Add a port and display name, then click **Open** to reach the service at `/_fwd/<agent>/<port>/` (no SSH tunnel or inbound firewall port needed).
+4. If the app already expects a fixed base path, enable **App uses this base path** under **Advanced** and copy the `/_fwd/<agent>/<port>/` prefix into the app's settings.
 
 ### Monitor a machine
 

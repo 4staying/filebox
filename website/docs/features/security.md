@@ -1,6 +1,6 @@
 # Security & sensitive files
 
-filebox’s default posture: **read-only browse, path jail, sensitive files denied**. Transfer writes only to a dedicated scratch folder. AI Agents uses a separate, whitelisted CLI integration for coding-agent operations.
+filebox’s default posture: **read-only browse, path jail, sensitive files denied**. Transfer writes only to a dedicated scratch folder; Ports forwards only Agent-local loopback services explicitly allowlisted on the Agent.
 
 ![Sidebar capability entries](/screenshots/00-sidebar-overview.png)
 
@@ -11,6 +11,7 @@ Browse paths have no write / delete / rename / arbitrary exec messages.
 | Exception | Scope | Protections |
 |-----------|-------|-------------|
 | **Transfer** | Agent scratch directory only | Quotas, no overwrite, not a normal root |
+| **Ports** | Agent-local loopback (`127.0.0.1` / `::1`) web apps | Agent-local `trusted_ports` allowlist (deny-all by default); kill switch `FILEBOX_AGENT_PORT_FORWARD=off` |
 
 ## Sensitive files denied by default (excerpt)
 
@@ -42,6 +43,10 @@ Browse is strictly limited to added roots; `..` and symlink escapes are blocked.
 Deeper Hub↔Agent trust boundaries, tokens, and rate limits live in the repo developer doc
 [`docs/hub-agent-security-model.md`](https://github.com/4staying/filebox/blob/main/docs/hub-agent-security-model.md) (Chinese).
 
-## AI Agents and prompt review
+## Web port forwarding (`Ports`)
 
-AI Agents is not a read-only file preview: coding agents can run actions and modify files outside browse roots. By default, the Hub reviews prompts with an LLM, blocking destructive commands, permanent deletion and secret extraction while allowing normal data analysis and development. The reviewer sees the prompt and recent target-window output. Missing configuration or review failure refuses delivery and keeps the draft. Status, output reads and allowlisted keys remain available; keys are not LLM-reviewed. Administrators can explicitly disable review at Hub startup. See [prompt review](/guide/llm-review).
+Web port forwarding lets signed-in users open local web services running on the Agent machine at `/_fwd/<agent>/<port>/`:
+
+- **Deny-all by default**: ports must be explicitly allowlisted on the Agent via `trusted_ports` / `FILEBOX_AGENT_TRUSTED_PORTS` (never advertised to the Hub).
+- **Loopback only**: the Agent dials only `127.0.0.1` / `::1`, never LAN hosts or arbitrary TCP targets.
+- **Trusted apps only**: forwarded services retain their local capabilities (such as writing files or executing code in Jupyter) and share the Hub origin (so their scripts can call Filebox APIs as the signed-in user). See [Ports](/features/ports) and [Trusted Web ports](/ops/agent#trusted-web-ports).

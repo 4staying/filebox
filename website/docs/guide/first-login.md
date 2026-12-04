@@ -23,7 +23,7 @@ If Verification fails or you are rate-limited, click the refresh icon to fetch a
 
 After login, if no machine is selected the main area prompts **Select an agent**. Click the target under sidebar **Agents** (Online, latency, root count).
 
-Once selected, the sidebar shows **Workspace** navigation: Files, Explorer, Collections, Transfer, AI Agents, Search, Settings, System; plus **Hub → Audit**.
+Once selected, the sidebar shows **Workspace** navigation: Files, Explorer, Collections, Ports, Transfer, Search, Settings, System; plus **Hub → Audit**.
 
 ## 3. Settings → Add Root
 
@@ -57,9 +57,9 @@ Go back to **Files**, switch roots with the dropdown, enter directories, and cli
 | Explorer | Tree-style browse | [Explorer](/features/explorer) |
 | Search | Workspace filename / content search (desktop float / mobile sheet) | [Search](/features/search) |
 | Collections | Virtual file groups across directories | [Collections](/features/collections) |
+| Ports | Forward Agent-local loopback web apps (`/_fwd/<agent>/<port>/`) | [Ports](/features/ports) |
 | Transfer | The only writable scratch upload folder | [Transfer](/features/transfer) |
-| AI Agents | Coding-agent windows and input | [AI Agents](/features/ai-agents) |
-| Settings | Manage roots, Office preview toggle, AI Agents switch and backend | This page |
+| Settings | Manage roots and Office preview toggle | This page |
 | System | CPU / memory / processes | [System monitor](/features/stats) |
 | Audit | Login audit (no selected Agent required) | [Hub ops](/ops/hub) |
 | Version | Click for About / Diagnostics | — |

@@ -17,11 +17,9 @@ Full install steps: [Install Hub](/guide/install-hub).
 |-------|---------|---------|
 | `listen_addr` | Listen address | `0.0.0.0:3000` |
 | `agent_token_hash` | bcrypt hash of the Agent token | set at init |
-| `llm_providers` | Named LLM providers: protocol, URL, model and API key source | unset |
-| `prompt_review` | Review provider reference (or legacy inline config); file-only | unset (prompts rejected) |
 | `users` | Login accounts | set at init |
 
-Env vars: `FILEBOX_DEV_MODE`, `FILEBOX_LISTEN_ADDR`, `FILEBOX_FRONTEND_DIR`, `FILEBOX_CONFIG_PATH`, `FILEBOX_TRUST_XFF`, `FILEBOX_HUB_PROMPT_REVIEW_ENABLED`.
+Env vars: `FILEBOX_DEV_MODE`, `FILEBOX_LISTEN_ADDR`, `FILEBOX_FRONTEND_DIR`, `FILEBOX_CONFIG_PATH`, `FILEBOX_TRUST_XFF`.
 
 ## HTTPS and WebSocket
 
@@ -67,10 +65,6 @@ Sidebar **Audit**: success / failure / rate-limit and logout events in a rolling
 ```bash
 ./bin/hub --update
 ```
-
-## Prompt review (AI Agents)
-
-AI Agents prompts require Hub-side LLM security review by default; missing configuration, provider unavailability or review failure refuses delivery. Status, output reads and allowlisted keys remain available; keys are not LLM-reviewed. For deployment steps, provider fields, service environment variables and opting out, see [Configure LLM review](/guide/llm-review).
 
 ## Third-party licenses
 

@@ -1,0 +1,54 @@
+# 端口转发 Ports
+
+在侧栏选中 Agent 后进入 **Ports**，可直接通过 Hub 在 `/_fwd/<agent>/<port>/` 打开该机器本机回环（`127.0.0.1` / `::1`）上的 Web 服务（如 Jupyter、TensorBoard、Marimo、内部看板等），无需 SSH 隧道、VPN 或给目标机开入站防火墙端口。
+
+流量经 Agent 与 Hub 之间的多路复用 WebSocket 数据隧道传输，支持普通 HTTP、流式响应（SSE）、WebSocket、浏览器侧流式压缩以及 URL / Cookie 自动改写。
+
+## 1. 在 Agent 本地配置可信端口白名单
+
+Web 端口转发**默认拒绝所有端口**。在界面中添加或打开端口前，先在 Agent 机器上显式允许可信端口：
+
+- 在 `agent.toml` 中配置：
+  ```toml
+  trusted_ports = "3080,8888,9000-9010"
+  ```
+- 或使用环境变量（覆盖 `agent.toml`，空值即全部拒绝）：
+  ```bash
+  export FILEBOX_AGENT_TRUSTED_PORTS="3080,8888,9000-9010"
+  ```
+
+修改后需重启 Agent 生效。语法支持逗号分隔的十进制端口（`1`–`65535`）及包含两端的升序区间。也支持不区分大小写的 `"all"`（启动时会告警），但**不推荐使用**。
+
+- 白名单策略仅保留在 **Agent 本地**，绝不向 Hub 暴露允许的端口列表。
+- 已保存但不在 `trusted_ports` 内的转发会保留在 `agent_state.json` 中，界面标记为 **Not trusted by agent**，禁用打开且代理返回 `403`。
+- 若要在某台 Agent 上彻底关闭端口转发，可设置 `FILEBOX_AGENT_PORT_FORWARD=off`（或在 `agent.toml` 中设 `port_forward = false`）并重启。
+
+详见 [Agent 配置与更新 · 可信 Web 端口](/zh/ops/agent#trusted-web-ports)。
+
+## 2. 添加并打开转发应用
+
+1. 在侧栏选择目标 Agent，进入 **Ports**。
+2. 填写本机 **Port** 与便于识别的 **Name** 并添加。
+3. 点击 **Open** 在新标签页打开 `/_fwd/<agent>/<port>/`，或一键复制转发地址。
+4. Agent 离线时做的修改会自动合并，待重连后自动同步生效。
+
+### 应用自带固定路径前缀（`keep_prefix`）
+
+大多数 Web 应用无需修改 base path 即可直接打开——默认情况下 Hub 转发前会剥离 `/_fwd/<agent>/<port>/` 前缀并自动改写响应中的 URL 与 Cookie。
+
+若应用本身已配置为挂载在固定前缀下：
+
+1. 添加端口时展开 **Advanced**（或在已有条目上切换），开启 **App uses this base path**。
+2. 将界面展示的 `/_fwd/<agent>/<port>/` 前缀复制到该应用的 base path 配置中。
+3. 开启 `keep_prefix` 后，Hub 会在转发到上游的 HTTP 与 WebSocket 路径中保留该前缀。
+
+### 本机 Host 校验兼容
+
+Hub 会向上游服务呈现回环 `Host` / `Origin` / `Referer`，因此开启了严格 localhost 校验的应用（如 Jupyter 或本地 Web API）可直接正常工作。若 Hub 部署在非 443 端口的反向代理后，请在反代配置中保留 `Host $http_host`（见 [Hub 配置与 HTTPS](/zh/ops/hub)）。
+
+## 安全边界
+
+- **仅限回环**：Agent 只连接本机 `127.0.0.1`（回退 `::1`）上已配置且在本地白名单内的端口，不提供任意 TCP 或内网主机代理。
+- **非只读能力**：被转发的 Web 应用保留它在目标机上原有的本地能力（例如 Jupyter 可以写文件、执行代码）。端口转发**不是** Filebox 的文件写入接口。
+- **共享 Hub 同源**：被转发页面与 Hub 同源，其前端脚本可以以当前登录用户身份调用 Filebox API。**请仅转发你完全信任的应用。**
+- 登出、会话过期、转发被删除或 Agent 断线时，活跃的转发连接与 WebSocket 会自动关闭。

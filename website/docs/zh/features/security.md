@@ -1,6 +1,6 @@
 # 安全与敏感文件
 
-filebox 的默认姿态是：**浏览只读、路径牢笼、敏感文件拒绝**。Transfer 仅写入专用临时目录。AI Agents 通过独立的白名单后端管理编码代理。
+filebox 的默认姿态是：**浏览只读、路径牢笼、敏感文件拒绝**。Transfer 仅写入专用临时目录；Ports 仅转发在 Agent 本地显式放行的回环 Web 服务。
 
 ![侧栏能力入口](/screenshots/00-sidebar-overview.png)
 
@@ -11,6 +11,7 @@ filebox 的默认姿态是：**浏览只读、路径牢笼、敏感文件拒绝*
 | 例外 | 作用域 | 防护 |
 |------|--------|------|
 | **Transfer** | 仅 Agent 专用 scratch 目录 | 配额、禁覆盖、不作为普通 root |
+| **Ports** | 仅 Agent 本机回环（`127.0.0.1` / `::1`）Web 应用 | Agent 本地 `trusted_ports` 白名单（默认全拒绝）；可用 `FILEBOX_AGENT_PORT_FORWARD=off` 彻底关闭 |
 
 ## 敏感文件默认拒绝（节选）
 
@@ -42,6 +43,10 @@ filebox 的默认姿态是：**浏览只读、路径牢笼、敏感文件拒绝*
 更底层的 Hub↔Agent 信任边界、token、限流等见仓库内开发文档
 [`docs/hub-agent-security-model.md`](https://github.com/4staying/filebox/blob/main/docs/hub-agent-security-model.md)（中文）。
 
-## AI Agents 与提示词审核
+## Web 端口转发（`Ports`）
 
-AI Agents 不是只读文件预览：编码代理可执行操作、修改文件，不受浏览 root 限制。提示词默认先由 Hub 的 LLM 审核，阻止破坏性命令、永久删除和提取密钥，允许正常数据分析与开发。审核器会看到提示词及目标窗口近期输出；未配置或审核失败时拒绝发送，草稿保留。状态、读取输出与白名单按键仍可用，按键不经 LLM 审核。管理员可在 Hub 启动时显式关闭审核。见 [提示词审核](/zh/guide/llm-review)。
+Web 端口转发允许已登录用户通过 `/_fwd/<agent>/<port>/` 访问 Agent 本机的 Web 服务：
+
+- **默认全拒绝**：端口必须在 Agent 本地通过 `trusted_ports` / `FILEBOX_AGENT_TRUSTED_PORTS` 显式放行（白名单策略永不上报给 Hub）。
+- **仅限回环**：Agent 只连接 `127.0.0.1` / `::1`，不会代理内网其他主机或任意 TCP 协议。
+- **仅转发可信应用**：被转发服务保留其本地能力（如 Jupyter 可写文件、执行代码），且与 Hub 同源（页面脚本可以当前登录用户身份调用 Filebox API）。详见 [端口转发 Ports](/zh/features/ports) 与 [可信 Web 端口](/zh/ops/agent#trusted-web-ports)。

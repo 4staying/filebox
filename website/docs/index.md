@@ -33,12 +33,12 @@ features:
     details: Search by filename or content regex. Group files across paths into collections without copying or moving them.
     link: /features/search
     linkText: Search & collections
-  - title: AI Agents
-    details: Read coding-agent output, send reviewed prompts and use shortcut profiles. Manage the integration per Agent.
-    link: /features/ai-agents
-    linkText: Coding agents
+  - title: Web port forwarding
+    details: Open Agent-local web apps (Jupyter, TensorBoard, dashboards) at /_fwd/<agent>/<port>/ over multiplexed tunnels, gated by Agent-local trusted ports.
+    link: /features/ports
+    linkText: Ports
   - title: Secure by default
-    details: Browse read-only with sensitive paths denied by default. Transfer uses a dedicated scratch folder; AI Agents is a separate integration.
+    details: Browse read-only with sensitive paths denied by default. Transfer uses a dedicated scratch folder; Ports forwards only Agent-trusted loopback services.
     link: /features/security
     linkText: Security model
 ---

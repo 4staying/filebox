@@ -17,11 +17,9 @@ Hub 是唯一需要被浏览器与 Agent 都可达的中心服务。生产环境
 |------|------|------|
 | `listen_addr` | 监听地址 | `0.0.0.0:3000` |
 | `agent_token_hash` | Agent token 的 bcrypt hash | 初始化时写入 |
-| `llm_providers` | 命名 LLM 提供商：协议、URL、模型及密钥来源 | 未设置 |
-| `prompt_review` | 审核提供商引用（或旧式内联配置），仅配置文件设置 | 未设置（拒绝提示词） |
 | `users` | 登录账号 | 初始化时写入 |
 
-环境变量：`FILEBOX_DEV_MODE`、`FILEBOX_LISTEN_ADDR`、`FILEBOX_FRONTEND_DIR`、`FILEBOX_CONFIG_PATH`、`FILEBOX_TRUST_XFF`、`FILEBOX_HUB_PROMPT_REVIEW_ENABLED`。
+环境变量：`FILEBOX_DEV_MODE`、`FILEBOX_LISTEN_ADDR`、`FILEBOX_FRONTEND_DIR`、`FILEBOX_CONFIG_PATH`、`FILEBOX_TRUST_XFF`。
 
 ## HTTPS 与 WebSocket
 
@@ -67,10 +65,6 @@ UI：点击侧栏底部 **v3.x.x** 打开 About / Diagnostics（Hub status、upt
 ```bash
 ./bin/hub --update
 ```
-
-## 提示词审核（AI Agents） {#prompt-review-ai-agents}
-
-AI Agents 提示词默认必须通过 Hub 的 LLM 安全审核；未配置、提供商不可用或审核失败均拒绝发送。状态、读取输出与白名单按键仍可用，按键不经 LLM 审核。部署步骤、提供商字段、服务环境变量与关闭方式见[配置 LLM 审核](/zh/guide/llm-review)。
 
 ## 第三方许可证
 

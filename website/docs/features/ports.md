@@ -1,0 +1,54 @@
+# Ports (Web port forwarding)
+
+Use **Ports** on a selected Agent to open Agent-local, loopback-only web services (such as Jupyter, TensorBoard, Marimo, or internal dashboards) through the Hub at `/_fwd/<agent>/<port>/` — without SSH tunnels, VPNs, or inbound firewall ports.
+
+Traffic rides multi-lane multiplexed WebSocket data tunnels between the Agent and Hub, supporting HTTP, streaming responses (SSE), WebSockets, streaming browser compression, and automatic URL / cookie rewriting.
+
+## 1. Allowlist trusted ports on the Agent
+
+Web port forwarding **denies all ports by default**. Before you can add or open a port in the UI, allowlist the ports you trust on the Agent machine:
+
+- In `agent.toml`:
+  ```toml
+  trusted_ports = "3080,8888,9000-9010"
+  ```
+- Or via environment variable (overrides `agent.toml`, including an empty value):
+  ```bash
+  export FILEBOX_AGENT_TRUSTED_PORTS="3080,8888,9000-9010"
+  ```
+
+Restart the Agent after changing this setting. Syntax accepts comma-separated decimal ports (`1`–`65535`) and inclusive ascending ranges. Case-insensitive `"all"` is allowed (with a startup warning) but **not recommended**.
+
+- The policy stays **Agent-local** and is never sent to the Hub.
+- Existing forwards that are no longer in `trusted_ports` remain saved in `agent_state.json`, show **Not trusted by agent**, cannot be opened, and return `403`.
+- To disable web port forwarding completely on an Agent, set `FILEBOX_AGENT_PORT_FORWARD=off` (or `port_forward = false` in `agent.toml`) and restart.
+
+See [Agent config · Trusted Web ports](/ops/agent#trusted-web-ports) for full details.
+
+## 2. Add and open a forwarded app
+
+1. Select an Agent in the sidebar and open **Ports**.
+2. Enter the local **Port** and a short display **Name**, then add it.
+3. Click **Open** to launch the app in a new tab at `/_fwd/<agent>/<port>/`, or copy the link directly.
+4. Changes made while an Agent is offline coalesce and sync automatically once it reconnects.
+
+### Apps that use a fixed base path (`keep_prefix`)
+
+Most apps work out of the box with no base-path configuration because the Hub strips `/_fwd/<agent>/<port>/` before forwarding upstream and rewrites response URLs/cookies.
+
+If an app is already configured to serve under a specific base path:
+
+1. Expand **Advanced** when adding a port (or toggle an existing row) and enable **App uses this base path**.
+2. Copy the shown `/_fwd/<agent>/<port>/` prefix into the app's own base-path configuration.
+3. With `keep_prefix` enabled, the Hub preserves `/_fwd/<agent>/<port>/` in upstream HTTP and WebSocket paths.
+
+### Loopback Host checks
+
+The Hub presents loopback `Host` / `Origin` / `Referer` headers to the local service so apps with strict localhost checks (such as Jupyter or local API servers) work reliably. When deployed behind a reverse proxy on a non-443 HTTPS port, preserve `Host $http_host` (see [Hub config & HTTPS](/ops/hub)).
+
+## Security boundaries
+
+- **Loopback only**: the Agent dials only `127.0.0.1` (falling back to `::1`) on configured, trusted ports — never arbitrary LAN hosts or arbitrary TCP protocols.
+- **Not read-only**: a forwarded web app retains whatever local capabilities it has on the Agent host (e.g., Jupyter can write files and run code). Forwarding is **not** a Filebox file-write API.
+- **Shared Hub origin**: forwarded pages run under the Hub's origin, so their JavaScript can call Filebox APIs as the signed-in user. **Only forward applications you trust.**
+- Active forwarded connections and WebSockets close automatically on logout, session expiry, or Agent disconnect.

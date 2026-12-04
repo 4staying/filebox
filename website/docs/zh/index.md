@@ -33,12 +33,12 @@ features:
     details: 按文件名或内容正则搜索，将不同路径的文件归入合集，无需复制或移动。
     link: /zh/features/search
     linkText: 搜索与合集
-  - title: AI Agents 编码代理
-    details: 读取编码代理输出、发送经审核的提示词、使用快捷键配置，按 Agent 管理集成。
-    link: /zh/features/ai-agents
-    linkText: 使用编码代理
+  - title: 端口转发 Ports
+    details: 通过多路复用隧道在 /_fwd/<agent>/<port>/ 打开 Agent 本机回环 Web 应用（Jupyter、TensorBoard 等），受本地可信端口白名单保护。
+    link: /zh/features/ports
+    linkText: 端口转发
   - title: 安全默认
-    details: 只读浏览，敏感路径默认拒绝访问。Transfer 使用专用临时目录；AI Agents 为独立的后端集成。
+    details: 只读浏览，敏感路径默认拒绝访问。Transfer 使用专用临时目录；Ports 仅转发 Agent 本地显式信任的回环服务。
     link: /zh/features/security
     linkText: 安全模型
 ---
