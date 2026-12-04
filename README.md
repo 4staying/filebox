@@ -1,6 +1,17 @@
-# filebox
+<p align="center">
+  <img src=".github/assets/filebox-whale-girl.png" alt="filebox whale mascot holding a folder box" width="220">
+</p>
 
-**Browse the files on any server from one secure web page.**
+<h1 align="center">filebox</h1>
+
+<p align="center">
+  <strong>Browse the files on any server from one secure web page.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/4staying/filebox/releases/latest"><img src="https://img.shields.io/github/v/release/4staying/filebox?sort=semver" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+</p>
 
 <p align="center">
   <a href="https://4staying.github.io/filebox/">
@@ -13,9 +24,6 @@ small agent on each machine you want to reach, host the hub on a server you
 control, and open a single URL — from your desktop or your phone, wherever
 you are. Every machine is one click away, with no public IP on the target,
 no port forwarding, and no SSH gymnastics.
-
-[![Release](https://img.shields.io/github/v/release/4staying/filebox?sort=semver)](https://github.com/4staying/filebox/releases/latest)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 > **[Documentation →](https://4staying.github.io/filebox/)** — install,
 > connect, and use every feature, with screenshots of the real UI.
@@ -64,7 +72,7 @@ on its own, with no duplicate entries and no lost configuration.
 
 ### Search
 
-- Find by file name, or search file contents with regular expressions
+- Find by file name, folder name/path, or search file contents with regular expressions
 - Scope a search to a folder, filter by extension, skip noise folders such
   as `node_modules` or `venv`
 - Live progress with cancel — safe on very large trees

@@ -5,6 +5,9 @@ hero:
   name: filebox
   text: 从任意浏览器，看服务器上的结果
   tagline: 只读远程文件浏览器 · Hub + Agent · 无需公网 IP 或入站端口
+  image:
+    src: /filebox-whale-girl.png
+    alt: 抱着 filebox 文件夹箱子的蓝色鲸鱼娘吉祥物
   actions:
     - theme: brand
       text: 快速开始
@@ -30,7 +33,7 @@ features:
     link: /zh/features/tabs
     linkText: 多标签用法
   - title: 搜索与合集
-    details: 按文件名或内容正则搜索，将不同路径的文件归入合集，无需复制或移动。
+    details: 按文件名、文件夹或内容正则搜索，将不同路径的文件归入合集，无需复制或移动。
     link: /zh/features/search
     linkText: 搜索与合集
   - title: 端口转发 Ports

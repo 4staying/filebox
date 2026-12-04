@@ -1,22 +1,49 @@
 /* filebox docs theme tweaks */
 
 :root {
-  --vp-c-brand-1: #38618c;
-  --vp-c-brand-2: #31577f;
-  --vp-c-brand-3: #3b628a;
-  --vp-c-brand-soft: rgba(59, 98, 138, 0.1);
-  --vp-home-hero-name-color: var(--vp-c-text-1);
+  --vp-c-brand-1: #2563eb;
+  --vp-c-brand-2: #1d4ed8;
+  --vp-c-brand-3: #2563eb;
+  --vp-c-brand-soft: rgba(37, 99, 235, 0.12);
+  --vp-home-hero-name-color: #2563eb;
   --vp-home-hero-name-background: none;
+  --vp-home-hero-image-background-image: radial-gradient(circle, rgba(37, 99, 235, 0.18) 0%, rgba(56, 189, 248, 0.08) 45%, transparent 72%);
+  --vp-home-hero-image-filter: blur(28px);
 }
 .dark {
-  --vp-c-brand-1: #9ab4d0;
-  --vp-c-brand-2: #50779f;
-  --vp-c-brand-3: #42678f;
-  --vp-c-brand-soft: rgba(154, 180, 208, 0.14);
+  --vp-c-brand-1: #60a5fa;
+  --vp-c-brand-2: #3b82f6;
+  --vp-c-brand-3: #2563eb;
+  --vp-c-brand-soft: rgba(96, 165, 250, 0.16);
+  --vp-home-hero-name-color: #60a5fa;
 }
 
-/* Home hero without side image (HeroShot renders the screenshot below):
-   center the copy so text + full-width screenshot read as one block. */
+/* Navbar whale mascot logo: crisp at 28px so details stay clear. */
+.VPNavBarTitle .logo {
+  height: 28px;
+  width: 28px;
+  object-fit: contain;
+}
+
+/* Home hero with full-body whale mascot on the right + HeroShot below. */
+.VPHome .VPHero.has-image {
+  padding-bottom: 32px !important;
+}
+.VPHome .VPHero.has-image .image-src {
+  max-width: 260px;
+  max-height: 260px;
+}
+@media (min-width: 960px) {
+  .VPHome .VPHero.has-image {
+    padding-bottom: 40px !important;
+  }
+  .VPHome .VPHero.has-image .image-src {
+    max-width: 310px;
+    max-height: 310px;
+  }
+}
+
+/* Home hero without side image (fallback): center copy cleanly. */
 .VPHome .VPHero:not(.has-image) .container { text-align: center; }
 .VPHome .VPHero:not(.has-image) .main { margin: 0 auto; max-width: 960px; }
 .VPHome .VPHero:not(.has-image) .name,

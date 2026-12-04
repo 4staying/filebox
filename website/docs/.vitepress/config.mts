@@ -118,8 +118,8 @@ export default defineConfig({
   ignoreDeadLinks: false,
   srcExclude: ['**/ai-agents.md', '**/llm-review.md'],
   head: [
-    ['link', { rel: 'icon', href: '/filebox/favicon.svg', type: 'image/svg+xml' }],
-    ['meta', { name: 'theme-color', content: '#6366f1' }],
+    ['link', { rel: 'icon', href: '/filebox/filebox-whale-logo.png', type: 'image/png' }],
+    ['meta', { name: 'theme-color', content: '#2563eb' }],
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:image', content: 'https://4staying.github.io/filebox/screenshots/14-tabs-pdf.png' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
@@ -151,7 +151,7 @@ export default defineConfig({
         ],
       ],
       themeConfig: {
-        logo: { src: '/favicon.svg', alt: 'filebox' },
+        logo: { src: '/filebox-whale-logo.png', alt: 'filebox' },
         siteTitle: 'filebox',
         nav: enNav,
         sidebar: enSidebar,
@@ -194,7 +194,7 @@ export default defineConfig({
         ],
       ],
       themeConfig: {
-        logo: { src: '/favicon.svg', alt: 'filebox' },
+        logo: { src: '/filebox-whale-logo.png', alt: 'filebox' },
         siteTitle: 'filebox',
         nav: zhNav,
         sidebar: zhSidebar,

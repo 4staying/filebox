@@ -5,6 +5,9 @@ hero:
   name: filebox
   text: See server results from any browser
   tagline: Read-only remote file browser · Hub + Agent · No public IP or inbound ports
+  image:
+    src: /filebox-whale-girl.png
+    alt: filebox whale mascot holding a folder box
   actions:
     - theme: brand
       text: Quick start
@@ -30,7 +33,7 @@ features:
     link: /features/tabs
     linkText: Using tabs
   - title: Search & collections
-    details: Search by filename or content regex. Group files across paths into collections without copying or moving them.
+    details: Search by filename, folder, or content regex. Group files across paths into collections without copying or moving them.
     link: /features/search
     linkText: Search & collections
   - title: Web port forwarding
