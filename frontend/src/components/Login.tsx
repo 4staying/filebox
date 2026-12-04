@@ -167,11 +167,13 @@ export function Login({ onLogin }: Props) {
           noValidate
         >
           <header style={styles.header}>
-            <div style={styles.brandRow}>
+            <div style={styles.brandHero}>
               <span style={styles.brandMark}>
-                <IconBrandMark style={{ width: 22, height: 22 }} />
+                <IconBrandMark
+                  alt="filebox"
+                  style={isMobile ? { width: 78, height: 78 } : { width: 88, height: 88 }}
+                />
               </span>
-              <span style={styles.brandName}>filebox</span>
             </div>
             <div style={styles.headerCopy}>
               <h1 style={styles.heading}>Sign in</h1>
@@ -326,29 +328,32 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
+    height: '100%',
     minHeight: '100%',
     padding: 24,
     boxSizing: 'border-box',
     background: c.bgSubtle,
     fontFamily: font.sans,
-    overflow: 'hidden',
+    overflowX: 'hidden',
+    overflowY: 'auto',
   },
   // Soft accent wash behind the card — restrained, not a gradient hero.
   pageGlow: {
     position: 'absolute',
-    top: '18%',
+    top: '14%',
     left: '50%',
-    width: 480,
-    height: 320,
+    width: 560,
+    height: 360,
     transform: 'translateX(-50%)',
-    background: `radial-gradient(ellipse at center, ${c.accentBg} 0%, transparent 70%)`,
+    background: `radial-gradient(ellipse at center, ${c.accentBg} 0%, transparent 72%)`,
     pointerEvents: 'none',
-    opacity: 0.85,
+    opacity: 0.9,
   },
   shell: {
     position: 'relative',
     width: '100%',
     maxWidth: 400,
+    margin: 'auto',
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'stretch',
@@ -361,8 +366,8 @@ const styles: Record<string, React.CSSProperties> = {
   card: {
     display: 'flex',
     flexDirection: 'column',
-    gap: 28,
-    padding: '32px 32px 28px',
+    gap: 22,
+    padding: '28px 32px 28px',
     borderRadius: radius.lg,
     background: c.surface,
     border: `1px solid ${c.border}`,
@@ -370,42 +375,43 @@ const styles: Record<string, React.CSSProperties> = {
     boxSizing: 'border-box',
   },
   cardMobile: {
-    padding: '28px 22px 24px',
-    gap: 24,
+    padding: '24px 22px 24px',
+    gap: 20,
   },
   header: {
     display: 'flex',
     flexDirection: 'column',
-    gap: 18,
+    alignItems: 'center',
+    gap: 10,
   },
-  brandRow: {
+  brandHero: {
     display: 'flex',
     alignItems: 'center',
-    gap: 9,
+    justifyContent: 'center',
+    padding: '4px 12px',
+    borderRadius: radius.pill,
+    background: `radial-gradient(circle at center, ${c.accentBg} 0%, transparent 72%)`,
   },
   brandMark: {
-    color: c.accent,
     display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
     flexShrink: 0,
-  },
-  brandName: {
-    fontSize: 14,
-    fontWeight: 600,
-    color: c.text,
-    letterSpacing: '-0.02em',
+    filter: shadow.brandHero,
   },
   headerCopy: {
     display: 'flex',
     flexDirection: 'column',
-    gap: 6,
+    alignItems: 'center',
+    gap: 4,
   },
   heading: {
     margin: 0,
-    fontSize: 22,
+    fontSize: 21,
     fontWeight: 600,
     color: c.text,
     letterSpacing: '-0.03em',
-    lineHeight: 1.15,
+    lineHeight: 1.2,
   },
   fields: {
     display: 'flex',

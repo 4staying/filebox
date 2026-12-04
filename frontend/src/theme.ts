@@ -20,10 +20,10 @@ export const c = {
   textMuted: '#94a3b8',
   textFaint: '#cbd5e1',
 
-  // Accent (indigo)
-  accent: '#6366f1',
-  accentHover: '#4f46e5',
-  accentBg: '#eef2ff',
+  // Accent (sapphire blue — matched to the whale brand mark)
+  accent: '#2563eb',
+  accentHover: '#1d4ed8',
+  accentBg: '#eaf2ff',
   /** Text/icons on solid accent / danger / warning fills. */
   onAccent: '#ffffff',
 
@@ -92,6 +92,9 @@ export const shadow = {
   lg: '0 10px 15px -3px rgba(0,0,0,0.1), 0 4px 6px -4px rgba(0,0,0,0.1)',
   /** Soft lift for switch thumbs / small floating controls. */
   control: '0 1px 2px rgba(15,23,42,0.15)',
+  /** Delicate sapphire-tinted lift for the brand mark artwork. */
+  brand: 'drop-shadow(0 2px 5px rgba(37,99,235,0.12))',
+  brandHero: 'drop-shadow(0 6px 14px rgba(37,99,235,0.16))',
 } as const;
 
 export const font = {

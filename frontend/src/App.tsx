@@ -859,12 +859,14 @@ export default function App() {
             title="Expand sidebar"
             aria-label="Expand sidebar"
           >
-            <span style={styles.brandMark}><IconBrandMark style={{ width: 18, height: 18 }} /></span>
+            <span style={styles.brandMark}><IconBrandMark style={{ width: 34, height: 34 }} /></span>
           </button>
         ) : (
           <>
             <div style={styles.brandRow}>
-              <span style={styles.brandMark}><IconBrandMark style={{ width: 18, height: 18 }} /></span>
+              <span style={styles.brandMark}>
+                <IconBrandMark style={isMobile ? { width: 40, height: 40 } : { width: 36, height: 36 }} />
+              </span>
               <span style={styles.logo}>filebox</span>
             </div>
             {isMobile ? (
@@ -1635,7 +1637,7 @@ const styles: Record<string, React.CSSProperties> = {
   dropTitle: { color: c.accent, fontSize: 17, fontWeight: 600, fontFamily: font.sans },
   dropSub: { color: c.textSecondary, fontSize: 13, fontFamily: font.sans },
   // ── Sidebar ──
-  // Compact desktop rail: 180 / collapsed 48. Keeps indigo + bgSubtle language.
+  // Compact desktop rail: 180 / collapsed 48. Keeps sapphire + bgSubtle language.
   // Mobile drawer stays wider for touch targets via sidebarDrawer.
   //
   // Desktop layout is split: `sidebarSlot` (flex width, no transition) +
@@ -1685,25 +1687,27 @@ const styles: Record<string, React.CSSProperties> = {
     background: c.bgSubtle, flexShrink: 0,
   },
   sidebarHeaderCompact: {
-    padding: '0 6px 0 10px', height: 44, boxSizing: 'border-box',
+    padding: '0 8px 0 10px', height: 54, boxSizing: 'border-box',
   },
   sidebarHeaderMobile: {
-    padding: '0 8px 0 12px', height: 48, boxSizing: 'border-box' as const,
+    padding: '0 10px 0 14px', height: 58, boxSizing: 'border-box' as const,
   },
   sidebarHeaderCollapsed: {
     display: 'flex', alignItems: 'center', justifyContent: 'center',
-    height: 44, borderBottom: `1px solid ${c.border}`,
+    height: 54, borderBottom: `1px solid ${c.border}`,
     boxSizing: 'border-box',
   },
   brandRow: {
-    display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1,
+    display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1,
   },
   brandMark: {
-    color: c.accent, flexShrink: 0, display: 'flex',
+    flexShrink: 0, display: 'flex',
+    alignItems: 'center', justifyContent: 'center',
+    filter: shadow.brand,
   },
   logo: {
-    margin: 0, fontSize: 13.5, color: c.text, fontWeight: 600,
-    letterSpacing: '-0.02em', lineHeight: 1,
+    margin: 0, fontSize: 14.5, color: c.text, fontWeight: 600,
+    letterSpacing: '-0.025em', lineHeight: 1, whiteSpace: 'nowrap',
     fontFamily: font.sans,
   },
   headerIconBtn: {
@@ -1716,7 +1720,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   collapseToggleCollapsed: {
     background: 'transparent', border: 'none', color: c.accent, cursor: 'pointer',
-    width: 36, height: 32, display: 'flex',
+    width: 40, height: 40, display: 'flex',
     alignItems: 'center', justifyContent: 'center',
     borderRadius: radius.md, padding: 0,
   },

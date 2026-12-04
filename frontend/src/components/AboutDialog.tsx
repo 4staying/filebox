@@ -115,8 +115,11 @@ export function AboutDialog({ open, health, agents, healthError, isLikelyDev, on
       <div style={view === 'licenses' ? { ...styles.card, ...styles.licensesCard } : styles.card} onClick={(e) => e.stopPropagation()}>
         <div style={styles.header}>
           <div style={styles.brandRow}>
-            <span style={styles.brandMark}><IconBrandMark style={{ width: 18, height: 18 }} /></span>
-            <div style={styles.logo}>filebox</div>
+            <span style={styles.brandMark}><IconBrandMark style={{ width: 46, height: 46 }} /></span>
+            <div style={styles.brandText}>
+              <div style={styles.logo}>filebox</div>
+              <div style={styles.brandSub}>Read-only remote file browser</div>
+            </div>
           </div>
           <button onClick={close} style={styles.closeBtn} aria-label="Close">×</button>
         </div>
@@ -328,18 +331,26 @@ const styles: Record<string, React.CSSProperties> = {
   },
   header: {
     display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-    padding: '16px 18px', borderBottom: `1px solid ${c.border}`,
+    padding: '14px 18px', borderBottom: `1px solid ${c.border}`,
     background: c.bgSubtle, flexShrink: 0,
   },
   brandRow: {
-    display: 'flex', alignItems: 'center', gap: 8, minWidth: 0,
+    display: 'flex', alignItems: 'center', gap: 12, minWidth: 0,
   },
   brandMark: {
-    color: c.accent, display: 'flex', flexShrink: 0,
+    display: 'flex', alignItems: 'center', justifyContent: 'center',
+    flexShrink: 0, filter: shadow.brand,
+  },
+  brandText: {
+    display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0,
   },
   logo: {
-    fontSize: 15, fontWeight: 600, color: c.text, fontFamily: font.sans,
-    letterSpacing: '-0.02em',
+    fontSize: 16, fontWeight: 600, color: c.text, fontFamily: font.sans,
+    letterSpacing: '-0.025em', lineHeight: 1.15,
+  },
+  brandSub: {
+    fontSize: 11.5, color: c.textMuted, fontFamily: font.sans,
+    lineHeight: 1.25,
   },
   closeBtn: {
     background: 'none', border: 'none', fontSize: 22, lineHeight: 1,

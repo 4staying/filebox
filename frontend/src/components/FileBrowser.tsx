@@ -1371,7 +1371,7 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '1px 6px', background: c.warningBg, borderRadius: radius.pill, flexShrink: 0,
   },
   // 15-minute "recent" highlight: reuse the date column, no extra badge width.
-  // Semibold + tighter tracking keeps the purple signal without the chunky
+  // Semibold + tighter tracking keeps the accent signal without the chunky
   // glyph expansion of full bold.
   entryDateRecent: {
     color: c.accent, fontWeight: 600, letterSpacing: '-0.03em',
