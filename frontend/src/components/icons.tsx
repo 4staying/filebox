@@ -214,31 +214,25 @@ export function IconMenu({ style }: SvgProps) {
   );
 }
 
-/// Product mark: accent-filled tile + white tray glyph. Matches the existing
-/// indigo brand language (not monochrome industrial chrome).
-export function IconBrandMark({ style }: SvgProps) {
+/// Product mark: whale mascot holding the filebox tray. Rendered as a crisp
+/// transparent PNG so the full artwork scales cleanly across sidebar, login,
+/// and about surfaces (callers size the canvas to fit each context).
+export function IconBrandMark({ style, alt = '' }: SvgProps & { alt?: string }) {
   return (
-    <svg
-      style={{ display: 'block', width: 20, height: 20, ...style }}
-      viewBox="0 0 20 20"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      aria-hidden
-    >
-      <rect x="1" y="1" width="18" height="18" rx="5" fill="currentColor" />
-      <path
-        d="M5.5 7.2h3.1c.35 0 .68.14.92.38l.7.72H14a.8.8 0 0 1 .8.8v4.1a.8.8 0 0 1-.8.8H5.5a.8.8 0 0 1-.8-.8V8a.8.8 0 0 1 .8-.8z"
-        fill="#ffffff"
-        fillOpacity="0.95"
-      />
-      <path
-        d="M5.5 9.4h9.3"
-        stroke="#ffffff"
-        strokeOpacity="0.55"
-        strokeWidth="1.1"
-        strokeLinecap="round"
-      />
-    </svg>
+    <img
+      src="/filebox-whale-logo.png"
+      alt={alt}
+      aria-hidden={alt ? undefined : true}
+      draggable={false}
+      style={{
+        display: 'block',
+        width: 36,
+        height: 36,
+        objectFit: 'contain',
+        userSelect: 'none',
+        ...style,
+      }}
+    />
   );
 }
 
