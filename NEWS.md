@@ -2,6 +2,17 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v3.5.0
+
+### Added
+- **Folder search mode** — add a parallel **Folders** option alongside **Files** and **Content** in Workspace Search (both desktop floating window and mobile bottom sheet). Supports matching folder names and relative path fragments (e.g. `results/exp1`), sorts results shallow-first, opens folder hits directly in Files / Explorer, and gates rolling upgrades via `capabilities.workspace_search_folders`.
+
+### Performance
+- **Parallel workspace search & faster filtering** — switch workspace search to true multi-threaded `ignore::WalkBuilder::build_parallel()` (bounded to `2..=4` threads), skip non-directories immediately in folder mode, remove per-entry `is_private_config` stat/canonicalize overhead during walking, and rewrite `denylist::is_denied` to a zero-allocation single-pass component check.
+
+### Changed
+- **Visual refresh** — adopt the whale mascot logo and sapphire blue theme across the frontend, and refresh documentation for v3.5.0.
+
 ## v3.3.0
 
 ### Performance
