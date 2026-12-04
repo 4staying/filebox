@@ -134,6 +134,11 @@ pub struct Capabilities {
     /// Defaults to `false` for rolling-upgrade safety.
     #[serde(default)]
     pub workspace_search: bool,
+    /// Whether this agent supports `SearchMode::Folders` in workspace search.
+    /// Defaults to `false` so hubs never send an unknown enum variant to an
+    /// older agent (which would fail deserialization and hang until timeout).
+    #[serde(default)]
+    pub workspace_search_folders: bool,
     /// Whether this agent can derive Office previews via an external
     /// LibreOffice `soffice` (env-configured). The compatibility field name
     /// predates per-sheet CSV previews. Defaults to `false` for rolling-
@@ -249,6 +254,7 @@ impl Default for Capabilities {
             pinned_folders: false,
             collections: false,
             workspace_search: false,
+            workspace_search_folders: false,
             office_pdf_preview: false,
             office_max_src_bytes: None,
             office_max_pdf_bytes: None,
@@ -488,6 +494,10 @@ mod tests {
         assert!(
             !caps.workspace_search,
             "workspace_search must default to false (legacy-detection sentinel)"
+        );
+        assert!(
+            !caps.workspace_search_folders,
+            "workspace_search_folders must default to false (legacy-detection sentinel)"
         );
         assert!(
             !caps.office_pdf_preview,
