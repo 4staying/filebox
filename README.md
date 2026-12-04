@@ -75,12 +75,11 @@ on its own, with no duplicate entries and no lost configuration.
 - View items side by side, remove them, or jump to their original location
 - Stored on the machine; nothing is moved or copied — they are virtual references
 
-### Ports (Web port forwarding)
+### Ports
 
-- Open multiple Agent-local, loopback-only (`127.0.0.1` / `::1`) web services (such as Jupyter, TensorBoard, Marimo, or internal dashboards) at `/_fwd/<agent>/<port>/` over multi-lane multiplexed WebSocket tunnels — supporting HTTP, streaming responses, WebSockets, and automatic URL/cookie rewriting with no app base-path setup required. Manage links in **Ports**, or disable forwarding entirely with `FILEBOX_AGENT_PORT_FORWARD=off` (or `port_forward = false` in `agent.toml`).
-- **Agent-side trust (deny-all by default):** no ports are trusted until you set `trusted_ports = "3080,8888,9000-9010"` in `agent.toml` or `FILEBOX_AGENT_TRUSTED_PORTS="3080,8888,9000-9010"`, then restart the Agent. The environment overrides TOML, including an empty value (deny all). Use comma-separated decimal ports (1–65535) and inclusive ascending ranges; whitespace is accepted. Case-insensitive `"all"` is supported but logs a warning and is **not recommended**. The policy stays Agent-local: the Hub receives only each saved forward's trust flag, not the allowed ports. Untrusted additions are rejected without replacing the saved list; existing untrusted forwards stay saved but cannot open. Upgrade Agent and Hub together: older Agents cannot enforce this setting, and a missing trust flag is treated as untrusted by current Hubs.
-- For apps already configured with a base path, enable **App uses this base path** under **Advanced** when adding a port, or toggle it on an existing row. Copy the displayed `/_fwd/<agent>/<port>/` prefix into the app configuration. This persists `keep_prefix = true`; the Hub then preserves the prefix in upstream HTTP and WebSocket paths. The default (`false`, including older saved forwards) strips it.
-- **Security:** A forwarded service retains its local powers (e.g. Jupyter can write files and run code), bypassing Filebox's read-only/temp-upload-only invariant. Forwarding is not a Filebox file-write path and must never be used to implement one. Forwarded pages also share the Hub origin, so their scripts can call Filebox APIs as the signed-in user. Only forward trusted apps; true isolation would require a separate origin.
+- Open Agent-local web apps (Jupyter, TensorBoard, dashboards) at `/_fwd/<agent>/<port>/` over multiplexed tunnels — HTTP, SSE, and WebSockets work with no SSH tunnel or base-path setup
+- Loopback-only and deny-all by default: allowlist ports on the Agent via `trusted_ports` / `FILEBOX_AGENT_TRUSTED_PORTS` (only forward trusted apps)
+- Optional **App uses this base path** mode (`keep_prefix`) for apps mounted on a fixed prefix; see the [Ports guide](https://4staying.github.io/filebox/features/ports)
 
 ### Preview
 
@@ -391,10 +390,9 @@ Ignore lists and depth limits are set in the UI and applied per request.
 
 ### Forward local web apps (Ports)
 
-1. On the Agent host, allowlist the ports you trust via `trusted_ports = "8888,6006"` in `agent.toml` (or `FILEBOX_AGENT_TRUSTED_PORTS="8888,6006"`) and restart the Agent.
-2. In the web UI, select the machine and open **Ports**.
-3. Add a port and display name, then click **Open** to reach the service at `/_fwd/<agent>/<port>/` (no SSH tunnel or inbound firewall port needed).
-4. If the app already expects a fixed base path, enable **App uses this base path** under **Advanced** and copy the `/_fwd/<agent>/<port>/` prefix into the app's settings.
+Allowlist ports on the Agent (`trusted_ports = "8888,6006"` in `agent.toml` or
+`FILEBOX_AGENT_TRUSTED_PORTS`) and restart it. Then open **Ports** in the UI,
+add a port and label, and click **Open** to reach it at `/_fwd/<agent>/<port>/`.
 
 ### Monitor a machine
 
