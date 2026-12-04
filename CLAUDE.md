@@ -107,7 +107,7 @@ abort-on-reregister), `events.rs` (SSE fanout), `fs_proxy.rs` (proxies
 file ops to agent WS), `search_proxy.rs` (workspace search),
 `temp_proxy.rs` (temp-folder upload relay + cleanup),
 `terminal_proxy.rs` (terminal WS relay),
-`ai_agents_proxy.rs` (backend-neutral AI Agents relay),
+`ai_agents_proxy.rs` (backend-neutral AI Agents relay — currently disabled, code retained),
 `health.rs`.
 
 **Agent** (`crates/agent/`): Rust + Tokio + tokio-tungstenite (rustls
@@ -120,7 +120,8 @@ safety + denylist), `search.rs` (in-process fd/rg-like workspace search),
 apply, capped), `sysinfo.rs` (TTL-cached stats — see below),
 `temp_store.rs` (the ONLY file write path: dedicated temp-upload folder),
 `terminal.rs` (PTY shell sessions — unix-only; see "Remote Terminal"),
-`ai_agents/mod.rs` (generic backend interface and handler), `ai_agents/herdr.rs` (Herdr adapter),
+`ai_agents/mod.rs` (generic backend interface and handler), `ai_agents/herdr.rs` (Herdr TUI adapter),
+`ai_agents/hc.rs` + `ai_agents/hc_snapshot.rs` (herdr-core / `hc` adapter — all AI Agents adapters currently disabled, code retained),
 `config_store.rs` (persists `agent_id`, roots, pins, collections,
 revisions under `data_dir` in `agent_state.json`).
 
@@ -462,17 +463,37 @@ first with "Load older" paging.
   be attributed after the session is removed (captured before removal).
   Keep it set when touching session lifecycle.
 
-## AI Agents (Herdr backend)
+## AI Agents (Herdr TUI & herdr-core / hc — currently disabled, code retained)
+
+> **Status: Disabled end-to-end on the user/frontend side; code intentionally retained in-tree.**
+> Filebox may not pursue this feature going forward, so **every user-facing and frontend-visible trace of AI Agents (Herdr TUI `herdr`, herdr-core `hc`, settings switches/backend selectors, setup/intro banners, attention polling, Hub prompt review / `--init-llm`, API routes, and Agent probing) is shielded off**. Do **not** delete the underlying modules, adapters, protocol types, components, tests, or docs — keep them compiling and tested for potential future reuse. Do **not** re-expose any part of this feature without explicit sign-off.
+
+**Compile-time feature gates (all `false`):**
+
+- **Frontend** (`frontend/src/lib/features.ts` — `AI_AGENTS_ENABLED`): hides the sidebar **AI Agents** item, `AiAgentsView` / `AiAgentsSetup`, the `AiAgentsIntroduction` banner, `AiAgentAttention` notices, the **Coding agents** settings card (enable switch + backend selector in `AgentSettings.tsx`), and `ai_agent_settings_updated` SSE handling, and disables `useAiAgentAttention` background polling so zero requests or UI elements appear.
+- **Hub** (`crates/hub/src/ai_agents_proxy.rs` — `AI_AGENTS_FEATURE_ENABLED`): unmounts `/api/agents/{agent_id}/ai-agents` and `/api/agents/{agent_id}/ai-agents/settings`, strips `capabilities.ai_agents` from `/api/agents` responses (`skip_serializing_if = "Option::is_none"` so the key is omitted even for older Agents), suppresses `ai_agent_settings_updated` SSE fanout, suppresses prompt-review startup logs / `FILEBOX_HUB_PROMPT_REVIEW_ENABLED` checks (existing `hub.json` files with `prompt_review` / `llm_providers` still load silently), and hides the `hub --init-llm` hint from `hub --init-config`.
+- **Updater CLI** (`crates/updater/src/lib.rs` — `INIT_LLM_ENABLED`): hides `--init-llm` from `hub --help` and rejects it during CLI parsing (since `--init-llm` only configures AI Agents prompt review).
+- **Agent** (`crates/agent/src/ai_agents/mod.rs` — `AI_AGENTS_FEATURE_ENABLED`): skips startup env checks (`FILEBOX_AGENT_AI_AGENTS_ENABLED`, `FILEBOX_AGENT_AI_AGENTS_BACKEND`) and skips probing both `herdr` and `hc` (no subprocesses, no startup logs), omits `capabilities.ai_agents` in `Register`, and rejects any incoming `AiAgentRequest` or `AiAgentSettingsSet` (e.g. from an older Hub) with `ai_agents_disabled` without invoking backends or writing `agent_state.json`.
+
+To re-enable the feature in the future, flip those four constants back to `true` and verify the retained unit tests and compatibility docs below.
+
+### Retained Architecture & Invariants (when re-enabled)
 
 The Agent advertises `capabilities.ai_agents` with effective availability,
 backend identity/version, and settings. When the capability is absent on an
 older Agent, the UI asks the user to update it. When AI Agents is enabled, the
-generic layer probes registered backends; the Herdr adapter finds a `herdr`
-binary (`FILEBOX_AGENT_HERDR` or `PATH`) and requires a successful `--version`.
+generic layer probes registered backends (`BACKEND_KINDS = ["herdr", "hc"]`):
+the Herdr TUI adapter (`ai_agents/herdr.rs`) finds a `herdr` binary
+(`FILEBOX_AGENT_HERDR` or `PATH`) and requires a successful `--version`; the
+herdr-core adapter (`ai_agents/hc.rs` + `ai_agents/hc_snapshot.rs`) discovers
+live local `hc` terminals reporting coding agents via OSC 7501 and supports
+read-only colored ANSI snapshots (`read_ansi`).
 The Agent runs a small CLI whitelist
 (`agent list` / `agent read` / `agent prompt` / `agent send-keys`) — never a
 shell, never layout/attach commands. The Hub relays
-`POST /api/agents/{id}/ai-agents`. The UI lists live agents, shows latest
+`POST /api/agents/{id}/ai-agents` (and enforces Hub-side LLM prompt review via
+`crates/hub/src/prompt_review.rs` + `crates/llm/`, configured via `hub.json` /
+`hub --init-llm`). The UI lists live agents, shows latest
 output, sends a prompt, and exposes compact Esc / Enter / Ctrl+C remote
 keys (useful on a phone when an agent is `blocked`). UI controls favor a
 refined, compact look on every client; do not enlarge buttons, fields or
@@ -509,7 +530,7 @@ visible screen afterward. The selected backend is persisted per Agent as
 `FILEBOX_AGENT_AI_AGENTS_BACKEND` locks selection to one backend, and an
 unsupported value remains unavailable rather than falling back. Add a backend
 to `BACKEND_KINDS` and `probe_all()` when implementing another adapter.
-See docs/herdr-shortcuts.md for the v0.9.5 navigation-key limitation. Drafts, reminder
+See [docs/herdr-shortcuts.md](docs/herdr-shortcuts.md) for the v0.9.5 navigation-key limitation. Drafts, reminder
 acknowledgements and input responses are bound to `[scope, id]`, not just a reusable name;
 Stop waiting cancels the request, but already submitted input may continue.
 App-level `useAiAgentAttention` checks enabled online backends that expose AI Agents even
@@ -523,8 +544,10 @@ they leave no banner or placeholder; only a new episode raises another reminder.
 never send input, change focus, or navigate automatically. Detection still depends
 on the backend; an unrecognized question can appear idle. Monitoring requires the page
 to remain open and may be delayed by browser background throttling.
-See [docs/herdr-compatibility.md](docs/herdr-compatibility.md) for the tested
-CLI contract and verification scope.
+See [docs/herdr-compatibility.md](docs/herdr-compatibility.md),
+[docs/hc-compatibility.md](docs/hc-compatibility.md), and
+[docs/llm-providers.md](docs/llm-providers.md) for the tested CLI contracts,
+`hc` backend, and prompt-review provider setup.
 
 ## Preview Behavior
 

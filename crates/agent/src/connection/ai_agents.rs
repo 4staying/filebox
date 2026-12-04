@@ -34,6 +34,21 @@ impl ConnectionSession<'_> {
             unreachable!("dispatcher selected the wrong handler");
         };
 
+        if !self.runtime.ai_agents_feature_enabled {
+            let resp = AgentMessage::AiAgentResponse {
+                req_id,
+                error: Some("ai_agents_disabled".to_string()),
+                status: None,
+                agents: Vec::new(),
+                agent: None,
+                output: None,
+            };
+            if !queue_agent_message(&self.control_tx, &resp) {
+                return Err(DisconnectReason::ControlQueueClosed);
+            }
+            return Ok(());
+        }
+
         let capability = self.runtime.ai_agents_capability();
         if !crate::ai_agents::effective_enabled(
             capability.settings.enabled,
@@ -152,9 +167,12 @@ impl ConnectionSession<'_> {
             unreachable!("dispatcher selected the wrong handler");
         };
 
-        let error = self
-            .apply_ai_agent_settings(enabled, backend, crate::ai_agents::BACKEND_KINDS)
-            .await;
+        let error = if self.runtime.ai_agents_feature_enabled {
+            self.apply_ai_agent_settings(enabled, backend, crate::ai_agents::BACKEND_KINDS)
+                .await
+        } else {
+            Some("ai_agents_disabled".to_string())
+        };
 
         let ai_agents = self.runtime.ai_agents_capability();
         let response = AgentMessage::AiAgentSettingsApplied {

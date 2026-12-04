@@ -15,6 +15,11 @@ const DEFAULT_RELEASE_BASE_URL: &str =
 const SUPPORTED_ARCHIVE_SUFFIX: &str = "-x86_64-musl.tar.gz";
 const FRONTEND_DIST_RELATIVE_PATH: &str = "frontend/dist";
 
+/// Master CLI switch for `hub --init-llm`, which only configures LLM providers
+/// for the dormant AI Agents prompt-review subsystem. Kept in-tree for potential
+/// future reuse; hidden from `--help` and rejected by CLI parsing while `false`.
+pub const INIT_LLM_ENABLED: bool = false;
+
 pub type UpdateResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,17 +89,21 @@ enum VersionAction {
 }
 
 pub fn usage(binary_name: &str) -> String {
+    usage_with_llm_init(binary_name, INIT_LLM_ENABLED)
+}
+
+fn usage_with_llm_init(binary_name: &str, llm_init_enabled: bool) -> String {
     let default_config = if binary_name == "hub" {
         "config/hub.json"
     } else {
         "agent.toml"
     };
-    let llm_init = if binary_name == "hub" {
+    let llm_init = if llm_init_enabled && binary_name == "hub" {
         "  hub --init-llm [--output <path>]\n"
     } else {
         ""
     };
-    let llm_option = if binary_name == "hub" {
+    let llm_option = if llm_init_enabled && binary_name == "hub" {
         "  --init-llm                Interactively configure an LLM provider.\n"
     } else {
         ""
@@ -221,6 +230,14 @@ pub fn parse_command(
     binary_name: &str,
     args: impl IntoIterator<Item = String>,
 ) -> Result<UpdateCommand, String> {
+    parse_command_with_llm_init(binary_name, args, INIT_LLM_ENABLED)
+}
+
+fn parse_command_with_llm_init(
+    binary_name: &str,
+    args: impl IntoIterator<Item = String>,
+    llm_init_enabled: bool,
+) -> Result<UpdateCommand, String> {
     let mut update = false;
     let mut init_config = false;
     let mut init_llm = false;
@@ -235,7 +252,7 @@ pub fn parse_command(
         match arg.as_str() {
             "--help" | "-h" => return Ok(UpdateCommand::Help),
             "--init-config" => init_config = true,
-            "--init-llm" if binary_name == "hub" => init_llm = true,
+            "--init-llm" if llm_init_enabled && binary_name == "hub" => init_llm = true,
             "--init-llm" => return Err(format!("unknown argument for {binary_name}: --init-llm")),
             "--force" => force = true,
             "--output" => {
@@ -304,9 +321,12 @@ pub fn parse_command(
     }
 
     if output.is_some() || force {
-        return Err(
-            "--output and --force can only be used with --init-config or --init-llm".to_string(),
-        );
+        let allowed = if llm_init_enabled && binary_name == "hub" {
+            "--init-config or --init-llm"
+        } else {
+            "--init-config"
+        };
+        return Err(format!("--output and --force can only be used with {allowed}"));
     }
 
     if !update {
@@ -759,9 +779,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        compare_versions, find_release_asset, parse_command, resolve_base_url, usage,
-        validate_base_url, write_private_file, ConfigInitRequest, Product, UpdateCommand,
-        UpdateRequest, VersionAction,
+        compare_versions, find_release_asset, parse_command, parse_command_with_llm_init,
+        resolve_base_url, usage, usage_with_llm_init, validate_base_url, write_private_file,
+        ConfigInitRequest, Product, UpdateCommand, UpdateRequest, VersionAction, INIT_LLM_ENABLED,
     };
 
     #[test]
@@ -793,13 +813,14 @@ mod tests {
 
     #[test]
     fn parse_command_supports_hub_llm_init_output() {
-        let command = parse_command(
+        let command = parse_command_with_llm_init(
             "hub",
             vec![
                 "--init-llm".to_string(),
                 "--output".to_string(),
                 "/tmp/hub.json".to_string(),
             ],
+            true,
         )
         .unwrap();
         assert_eq!(
@@ -812,8 +833,18 @@ mod tests {
     }
 
     #[test]
+    fn parse_command_and_usage_hide_llm_init_when_disabled() {
+        assert!(!INIT_LLM_ENABLED);
+        let error = parse_command("hub", vec!["--init-llm".to_string()]).unwrap_err();
+        assert!(error.contains("unknown argument"));
+        assert!(!usage("hub").contains("--init-llm"));
+        assert!(usage_with_llm_init("hub", true).contains("--init-llm"));
+    }
+
+    #[test]
     fn parse_command_rejects_llm_init_for_agent_and_conflicting_options() {
-        let error = parse_command("agent", vec!["--init-llm".to_string()]).unwrap_err();
+        let error = parse_command_with_llm_init("agent", vec!["--init-llm".to_string()], true)
+            .unwrap_err();
         assert!(error.contains("unknown argument"));
 
         for args in [
@@ -821,7 +852,7 @@ mod tests {
             vec!["--init-llm".to_string(), "--init-config".to_string()],
             vec!["--init-llm".to_string(), "--update".to_string()],
         ] {
-            assert!(parse_command("hub", args).is_err());
+            assert!(parse_command_with_llm_init("hub", args, true).is_err());
         }
     }
 
@@ -966,7 +997,7 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  filebox-agent-
     fn usage_mentions_update_base_url() {
         let help = usage("hub");
         assert!(help.contains("--init-config"));
-        assert!(help.contains("--init-llm"));
+        assert_eq!(help.contains("--init-llm"), INIT_LLM_ENABLED);
         assert!(help.contains("Default: config/hub.json"));
         assert!(help.contains("--update-base-url <url>"));
         assert!(help.contains("--allow-insecure-update"));

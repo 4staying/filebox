@@ -15,6 +15,12 @@ use filebox_protocol::resources::{
 pub mod hc;
 pub mod herdr;
 
+/// Master switch for the dormant AI Agents subsystem (Herdr TUI and herdr-core / hc).
+/// All backend adapters, handlers, and tests are kept in-tree for potential future
+/// reuse, but startup probing, capability advertisement, and incoming requests are
+/// disabled while this is `false`.
+pub const AI_AGENTS_FEATURE_ENABLED: bool = false;
+
 pub const BACKEND_KINDS: &[&str] = &["herdr", "hc"];
 
 pub type BackendFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

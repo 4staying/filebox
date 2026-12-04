@@ -39,6 +39,69 @@ fn test_config() -> crate::config::HubConfig {
 }
 
 #[tokio::test]
+async fn disabled_ai_agents_routes_and_capability_are_hidden() {
+    assert!(!crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED);
+    let state = AppState::new(&test_config(), false);
+    let (tx, _rx) = mpsc::channel(8);
+    let mut capabilities = Capabilities::default();
+    capabilities.ai_agents = Some(filebox_protocol::resources::AiAgentsCapability {
+        available: true,
+        backend: Some("herdr".into()),
+        version: Some("0.9.5".into()),
+        backends: vec![],
+        settings: filebox_protocol::resources::AiAgentSettings {
+            enabled: true,
+            environment_override: None,
+            backend: Some("herdr".into()),
+            backend_environment_override: None,
+        },
+    });
+    state.inner.write().await.agents.register(
+        "agent".into(),
+        "agent".into(),
+        tx,
+        Arc::new(Notify::new()),
+        0,
+        vec![],
+        0,
+        vec![],
+        capabilities,
+        None,
+    );
+    let info_json = serde_json::to_value(
+        state.inner.read().await.agents.get("agent").unwrap().to_info(),
+    )
+    .unwrap();
+    assert!(info_json["capabilities"].get("ai_agents").is_none());
+
+    let (session, _) = state.inner.write().await.sessions.create_session("admin", false);
+    let app = create_router(state);
+    for authenticated in [false, true] {
+        for path in [
+            "/api/agents/agent/ai-agents",
+            "/api/agents/agent/ai-agents/settings",
+        ] {
+            let mut request = axum::http::Request::builder().method(Method::POST).uri(path);
+            if authenticated {
+                request = request
+                    .header(header::COOKIE, format!("filebox_session_92701c7f={}", session.session_id))
+                    .header("x-csrf-token", &session.csrf_token);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(axum::body::Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert!(
+                matches!(response.status(), StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED),
+                "{path}: {}",
+                response.status()
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn removed_terminal_routes_are_not_available() {
     let state = AppState::new(&test_config(), false);
     let (session, _) = state.inner.write().await.sessions.create_session("admin", false);

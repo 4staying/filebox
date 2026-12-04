@@ -147,7 +147,11 @@ impl AgentConnection {
                 office_max_pdf_bytes: self.capabilities.office_max_pdf_bytes,
                 office_timeout_secs: self.capabilities.office_timeout_secs,
                 temp_upload: self.capabilities.temp_upload,
-                ai_agents: self.capabilities.ai_agents.clone(),
+                ai_agents: if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
+                    self.capabilities.ai_agents.clone()
+                } else {
+                    None
+                },
             },
         }
     }
@@ -193,6 +197,7 @@ pub struct AgentCapabilitiesInfo {
     pub pinned_folders: bool,
     pub collections: bool,
     pub temp_upload: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ai_agents: Option<AiAgentsCapability>,
 }
 

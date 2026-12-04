@@ -1,5 +1,11 @@
 //! Relay a small whitelist of AI agent CLI commands to a connected agent.
 
+/// Master switch for the dormant AI Agents subsystem (Herdr TUI, herdr-core / hc,
+/// prompt review, and Hub-side settings/API exposure). All handlers, proxy logic,
+/// prompt-review code, and tests remain in-tree for potential future reuse, while
+/// routes, capability exposure, SSE events, and startup hints stay hidden when `false`.
+pub const AI_AGENTS_FEATURE_ENABLED: bool = false;
+
 use crate::agent_requests::{cleanup_pending, PendingResponseCleanup};
 use std::time::Duration;
 

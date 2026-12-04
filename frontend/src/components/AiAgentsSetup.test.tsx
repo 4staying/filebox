@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as api from '../api/client';
 import { AiAgentsIntroduction, AiAgentsSetup, AiAgentsToggle } from './AiAgentsSetup';
 import { AgentSettings } from './AgentSettings';
+import { AI_AGENTS_ENABLED } from '../lib/features';
 
 vi.mock('../api/client', async (original) => ({
   ...await original<typeof api>(), setAiAgentsSettings: vi.fn(),
@@ -224,9 +225,22 @@ it('locks backend selection to FILEBOX_AGENT_AI_AGENTS_BACKEND', async () => {
   expect(api.setAiAgentsSettings).not.toHaveBeenCalled();
 });
 
-it('uses the same switch geometry for Office preview and AI Agents in Agent Settings', async () => {
+it('hides AI Agents controls in Agent Settings while disabled and keeps retained switch geometry aligned', async () => {
+  expect(AI_AGENTS_ENABLED).toBe(false);
   const backend = { ...agent, roots: [], last_seen: 0, rtt_ms: null } as api.AgentInfo;
   await act(async () => root.render(<AgentSettings agent={backend} onRefresh={refresh} />));
+  expect(container.textContent).not.toContain('Coding agents');
+  expect(container.textContent).not.toContain('AI Agents');
+  expect(button('AI Agents')).toBeUndefined();
+  expect(container.querySelector('select[aria-label="AI Agents backend"]')).toBeNull();
+
+  // Keep verifying switch geometry parity for the retained AiAgentsToggle component.
+  await act(async () => root.render(
+    <>
+      <AgentSettings agent={backend} onRefresh={refresh} />
+      <AiAgentsToggle agent={backend} onRefresh={refresh} />
+    </>,
+  ));
   const office = button('Office preview');
   const aiAgents = button('AI Agents');
   expect(aiAgents.style.width).toBe(office.style.width);

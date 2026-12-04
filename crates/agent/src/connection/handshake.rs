@@ -105,7 +105,9 @@ pub(super) async fn connect_and_register(
     // enters the persisted desired set — the hub surfaces it to the UI from
     // the Register payload, and this agent resolves the name specially.
     capabilities.temp_upload = temp_store.is_some();
-    capabilities.ai_agents = Some(runtime.ai_agents_capability());
+    capabilities.ai_agents = runtime
+        .ai_agents_feature_enabled
+        .then(|| runtime.ai_agents_capability());
     capabilities.binary_file_chunks = true;
     let temp_root = temp_store.map(|store| store.root_info());
     let register = AgentMessage::Register {

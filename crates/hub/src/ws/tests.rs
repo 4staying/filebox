@@ -587,12 +587,16 @@ async fn ai_agents_updates_mirror_current_state_and_emit_sse_without_waiter() {
     assert!(!agent.capabilities.ai_agents.as_ref().unwrap().available);
     assert_eq!(
         agent.to_info().capabilities.ai_agents,
-        Some(settings)
+        crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED.then_some(settings)
     );
     let history = inner.sse_history.read().await;
-    let event = history.back().unwrap();
-    assert_eq!(event.event, "ai_agent_settings_updated");
-    assert_eq!(event.data["agent_id"], "agent");
+    if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
+        let event = history.back().unwrap();
+        assert_eq!(event.event, "ai_agent_settings_updated");
+        assert_eq!(event.data["agent_id"], "agent");
+    } else {
+        assert!(!history.iter().any(|event| event.event == "ai_agent_settings_updated"));
+    }
 }
 
 #[tokio::test]
@@ -648,10 +652,14 @@ async fn stale_generation_ai_agents_cannot_update_mirror_or_emit_sse() {
             settings: filebox_protocol::resources::AiAgentSettings { enabled: false, environment_override: Some(false), backend: None, backend_environment_override: None },
         })
     );
-    assert_eq!(
-        inner.sse_history.read().await.back().unwrap().event,
-        "ai_agent_settings_updated"
-    );
+    if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
+        assert_eq!(
+            inner.sse_history.read().await.back().unwrap().event,
+            "ai_agent_settings_updated"
+        );
+    } else {
+        assert_eq!(inner.sse_history.read().await.len(), events_before);
+    }
 }
 
 #[tokio::test]

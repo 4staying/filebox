@@ -94,14 +94,20 @@ impl HubConfig {
     }
 
     pub fn load() -> Self {
-        let (prompt_review_mode, invalid_mode) = crate::prompt_review::review_mode(
-            std::env::var("FILEBOX_HUB_PROMPT_REVIEW_ENABLED").ok().as_deref());
-        if invalid_mode {
-            tracing::warn!("Invalid FILEBOX_HUB_PROMPT_REVIEW_ENABLED; prompt review remains mandatory");
-        }
-        if prompt_review_mode == crate::prompt_review::ReviewMode::Disabled {
-            tracing::warn!("prompt review: disabled at startup by FILEBOX_HUB_PROMPT_REVIEW_ENABLED; AI agent prompts will relay without review");
-        }
+        let prompt_review_mode = if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
+            let (mode, invalid_mode) = crate::prompt_review::review_mode(
+                std::env::var("FILEBOX_HUB_PROMPT_REVIEW_ENABLED").ok().as_deref(),
+            );
+            if invalid_mode {
+                tracing::warn!("Invalid FILEBOX_HUB_PROMPT_REVIEW_ENABLED; prompt review remains mandatory");
+            }
+            if mode == crate::prompt_review::ReviewMode::Disabled {
+                tracing::warn!("prompt review: disabled at startup by FILEBOX_HUB_PROMPT_REVIEW_ENABLED; AI agent prompts will relay without review");
+            }
+            mode
+        } else {
+            crate::prompt_review::ReviewMode::Disabled
+        };
         let path = resolve_config_path();
         if !path.exists() {
             let dev_mode = std::env::var("FILEBOX_DEV_MODE")
@@ -148,8 +154,10 @@ impl HubConfig {
         }
         let mut config: HubConfig = serde_json::from_value(value)
             .unwrap_or_else(|_| panic!("Failed to parse config file '{}': invalid Hub configuration fields", path.display()));
-        for name in config.llm_providers.keys() {
-            validate_provider_name(name).unwrap_or_else(|error| panic!("prompt review: {error}"));
+        if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
+            for name in config.llm_providers.keys() {
+                validate_provider_name(name).unwrap_or_else(|error| panic!("prompt review: {error}"));
+            }
         }
         config.prompt_review_mode = prompt_review_mode;
         if prompt_review_mode == crate::prompt_review::ReviewMode::Disabled {
@@ -288,7 +296,9 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
     eprintln!("Admin username: {username}");
     eprintln!("Agent token (save this; it is shown only now): {agent_token}");
     eprintln!("Use the same token when running `agent --init-config`.");
-    eprintln!("Run `hub --init-llm` to configure an LLM provider (AI Agents prompts require one).");
+    if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
+        eprintln!("Run `hub --init-llm` to configure an LLM provider (AI Agents prompts require one).");
+    }
     Ok(())
 }
 

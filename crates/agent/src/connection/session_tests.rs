@@ -708,3 +708,63 @@ async fn ai_agents_direct_request_is_rejected_when_disabled() {
         other => panic!("unexpected response: {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn disabled_ai_agents_feature_rejects_requests_and_settings_without_invoking_backend() {
+    assert!(!crate::ai_agents::AI_AGENTS_FEATURE_ENABLED);
+    let temp = tempfile::tempdir().unwrap();
+    let mut runtime = AgentRuntime::for_tests(temp.path());
+    runtime.ai_agents_feature_enabled = false;
+    runtime.ai_agents_environment_override = None;
+    let calls = Arc::new(AtomicUsize::new(0));
+    runtime.ai_agent_backends = vec![Arc::new(CountingAiAgentBackend {
+        kind: "herdr",
+        calls: calls.clone(),
+    }) as Arc<dyn crate::ai_agents::AiAgentBackend>];
+    let (sink, mut replies) = capture();
+    let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+
+    session
+        .dispatch(HubMessage::AiAgentRequest {
+            req_id: "feature-off-req".into(),
+            op: filebox_protocol::ai_agents::AiAgentOp::Status,
+            backend: Some("herdr".into()),
+            target: None,
+            text: None,
+            keys: vec![],
+            lines: None,
+            read_source: None,
+            ansi: false,
+            wait: false,
+            timeout_ms: None,
+        })
+        .await
+        .unwrap();
+    match response(&mut replies).await {
+        AgentMessage::AiAgentResponse { req_id, error, .. } => {
+            assert_eq!(req_id, "feature-off-req");
+            assert_eq!(error.as_deref(), Some("ai_agents_disabled"));
+        }
+        other => panic!("unexpected response: {other:?}"),
+    }
+
+    session
+        .dispatch(HubMessage::AiAgentSettingsSet {
+            req_id: "feature-off-settings".into(),
+            enabled: false,
+            backend: Some("hc".into()),
+        })
+        .await
+        .unwrap();
+    match response(&mut replies).await {
+        AgentMessage::AiAgentSettingsApplied { req_id, error, .. } => {
+            assert_eq!(req_id, "feature-off-settings");
+            assert_eq!(error.as_deref(), Some("ai_agents_disabled"));
+        }
+        other => panic!("unexpected response: {other:?}"),
+    }
+
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert!(session.runtime.resource_mgr.ai_agents_enabled());
+    assert_eq!(session.runtime.resource_mgr.ai_agents_backend(), None);
+}
