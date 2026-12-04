@@ -152,7 +152,7 @@ async function main() {
     defaultViewport: { width: 1440, height: 900, deviceScaleFactor: DPR } }) : await puppeteer.launch({
     executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome',
     headless: 'new',
-    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--hide-scrollbars'],
+    args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--hide-scrollbars', '--use-mock-keychain', '--no-first-run', '--no-default-browser-check'],
     defaultViewport: { width: 1440, height: 900, deviceScaleFactor: DPR },
   })
   const page = await browser.newPage()

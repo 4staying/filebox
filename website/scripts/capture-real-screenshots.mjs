@@ -155,7 +155,7 @@ async function main() {
     defaultViewport: { width: 1440, height: 900, deviceScaleFactor: 2 } }) : await puppeteer.launch({
     executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome',
     headless: 'new',
-    args: ['--no-sandbox', '--disable-gpu', '--window-size=1440,900', '--disable-dev-shm-usage'],
+    args: ['--no-sandbox', '--disable-gpu', '--window-size=1440,900', '--disable-dev-shm-usage', '--use-mock-keychain', '--no-first-run', '--no-default-browser-check'],
     defaultViewport: { width: 1440, height: 900, deviceScaleFactor: 2 },
   })
   const page = await browser.newPage()
@@ -301,18 +301,34 @@ async function main() {
       await sleep(2000)
       await shot(page, '02b-search-results.png')
     }
+    // Folders mode (v3.5.0)
+    await page.evaluate(() => {
+      const btn = [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent?.trim() === 'Folders')
+      btn?.click()
+    })
+    await sleep(400)
+    const finput = await page.$('[role="dialog"] [aria-label="Folder name or path"]')
+    if (finput) {
+      await finput.evaluate((el) => { el.focus(); el.select() })
+      await page.keyboard.press('Backspace')
+      await finput.type('batch', { delay: 25 })
+      await page.evaluate(() => {
+        const btn = [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent?.trim() === 'Search')
+        btn?.click()
+      })
+      await sleep(1500)
+      await shot(page, '02d-search-folders.png')
+    }
     // Content mode
     await page.evaluate(() => {
-      const btn = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Content')
+      const btn = [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent?.trim() === 'Content')
       btn?.click()
     })
     await sleep(400)
     const cinput = await page.$('[role="dialog"] [aria-label="Content regex pattern"]')
     if (cinput) {
-      await cinput.click({ clickCount: 3 })
-      await page.keyboard.down('Control')
-      await page.keyboard.press('a')
-      await page.keyboard.up('Control')
+      await cinput.evaluate((el) => { el.focus(); el.select() })
+      await page.keyboard.press('Backspace')
       await cinput.type('TODO|FIXME', { delay: 20 })
       await page.evaluate(() => {
         const btn = [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent?.trim() === 'Search')
@@ -354,6 +370,15 @@ async function main() {
   await sleep(1500)
   await shot(page, '04b-transfer-uploaded.png')
 
+  // Ports (if present)
+  const hasPorts = await page.evaluate(() =>
+    [...document.querySelectorAll('button')].some((b) => b.getAttribute('title') === 'Ports'))
+  if (hasPorts) {
+    await clickNav(page, 'Ports')
+    await sleep(1000)
+    await shot(page, '05-ports.png')
+  }
+
   // Stats
   await clickNav(page, 'System')
   await sleep(1500)
@@ -363,9 +388,15 @@ async function main() {
   await clickNav(page, 'Settings')
   await sleep(1000)
   await shot(page, '11-settings.png')
-  await page.evaluate(() => [...document.querySelectorAll('h3')].find((e) => e.textContent === 'Coding agents')?.scrollIntoView({ block: 'center' }))
-  await sleep(400)
-  await shot(page, '15b-ai-agents-settings.png')
+  const hasCodingAgents = await page.evaluate(() => {
+    const h = [...document.querySelectorAll('h3')].find((e) => e.textContent === 'Coding agents')
+    if (h) h.scrollIntoView({ block: 'center' })
+    return Boolean(h)
+  })
+  if (hasCodingAgents) {
+    await sleep(400)
+    await shot(page, '15b-ai-agents-settings.png')
+  }
   // scroll to Add root
   await page.evaluate(() => {
     const t = [...document.querySelectorAll('h4,h3')].find((e) => e.textContent?.includes('Add root'))
@@ -451,7 +482,13 @@ async function main() {
     if (name.endsWith('.md')) await page.waitForSelector('.katex-display')
     await shot(page, file)
   }
-  await captureAiAgents(browser, page)
+  const hasAiAgents = await page.evaluate(() =>
+    [...document.querySelectorAll('button')].some((b) => b.getAttribute('title') === 'AI Agents'))
+  if (hasAiAgents) {
+    await captureAiAgents(browser, page)
+  } else {
+    console.log('AI Agents nav disabled; skipping 15-* shots')
+  }
 
   // Manifest
   const { readdir, stat } = await import('node:fs/promises')

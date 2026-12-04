@@ -4,6 +4,8 @@
 
 流量经 Agent 与 Hub 之间的多路复用 WebSocket 数据隧道传输，支持普通 HTTP、流式响应（SSE）、WebSocket、浏览器侧流式压缩以及 URL / Cookie 自动改写。
 
+![端口转发界面与已配置的可信本机端口](/screenshots/05-ports.png)
+
 ## 1. 在 Agent 本地配置可信端口白名单
 
 Web 端口转发**默认拒绝所有端口**。在界面中添加或打开端口前，先在 Agent 机器上显式允许可信端口：

@@ -1,6 +1,6 @@
 # 工作区搜索
 
-侧栏 **Search** 打开浮窗（桌面）或底部 sheet（手机），**不替换**主视图。可按文件名查找，或用正则搜文件内容。
+侧栏 **Search** 打开浮窗（桌面）或底部 sheet（手机），**不替换**主视图。可按文件名、文件夹名/路径片段查找，或用正则搜文件内容。
 
 ![文件名搜索：REWIND → 5 hits](/screenshots/02b-search-results.png)
 
@@ -11,6 +11,12 @@
 3. 输入名称片段（如 `REWIND`），点 **Search**。
 4. 结果区显示 hits / scanned；可再 Filter results。
 5. 用眼睛图标预览，或打开文件所在位置。
+
+## 文件夹搜索（Folders）
+
+模式切到 **Folders**（与 **Files**、**Content** 并列），可按文件夹名片段（如 `batch`）或相对路径片段（如 `results/batch-a`）快速定位目录；点击命中项直接在 **Files** 或 **Explorer** 中打开该文件夹。
+
+![文件夹搜索：batch → 2 hits](/screenshots/02d-search-folders.png)
 
 ## 内容搜索（Content）
 

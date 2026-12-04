@@ -4,6 +4,8 @@ Use **Ports** on a selected Agent to open Agent-local, loopback-only web service
 
 Traffic rides multi-lane multiplexed WebSocket data tunnels between the Agent and Hub, supporting HTTP, streaming responses (SSE), WebSockets, streaming browser compression, and automatic URL / cookie rewriting.
 
+![Ports view with trusted local forwards](/screenshots/05-ports.png)
+
 ## 1. Allowlist trusted ports on the Agent
 
 Web port forwarding **denies all ports by default**. Before you can add or open a port in the UI, allowlist the ports you trust on the Agent machine:

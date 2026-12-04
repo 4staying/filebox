@@ -1,6 +1,6 @@
 # Workspace search
 
-Sidebar **Search** opens a floating panel (desktop) or bottom sheet (phone) and **does not replace** the main view. Search by filename, or regex over file contents.
+Sidebar **Search** opens a floating panel (desktop) or bottom sheet (phone) and **does not replace** the main view. Search by filename, folder name/path, or regex over file contents.
 
 ![Filename search: REWIND → 5 hits](/screenshots/02b-search-results.png)
 
@@ -11,6 +11,12 @@ Sidebar **Search** opens a floating panel (desktop) or bottom sheet (phone) and 
 3. Enter a name fragment (e.g. `REWIND`), click **Search**.
 4. Results show hits / scanned; you can Filter results further.
 5. Preview with the eye icon, or open the file’s location.
+
+## Folder search (Folders)
+
+Switch mode to **Folders** (parallel to **Files** and **Content**) to find directories by name fragment (e.g. `batch`) or relative path fragment (e.g. `results/batch-a`). Click a hit to open that folder directly in **Files** or **Explorer**.
+
+![Folder search: batch → 2 hits](/screenshots/02d-search-folders.png)
 
 ## Content search (Content)
 
