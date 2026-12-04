@@ -34,31 +34,73 @@ impl Drop for Scope {
 impl TunnelStore {
     pub fn cancel_session(&self, principal: &str) {
         for entry in self.active.lock().unwrap().values().filter(|entry| entry.principal == principal) { entry.cancel(); }
+        if let Some((_, _, watcher)) = self.session_watchers.lock().unwrap().remove(principal) { watcher.cancel(); }
     }
     pub fn cancel_forward(&self, agent: &str, port: u16) {
         for entry in self.active.lock().unwrap().values().filter(|entry| entry.agent == agent && entry.port == port) { entry.cancel(); }
         self.idle.lock().unwrap().remove(&(agent.into(), port));
     }
-    pub(super) fn scope(self: &Arc<Self>, state: AppState, principal: String, agent: String, port: u16) -> Scope {
+    pub(super) fn scope(self: &Arc<Self>, state: AppState, principal: String, mut expires_at: u64, agent: String, port: u16) -> Scope {
+        static NEXT_WATCHER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = uuid::Uuid::new_v4().to_string();
         let cancel = CancellationToken::new();
         self.active.lock().unwrap().insert(id.clone(), Active { principal: principal.clone(), agent, port, cancel: cancel.clone(), connection: None });
-        let scope = Scope { store: self.clone(), id: id.clone(), cancel: cancel.clone() };
-        let store = Arc::downgrade(self);
-        tokio::spawn(async move {
-            loop {
-                let expires = state.inner.read().await.sessions.get_session_by_principal(&principal).map(|s| s.expires_at);
-                let Some(expires) = expires else {
-                    if let Some(store) = store.upgrade() {
-                        if let Some(entry) = store.active.lock().unwrap().get(&id) { entry.cancel(); }
-                    }
-                    break;
-                };
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-                let delay = Duration::from_secs(expires.saturating_add(1).saturating_sub(now).max(1));
-                tokio::select! { _ = cancel.cancelled() => break, _ = tokio::time::sleep(delay) => {} }
+        let scope = Scope { store: self.clone(), id, cancel };
+
+        // Maintain at most ONE background expiry watcher per active principal
+        // instead of spawning a task and acquiring state.inner.read() per request.
+        let watcher = {
+            let mut watchers = self.session_watchers.lock().unwrap();
+            let needs_spawn = match watchers.get(&principal) {
+                Some((_, watched_exp, existing)) if !existing.is_cancelled() && *watched_exp <= expires_at => false,
+                Some((_, _, existing)) => {
+                    existing.cancel();
+                    true
+                }
+                None => true,
+            };
+            if needs_spawn {
+                let watcher_id = NEXT_WATCHER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let token = CancellationToken::new();
+                watchers.insert(principal.clone(), (watcher_id, expires_at, token.clone()));
+                Some((watcher_id, token))
+            } else {
+                None
             }
-        });
+        };
+
+        if let Some((watcher_id, watcher_cancel)) = watcher {
+            let store = Arc::downgrade(self);
+            tokio::spawn(async move {
+                loop {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+                    let delay = Duration::from_secs(expires_at.saturating_add(1).saturating_sub(now).max(1));
+                    tokio::select! {
+                        _ = watcher_cancel.cancelled() => break,
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                    let Some(store) = store.upgrade() else { break; };
+                    let next_expires = state.inner.read().await.sessions.get_session_by_principal(&principal).map(|s| s.expires_at);
+                    match next_expires {
+                        None => {
+                            store.cancel_session(&principal);
+                            break;
+                        }
+                        Some(new_exp) => {
+                            let still_active = store.active.lock().unwrap().values().any(|entry| entry.principal == principal);
+                            if !still_active {
+                                let mut watchers = store.session_watchers.lock().unwrap();
+                                if watchers.get(&principal).is_some_and(|(id, _, _)| *id == watcher_id) {
+                                    watchers.remove(&principal);
+                                }
+                                break;
+                            }
+                            expires_at = new_exp;
+                        }
+                    }
+                }
+            });
+        }
         scope
     }
 }

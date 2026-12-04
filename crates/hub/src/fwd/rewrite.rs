@@ -101,7 +101,10 @@ pub(super) fn response_headers(headers: &HeaderMap, websocket: bool, prefix: &st
 }
 
 fn csp(value: &str) -> String {
-    let hash = format!("'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(Sha256::digest(SHIM.as_bytes())));
+    static SHIM_HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let hash = SHIM_HASH.get_or_init(|| {
+        format!("'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(Sha256::digest(SHIM.as_bytes())))
+    });
     value.split(',').map(|policy| {
         let has_script = policy.split(';').any(|d| d.split_whitespace().next().is_some_and(|n| n.eq_ignore_ascii_case("script-src")));
         policy.split(';').map(|d| {

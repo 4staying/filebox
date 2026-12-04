@@ -141,8 +141,75 @@ async fn sse_is_not_buffered_recompressed_or_injected() {
     tx.send(Ok(Bytes::from_static(b"data: first\n\n"))).await.unwrap();
     let mut headers = headers();
     headers.insert(header::CONTENT_TYPE, "text/event-stream".parse().unwrap());
-    let mut stream = transform(Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx)), &mut headers, &Method::GET, StatusCode::OK, &request("empty"), (PREFIX.into(), "hub".into(), 9001, None)).into_data_stream();
+    let mut req = request("empty");
+    req.insert(header::ACCEPT_ENCODING, "zstd, gzip, br".parse().unwrap());
+    let mut stream = transform(Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx)), &mut headers, &Method::GET, StatusCode::OK, &req, (PREFIX.into(), "hub".into(), 9001, None)).into_data_stream();
+    assert!(headers.get(header::CONTENT_ENCODING).is_none());
     assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(1), stream.next()).await.unwrap().unwrap().unwrap(), "data: first\n\n");
     tx.send(Ok(Bytes::from_static(b"data: second\n\n"))).await.unwrap();
     assert_eq!(stream.next().await.unwrap().unwrap(), "data: second\n\n");
+}
+
+#[tokio::test]
+async fn browser_compression_negotiates_zstd_and_gzip_and_skips_small_or_incompressible() {
+    let big_js = "console.log('hello filebox forward');\n".repeat(400);
+    // Prefer zstd when offered
+    let mut hdrs = HeaderMap::new();
+    hdrs.insert(header::CONTENT_TYPE, "application/javascript; charset=utf-8".parse().unwrap());
+    hdrs.insert(header::CONTENT_LENGTH, big_js.len().to_string().parse().unwrap());
+    hdrs.insert(header::ETAG, "\"abc123\"".parse().unwrap());
+    let mut req = request("script");
+    req.insert(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd".parse().unwrap());
+    let compressed = render(Body::from(big_js.clone()), &mut hdrs, Method::GET, StatusCode::OK, req).await.unwrap();
+    assert_eq!(hdrs[header::CONTENT_ENCODING], "zstd");
+    assert_eq!(hdrs[header::VARY], "Accept-Encoding");
+    assert_eq!(hdrs[header::ETAG], "W/\"abc123\"");
+    assert!(!hdrs.contains_key(header::CONTENT_LENGTH));
+    assert!(compressed.len() < big_js.len() / 5);
+    let mut dec = ZstdDecoder::new(BufReader::new(std::io::Cursor::new(compressed)));
+    let mut plain = String::new();
+    dec.read_to_string(&mut plain).await.unwrap();
+    assert_eq!(plain, big_js);
+
+    // Fall back to gzip when zstd not offered
+    let mut hdrs = HeaderMap::new();
+    hdrs.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    let mut req = request("empty");
+    req.insert(header::ACCEPT_ENCODING, "gzip, deflate".parse().unwrap());
+    let compressed = render(Body::from(big_js.clone()), &mut hdrs, Method::GET, StatusCode::OK, req).await.unwrap();
+    assert_eq!(hdrs[header::CONTENT_ENCODING], "gzip");
+    assert!(compressed.len() < big_js.len() / 5);
+    let mut dec = GzipDecoder::new(BufReader::new(std::io::Cursor::new(compressed)));
+    let mut plain = String::new();
+    dec.read_to_string(&mut plain).await.unwrap();
+    assert_eq!(plain, big_js);
+
+    // HTML document gets both shim injection AND browser compression when client accepts it
+    let mut hdrs = HeaderMap::new();
+    hdrs.insert(header::CONTENT_TYPE, "text/html; charset=utf-8".parse().unwrap());
+    let mut req = request("document");
+    req.insert(header::ACCEPT_ENCODING, "zstd, gzip".parse().unwrap());
+    let compressed = render(Body::from("<!doctype html><head></head><body>ok</body>"), &mut hdrs, Method::GET, StatusCode::OK, req).await.unwrap();
+    assert_eq!(hdrs[header::CONTENT_ENCODING], "zstd");
+    let mut dec = ZstdDecoder::new(BufReader::new(std::io::Cursor::new(compressed)));
+    let mut plain = String::new();
+    dec.read_to_string(&mut plain).await.unwrap();
+    assert!(plain.contains(rewrite::SHIM));
+    assert!(plain.contains("<body>ok</body>"));
+
+    // Small payload (< 512 bytes) or binary PNG or no-transform stays uncompressed
+    let mut hdrs = HeaderMap::new();
+    hdrs.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    hdrs.insert(header::CONTENT_LENGTH, "16".parse().unwrap());
+    let mut req = request("empty");
+    req.insert(header::ACCEPT_ENCODING, "zstd, gzip".parse().unwrap());
+    let out = render(Body::from("{\"status\":\"ok!\"}"), &mut hdrs, Method::GET, StatusCode::OK, req.clone()).await.unwrap();
+    assert!(hdrs.get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(out, b"{\"status\":\"ok!\"}");
+
+    let mut hdrs = HeaderMap::new();
+    hdrs.insert(header::CONTENT_TYPE, "image/png".parse().unwrap());
+    let out = render(Body::from(vec![0u8; 4096]), &mut hdrs, Method::GET, StatusCode::OK, req).await.unwrap();
+    assert!(hdrs.get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(out.len(), 4096);
 }

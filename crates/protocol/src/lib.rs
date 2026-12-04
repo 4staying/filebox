@@ -8,3 +8,4 @@ pub mod search;
 pub mod temp;
 pub mod forwards;
 pub mod tunnel;
+pub mod tunnel_mux;

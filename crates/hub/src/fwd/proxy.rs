@@ -1,4 +1,4 @@
-use axum::{body::Body, extract::{Request, State}, http::{header, HeaderMap, HeaderValue, Method, StatusCode}, middleware::Next, response::{IntoResponse, Redirect, Response}};
+use axum::{body::{Body, HttpBody}, extract::{Request, State}, http::{header, HeaderMap, HeaderValue, Method, StatusCode}, middleware::Next, response::{IntoResponse, Redirect, Response}};
 use futures_util::StreamExt;
 use base64::Engine;
 use sha2::{Digest, Sha256};
@@ -73,23 +73,50 @@ fn failure(status: StatusCode) -> Response {
 
 fn authority_bounce() -> Response {
     const SCRIPT: &str = "location.replace(location.href)";
-    let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(SCRIPT.as_bytes()));
+    static CSP: std::sync::OnceLock<HeaderValue> = std::sync::OnceLock::new();
+    let csp = CSP.get_or_init(|| {
+        let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(SCRIPT.as_bytes()));
+        HeaderValue::from_str(&format!("default-src 'none'; script-src 'sha256-{hash}'; base-uri 'none'; frame-ancestors 'self'")).unwrap()
+    });
     let mut response = axum::response::Html(format!("<!doctype html><html><head><title>Opening forward</title></head><body><script>{SCRIPT}</script><noscript><a href=\"\">Continue</a></noscript></body></html>")).into_response();
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     headers.insert("x-filebox-forward", HeaderValue::from_static("1"));
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&format!("default-src 'none'; script-src 'sha256-{hash}'; base-uri 'none'; frame-ancestors 'self'")).unwrap());
+    headers.insert(header::CONTENT_SECURITY_POLICY, csp.clone());
     response
 }
 
 pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Response {
     let document = super::body::document(request.method(), request.headers());
     let sid = session_cookie(request.headers(), &state.cookie_suffix);
-    let cookie_session = if let Some(sid) = sid { state.inner.read().await.sessions.get_session(&sid).cloned() } else { None };
-    let session = {
+    let path = request.uri().path().to_string();
+    let (parsed_agent, parsed_port, parsed_rest) = {
+        let mut segments = path.trim_start_matches("/_fwd/").splitn(3, '/');
+        let agent = segments.next().unwrap_or_default();
+        let port = segments.next().and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0);
+        let rest = segments.next();
+        (agent, port, rest)
+    };
+
+    // Single shared read lock for session authentication + forward lookup.
+    let (cookie_session, session, forward_lookup) = {
         let inner = state.inner.read().await;
-        cookie_session.clone().or_else(|| super::manifest::Signer::authenticate(&inner.sessions, request.method(), request.headers(), request.uri(), super::manifest::now()))
+        let cookie_session = sid.as_deref().and_then(|s| inner.sessions.get_session(s).cloned());
+        let session = cookie_session.clone().or_else(|| {
+            super::manifest::Signer::authenticate(&inner.sessions, request.method(), request.headers(), request.uri(), super::manifest::now())
+        });
+        let forward_lookup = if session.is_some() && parsed_rest.is_some() {
+            parsed_port.map(|port| {
+                inner.agents.get(parsed_agent)
+                    .filter(|a| a.status != crate::agent_registry::AgentStatus::Offline && a.capabilities.port_forward)
+                    .and_then(|a| a.pending_forwards.as_ref().map(|(_, forwards)| forwards).unwrap_or(&a.forwards).iter().find(|f| f.port == port))
+                    .map(|f| (f.keep_prefix, f.trusted))
+            })
+        } else {
+            None
+        };
+        (cookie_session, session, forward_lookup)
     };
     let Some(session) = session else {
         return if document && request.method() == Method::GET {
@@ -113,23 +140,17 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
         return StatusCode::FORBIDDEN.into_response();
     }
     if request.method() == Method::CONNECT { return StatusCode::METHOD_NOT_ALLOWED.into_response(); }
-    let path = request.uri().path().to_string();
-    let mut segments = path.trim_start_matches("/_fwd/").splitn(3, '/');
-    let agent = segments.next().unwrap_or_default();
-    let Some(port) = segments.next().and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0) else { return StatusCode::NOT_FOUND.into_response(); };
-    let rest = segments.next();
+    let agent = parsed_agent;
+    let Some(port) = parsed_port else { return StatusCode::NOT_FOUND.into_response(); };
+    let rest = parsed_rest;
     if rest.is_none() {
         let query = request.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
         return Redirect::permanent(&format!("{path}/{query}")).into_response();
     }
     let prefix = format!("/_fwd/{agent}/{port}");
-    let (keep_prefix, scope) = {
-        let inner = state.inner.read().await;
-        let Some(forward) = inner.agents.get(agent).filter(|a| a.status != crate::agent_registry::AgentStatus::Offline && a.capabilities.port_forward)
-            .and_then(|a| a.pending_forwards.as_ref().map(|(_, forwards)| forwards).unwrap_or(&a.forwards).iter().find(|f| f.port == port)) else { return StatusCode::NOT_FOUND.into_response(); };
-        if !forward.trusted { return failure(StatusCode::FORBIDDEN); }
-        (forward.keep_prefix, state.tunnels.scope(state.clone(), session.principal_id.clone(), agent.into(), port))
-    };
+    let Some((keep_prefix, trusted)) = forward_lookup.flatten() else { return StatusCode::NOT_FOUND.into_response(); };
+    if !trusted { return failure(StatusCode::FORBIDDEN); }
+    let scope = state.tunnels.scope(state.clone(), session.principal_id.clone(), session.expires_at, agent.into(), port);
     let base = own.join(request.uri().path_and_query().unwrap().as_str()).unwrap();
     let signer = super::manifest::Signer::new(base, prefix.clone(), session);
     if rest == Some(super::manifest::ENDPOINT) {
@@ -169,6 +190,14 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
     for name in forwarding { headers.remove(name); }
     if let Ok(value) = HeaderValue::from_str(&prefix) { headers.insert("x-forwarded-prefix", value); }
     if document { headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("identity")); }
+    let replayable = !websocket
+        && matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS)
+        && request.body().size_hint().exact() == Some(0);
+    let retry_headers = replayable.then(|| headers.clone());
+    let retry_target = replayable.then(|| target.clone());
+    let browser_upgrade = websocket.then(|| hyper::upgrade::on(&mut request));
+    let body = std::mem::replace(request.body_mut(), Body::empty());
+
     let mut connection = tokio::select! {
         _ = scope.cancel.cancelled() => return StatusCode::UNAUTHORIZED.into_response(),
         result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, super::pool::connect(&state, agent, port, !websocket)) => match result {
@@ -176,19 +205,55 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
         }
     };
     scope.attach(&connection.cancel);
-    let cancel = connection.cancel.clone();
-    let browser_upgrade = websocket.then(|| hyper::upgrade::on(&mut request));
-    let body = std::mem::replace(request.body_mut(), Body::empty());
-    let mut upstream = match Request::builder().method(request.method().clone()).uri(target).body(body) {
+    let mut upstream_req = match Request::builder().method(request.method().clone()).uri(target).body(body) {
         Ok(request) => request, Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
-    *upstream.headers_mut() = headers;
-    let mut upstream = tokio::select! {
+    *upstream_req.headers_mut() = headers;
+    let mut upstream = match tokio::select! {
         _ = scope.cancel.cancelled() => return StatusCode::UNAUTHORIZED.into_response(),
-        result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, connection.sender.send_request(upstream)) => match result {
-            Ok(Ok(response)) => response, Ok(Err(_)) => return StatusCode::BAD_GATEWAY.into_response(), Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
+        result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, connection.sender.send_request(upstream_req)) => result,
+    } {
+        Ok(Ok(response)) => response,
+        Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
+        Ok(Err(_)) => {
+            let rst = connection.reset_code();
+            if rst == filebox_protocol::tunnel_mux::RST_PORT_NOT_TRUSTED {
+                return failure(StatusCode::FORBIDDEN);
+            }
+            // Transparent 1x retry for bodyless idempotent requests when a pooled
+            // keep-alive socket closed or a mux lane dropped before any response byte.
+            let can_retry = replayable && (connection.from_pool || (rst == super::mux::RST_LANE_CLOSED && !connection.received_any_data()));
+            if !can_retry {
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
+            drop(connection);
+            connection = tokio::select! {
+                _ = scope.cancel.cancelled() => return StatusCode::UNAUTHORIZED.into_response(),
+                result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, super::pool::connect(&state, agent, port, false)) => match result {
+                    Ok(Ok(connection)) => connection, Ok(Err(status)) => return failure(status), Err(_) => return failure(StatusCode::GATEWAY_TIMEOUT),
+                }
+            };
+            scope.attach(&connection.cancel);
+            let mut retry_req = match Request::builder().method(request.method().clone()).uri(retry_target.unwrap()).body(Body::empty()) {
+                Ok(request) => request, Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+            };
+            *retry_req.headers_mut() = retry_headers.unwrap();
+            match tokio::select! {
+                _ = scope.cancel.cancelled() => return StatusCode::UNAUTHORIZED.into_response(),
+                result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, connection.sender.send_request(retry_req)) => result,
+            } {
+                Ok(Ok(response)) => response,
+                Ok(Err(_)) => {
+                    if connection.reset_code() == filebox_protocol::tunnel_mux::RST_PORT_NOT_TRUSTED {
+                        return failure(StatusCode::FORBIDDEN);
+                    }
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
+            }
         }
     };
+    let cancel = connection.cancel.clone();
     let mut headers = rewrite::response_headers(upstream.headers(), websocket, &prefix, &host, port, request_is_https(&request));
     if super::manifest::clean(request.uri()).1.is_some() { headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store")); }
     let status = upstream.status();
@@ -203,7 +268,7 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
                 _ = cancel.cancelled() => {},
                 _ = async {
                     if let (Ok(browser), Ok(service)) = (browser.await, service.await) {
-                        let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(browser), &mut TokioIo::new(service)).await;
+                        let _ = tokio::io::copy_bidirectional_with_sizes(&mut TokioIo::new(browser), &mut TokioIo::new(service), 64 * 1024, 64 * 1024).await;
                     }
                 } => {}
             }

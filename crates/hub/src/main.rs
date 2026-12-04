@@ -99,6 +99,10 @@ async fn main() {
         .expect("failed to bind");
 
     eprintln!("[hub] listening on {}", config.listen_addr);
+    use axum::serve::ListenerExt;
+    let listener = listener.tap_io(|tcp_stream| {
+        let _ = tcp_stream.set_nodelay(true);
+    });
     axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
         .await
         .expect("server error");
