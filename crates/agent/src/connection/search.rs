@@ -60,6 +60,10 @@ impl ConnectionSession<'_> {
                 let cancels = search_cancels.clone();
                 let rid = req_id.clone();
                 let rid_for_progress = req_id.clone();
+                let scanned_unit = match mode {
+                    filebox_protocol::search::SearchMode::Folders => "folders",
+                    _ => "files",
+                };
                 let on_progress: Arc<dyn Fn(u64, u64) + Send + Sync> =
                     Arc::new(move |scanned, hits| {
                         let msg = AgentMessage::Progress {
@@ -68,7 +72,7 @@ impl ConnectionSession<'_> {
                             processed: scanned,
                             total: None,
                             message: Some(format!(
-                                "Scanned {scanned} files · {hits} hits"
+                                "Scanned {scanned} {scanned_unit} · {hits} hits"
                             )),
                         };
                         // Non-blocking: drop progress if the

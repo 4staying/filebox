@@ -55,106 +55,127 @@ const DENIED_DIRS: &[&str] = &[
     ".password-store",
 ];
 
-pub fn is_denied(relative_path: &str) -> bool {
-    // Lowercase the path for case-insensitive matching. Case-insensitive
-    // filesystems (macOS, Windows) treat .AWS/credentials the same as
-    // .aws/credentials, so the denylist must too. Original case is not
-    // needed for matching decisions.
-    let relative_path: String = relative_path.trim_start_matches('/').to_lowercase();
-    let path = Path::new(&relative_path);
+#[inline]
+fn starts_with_ci(s: &str, prefix: &str) -> bool {
+    let sb = s.as_bytes();
+    let pb = prefix.as_bytes();
+    sb.len() >= pb.len() && sb[..pb.len()].eq_ignore_ascii_case(pb)
+}
 
-    for dir in DENIED_DIRS {
-        if path_contains_denied_dir(&relative_path, dir) {
-            return true;
-        }
+#[inline]
+fn ends_with_ci(s: &str, suffix: &str) -> bool {
+    let sb = s.as_bytes();
+    let pb = suffix.as_bytes();
+    sb.len() >= pb.len() && sb[sb.len() - pb.len()..].eq_ignore_ascii_case(pb)
+}
+
+pub fn is_denied(relative_path: &str) -> bool {
+    // Case-insensitive, zero-allocation single pass over path components.
+    // Every rule constant is ASCII, so byte-level ASCII case-folding is both
+    // UTF-8 safe and matches macOS/Windows case-insensitive filesystems.
+    let trimmed = relative_path.trim_start_matches('/');
+    if trimmed.is_empty() {
+        return false;
     }
 
-    // Check each component of the path
-    let mut prev_name: Option<String> = None;
-    for component in path.components() {
+    let mut idx: usize = 0;
+    let mut prev1: Option<&str> = None;
+    let mut prev2: Option<&str> = None;
+
+    for component in Path::new(trimmed).components() {
         let name = match component {
-            std::path::Component::Normal(n) => n.to_string_lossy().to_string(),
-            _ => { prev_name = None; continue; }
+            std::path::Component::Normal(n) => match n.to_str() {
+                Some(s) => s,
+                None => {
+                    prev2 = prev1;
+                    prev1 = None;
+                    idx += 1;
+                    continue;
+                }
+            },
+            _ => {
+                prev2 = None;
+                prev1 = None;
+                idx += 1;
+                continue;
+            }
         };
 
+        // Check denied directories (any path component)
+        if DENIED_DIRS.iter().any(|dir| name.eq_ignore_ascii_case(dir)) {
+            return true;
+        }
+
         // Check exact matches
-        if DENIED_EXACT.contains(&name.as_str()) {
+        if DENIED_EXACT.iter().any(|exact| name.eq_ignore_ascii_case(exact)) {
             return true;
         }
 
         // Check denied extensions
-        for ext in DENIED_EXTENSIONS {
-            if name.ends_with(ext) {
-                return true;
-            }
+        if DENIED_EXTENSIONS.iter().any(|ext| ends_with_ci(name, ext)) {
+            return true;
         }
 
         // Check denied prefixes
-        for prefix in DENIED_PREFIXES {
-            if name.starts_with(prefix) {
-                return true;
-            }
-        }
-
-        // Check .env.* pattern
-        if name.starts_with(".env.") {
+        if DENIED_PREFIXES.iter().any(|prefix| starts_with_ci(name, prefix)) {
             return true;
         }
 
-        // Check *.env pattern
-        if name.ends_with(".env") {
-            return true;
-        }
-
-        // Check *.local pattern
-        if name.ends_with(".local") {
+        // Check .env.* / *.env / *.local patterns
+        if starts_with_ci(name, ".env.")
+            || ends_with_ci(name, ".env")
+            || ends_with_ci(name, ".local")
+        {
             return true;
         }
 
         // Check .config/fish/config.fish
-        if name == "config.fish" && prev_name.as_deref() == Some("fish") {
-            // Check if two components back is .config by looking at the path prefix
-            if relative_path.starts_with(".config/fish/") || relative_path.contains("/.config/fish/") {
-                return true;
-            }
-        }
-
-        // Check .ipython/profile_default/security/
-        if name == "security" && prev_name.as_deref() == Some("profile_default") {
-            if relative_path.starts_with(".ipython/") || relative_path.contains("/.ipython/") {
-                return true;
-            }
-        }
-
-        // Check .config/gcloud/
-        if name == "gcloud" && prev_name.as_deref() == Some(".config") {
+        if name.eq_ignore_ascii_case("config.fish")
+            && prev1.is_some_and(|p| p.eq_ignore_ascii_case("fish"))
+            && prev2.is_some_and(|p| p.eq_ignore_ascii_case(".config"))
+        {
             return true;
         }
 
-        prev_name = Some(name.clone());
-    }
+        // Check .ipython/profile_default/security/
+        if name.eq_ignore_ascii_case("security")
+            && prev1.is_some_and(|p| p.eq_ignore_ascii_case("profile_default"))
+            && prev2.is_some_and(|p| p.eq_ignore_ascii_case(".ipython"))
+        {
+            return true;
+        }
 
-    // Check denied files inside specific directories
-    for (dir, file) in DENIED_IN_DIR {
-        // Match dir as a whole path component
-        if relative_path == *dir || relative_path.starts_with(&format!("{}/", dir)) {
-            if let Some(rest) = relative_path.strip_prefix(dir) {
-                let rest = rest.strip_prefix('/').unwrap_or(rest);
-                if rest == *file || rest.starts_with(&format!("{}/", file)) {
+        // Check .config/gcloud/
+        if name.eq_ignore_ascii_case("gcloud")
+            && prev1.is_some_and(|p| p.eq_ignore_ascii_case(".config"))
+        {
+            return true;
+        }
+
+        // Check denied files inside specific top-level directories
+        for (dir, file) in DENIED_IN_DIR {
+            if let Some((d1, d2)) = dir.split_once('/') {
+                if idx == 2
+                    && prev2.is_some_and(|p| p.eq_ignore_ascii_case(d1))
+                    && prev1.is_some_and(|p| p.eq_ignore_ascii_case(d2))
+                    && name.eq_ignore_ascii_case(file)
+                {
                     return true;
                 }
+            } else if idx == 1
+                && prev1.is_some_and(|p| p.eq_ignore_ascii_case(dir))
+                && name.eq_ignore_ascii_case(file)
+            {
+                return true;
             }
         }
+
+        prev2 = prev1;
+        prev1 = Some(name);
+        idx += 1;
     }
 
     false
-}
-
-fn path_contains_denied_dir(path: &str, dir: &str) -> bool {
-    path == dir
-        || path.starts_with(&format!("{}/", dir))
-        || path.ends_with(&format!("/{}", dir))
-        || path.contains(&format!("/{}/", dir))
 }
 
 #[cfg(test)]
@@ -193,6 +214,9 @@ mod tests {
         assert!(is_denied("etc/machine-id"));
         assert!(is_denied("var/log/auth.log"));
         assert!(is_denied("var/log/secure"));
+        assert!(is_denied(".DS_Store"));
+        assert!(is_denied(".Renviron"));
+        assert!(is_denied(".Rprofile"));
         // Allowed paths
         assert!(!is_denied("src/main.rs"));
         assert!(!is_denied("README.md"));

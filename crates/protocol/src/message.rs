@@ -835,6 +835,7 @@ mod tests {
                         text: "TODO".into(),
                         is_match: true,
                     }],
+                    is_dir: false,
                 }],
                 truncated: false,
                 scanned: 3,
@@ -847,7 +848,53 @@ mod tests {
                 let r = result.expect("result");
                 assert_eq!(r.hits.len(), 1);
                 assert_eq!(r.hits[0].line, Some(12));
+                assert!(!r.hits[0].is_dir);
                 assert_eq!(r.scanned, 3);
+            }
+            _ => panic!("wrong variant"),
+        }
+
+        // Folder search mode + is_dir hit round-trip cleanly.
+        let folder_req = HubMessage::WorkspaceSearchRequest {
+            req_id: "s3".into(),
+            mode: crate::search::SearchMode::Folders,
+            root: "data".into(),
+            path: "/".into(),
+            query: "components".into(),
+            extensions: vec![],
+            max_results: Some(200),
+            context: Some(0),
+            ignore: vec!["node_modules".into()],
+            max_depth: Some(3),
+        };
+        match round_trip_hub(&folder_req) {
+            HubMessage::WorkspaceSearchRequest { mode, query, .. } => {
+                assert_eq!(mode, crate::search::SearchMode::Folders);
+                assert_eq!(query, "components");
+            }
+            _ => panic!("wrong variant"),
+        }
+        let folder_resp = AgentMessage::WorkspaceSearchResponse {
+            req_id: "s3".into(),
+            result: Some(crate::search::SearchResult {
+                hits: vec![crate::search::SearchHit {
+                    root: "data".into(),
+                    path: "/src/components".into(),
+                    line: None,
+                    context: vec![],
+                    is_dir: true,
+                }],
+                truncated: false,
+                scanned: 12,
+            }),
+            error: None,
+        };
+        match round_trip_agent(&folder_resp) {
+            AgentMessage::WorkspaceSearchResponse { result, .. } => {
+                let r = result.expect("result");
+                assert_eq!(r.hits.len(), 1);
+                assert!(r.hits[0].is_dir);
+                assert_eq!(r.hits[0].path, "/src/components");
             }
             _ => panic!("wrong variant"),
         }

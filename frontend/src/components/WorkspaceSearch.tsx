@@ -10,7 +10,7 @@ import {
 import { VariableSizeList as VList, type ListChildComponentProps } from 'react-window';
 import type { AgentInfo, SearchHit, SearchMode, WorkspaceSearchResult, RootInfo } from '../api/client';
 import { cancelRequest, friendlyMessage, workspaceSearch } from '../api/client';
-import { IconCheck, IconChevronRight, IconClipboard, IconPreview } from './icons';
+import { IconCheck, IconChevronRight, IconClipboard, IconFolder, IconPreview } from './icons';
 import { fullServerAddress } from './fullServerAddress';
 import { parentDir } from './parentDir';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
@@ -33,6 +33,11 @@ function estimateHitHeight(hit: SearchHit): number {
   }
   const body = HIT_CTX_PAD_Y + n * HIT_LINE_H;
   return HIT_PATH_H + body + HIT_BORDER + HIT_GAP;
+}
+
+/** Target directory when clicking a search hit row. */
+export function hitOpenPath(hit: Pick<SearchHit, 'path' | 'is_dir'>): string {
+  return hit.is_dir ? hit.path : parentDir(hit.path);
 }
 
 /** Case-insensitive substring over path/root/context (client-side only). */
@@ -219,6 +224,7 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
   const [slow, setSlow] = useState(false);
   const [progressText, setProgressText] = useState<string | null>(null);
   const [scannedLive, setScannedLive] = useState<number | null>(null);
+  const [runningMode, setRunningMode] = useState<SearchMode>('find');
   /** Advanced filters stay collapsed by default — primary query row stays dominant. */
   const [optionsOpen, setOptionsOpen] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -398,6 +404,7 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
     searchingRef.current = true;
 
     setLoading(true);
+    setRunningMode(mode);
     setSlow(false);
     setError(null);
     setResult(null);
@@ -436,8 +443,8 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
           root,
           path: normalizeFolderPath(folder),
           query: query.trim(),
-          extensions: exts,
-          max_results: mode === 'find' ? 200 : 60,
+          extensions: mode === 'folders' ? [] : exts,
+          max_results: mode === 'content' ? 60 : 200,
           context: mode === 'content' ? ctx : 0,
           ignore,
           max_depth: maxDepth,
@@ -511,7 +518,7 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
   /** Non-default filters — shown as a quiet count on the Options toggle. */
   const activeOptionCount = useMemo(() => {
     let n = 0;
-    if (parsedExts.length > 0) n += 1;
+    if (mode !== 'folders' && parsedExts.length > 0) n += 1;
     if (mode === 'content' && ctxLines !== DEFAULT_CONTEXT) n += 1;
     if (parsedDepth != null) n += 1;
     const defaultIgnore = DEFAULT_SEARCH_IGNORE.join(', ');
@@ -526,7 +533,7 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
   const folderNorm = normalizeFolderPath(folder);
   const queryTrim = query.trim();
   const planReady =
-    Boolean(root) && (mode === 'find' || queryTrim.length > 0);
+    Boolean(root) && (mode !== 'content' || queryTrim.length > 0);
 
   /** Live restatement of what Search will run — helps catch mistyped intent. */
   const planExpression = useMemo(() => {
@@ -535,7 +542,7 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
     if (mode === 'content' && ctxLines !== DEFAULT_CONTEXT) {
       constraintParts.push(`±${ctxLines} lines`);
     }
-    if (parsedExts.length > 0) {
+    if (mode !== 'folders' && parsedExts.length > 0) {
       constraintParts.push(parsedExts.map((e) => `.${e}`).join(' '));
     }
     if (parsedDepth != null) {
@@ -555,9 +562,13 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
       ? (queryTrim
         ? <>Content matching <code style={styles.planCode}>{queryTrim}</code></>
         : <>Content matching <span style={styles.planPlaceholder}>pattern…</span></>)
-      : (queryTrim
-        ? <>Files named like <code style={styles.planCode}>{queryTrim}</code></>
-        : <>Files · <span style={styles.planPlaceholder}>any name</span></>);
+      : mode === 'folders'
+        ? (queryTrim
+          ? <>Folders named like <code style={styles.planCode}>{queryTrim}</code></>
+          : <>Folders · <span style={styles.planPlaceholder}>any name</span></>)
+        : (queryTrim
+          ? <>Files named like <code style={styles.planCode}>{queryTrim}</code></>
+          : <>Files · <span style={styles.planPlaceholder}>any name</span></>);
     return { modePart, scope, constraintParts, ready: planReady };
   }, [
     root, folderNorm, mode, queryTrim, parsedExts, parsedDepth,
@@ -578,6 +589,12 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
               onClick={() => setMode('find')}
               label="Files"
               position="start"
+            />
+            <ModeButton
+              active={mode === 'folders'}
+              onClick={() => setMode('folders')}
+              label="Folders"
+              position="middle"
             />
             <ModeButton
               active={mode === 'content'}
@@ -619,13 +636,25 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onQueryKeyDown}
-            placeholder={mode === 'find' ? 'Filename contains…' : 'Regex pattern…'}
+            placeholder={
+              mode === 'find'
+                ? 'Filename contains…'
+                : mode === 'folders'
+                  ? 'Folder name or path…'
+                  : 'Regex pattern…'
+            }
             style={styles.inputQuery}
             disabled={loading}
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
-            aria-label={mode === 'find' ? 'Filename contains' : 'Content regex pattern'}
+            aria-label={
+              mode === 'find'
+                ? 'Filename contains'
+                : mode === 'folders'
+                  ? 'Folder name or path'
+                  : 'Content regex pattern'
+            }
           />
 
           <button
@@ -689,21 +718,23 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
         {optionsOpen && (
           <div id="search-options-panel" style={styles.optionsPanel}>
             <div style={styles.optionsGrid}>
-              <label style={styles.optFieldGrow}>
-                <span style={styles.fieldCaption}>File types</span>
-                <input
-                  value={extensions}
-                  onChange={(e) => setExtensions(e.target.value)}
-                  onKeyDown={onQueryKeyDown}
-                  placeholder="rs, ts, py"
-                  style={styles.input}
-                  disabled={loading}
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  title="Extensions only (comma/space). Not globs."
-                />
-              </label>
+              {mode !== 'folders' && (
+                <label style={styles.optFieldGrow}>
+                  <span style={styles.fieldCaption}>File types</span>
+                  <input
+                    value={extensions}
+                    onChange={(e) => setExtensions(e.target.value)}
+                    onKeyDown={onQueryKeyDown}
+                    placeholder="rs, ts, py"
+                    style={styles.input}
+                    disabled={loading}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    title="Extensions only (comma/space). Not globs."
+                  />
+                </label>
+              )}
 
               {mode === 'content' && (
                 <label style={styles.optFieldNarrow}>
@@ -775,7 +806,9 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
             <span style={styles.progressSpin} aria-hidden />
             <span style={styles.progressLabel}>
               {progressText || 'Searching…'}
-              {scannedLive != null ? ` · ${scannedLive.toLocaleString()} files` : ''}
+              {scannedLive != null && !progressText?.startsWith('Scanned ')
+                ? ` · ${scannedLive.toLocaleString()} ${runningMode === 'folders' ? 'folders' : 'files'}`
+                : ''}
             </span>
             <button type="button" onClick={() => void handleCancel()} style={styles.cancelInline}>
               Cancel
@@ -831,14 +864,20 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
         {!result && !loading && !error && (
           <div style={styles.emptyWrap}>
             <p style={styles.emptyTitle}>
-              {mode === 'find' ? 'Find files' : 'Search content'}
+              {mode === 'find'
+                ? 'Find files'
+                : mode === 'folders'
+                  ? 'Find folders'
+                  : 'Search content'}
             </p>
             <p style={styles.emptyHint}>
               {enabledRoots.length === 0
                 ? 'Add an enabled root before searching.'
                 : mode === 'find'
                   ? 'Enter a name fragment and press Search.'
-                  : 'Enter a regex pattern and press Search.'}
+                  : mode === 'folders'
+                    ? 'Enter a folder name or path fragment and press Search.'
+                    : 'Enter a regex pattern and press Search.'}
             </p>
           </div>
         )}
@@ -915,7 +954,7 @@ function ModeButton({
   active: boolean;
   onClick: () => void;
   label: string;
-  position: 'start' | 'end';
+  position: 'start' | 'middle' | 'end';
 }) {
   const [hovered, setHovered] = useState(false);
   return (
@@ -927,7 +966,7 @@ function ModeButton({
       onMouseLeave={() => setHovered(false)}
       style={{
         ...styles.modeBtn,
-        ...(position === 'start' ? styles.modeBtnStart : styles.modeBtnEnd),
+        ...(position !== 'end' ? styles.modeBtnDivider : styles.modeBtnEnd),
         ...(active
           ? styles.modeBtnActive
           : hovered
@@ -958,7 +997,8 @@ function HitCardBody({
   const [hovered, setHovered] = useState(false);
   const context = hit.context ?? [];
   const hasContext = context.length > 0;
-  const copyLabel = `search-${hit.root}:${hit.path}`;
+  const isDir = Boolean(hit.is_dir);
+  const copyLabel = `search-${isDir ? 'dir' : 'file'}-${hit.root}:${hit.path}`;
   const copied = copiedPath === copyLabel;
   return (
     <>
@@ -970,20 +1010,20 @@ function HitCardBody({
             ...(hasContext ? styles.hitPathWithCtx : null),
             ...(hovered ? styles.hitPathHover : null),
           }}
-          onClick={() => onOpen?.(hit.root, parentDir(hit.path))}
+          onClick={() => onOpen?.(hit.root, hitOpenPath(hit))}
           onMouseEnter={() => setHovered(true)}
           onMouseLeave={() => setHovered(false)}
-          title="Open folder in Files"
+          title={isDir ? 'Open folder in Files' : 'Open containing folder in Files'}
         >
+          {isDir && <IconFolder style={styles.hitFolderIcon} />}
           <span style={styles.hitRoot}>{hit.root}</span>
           <span style={styles.hitSep}>/</span>
           <span style={styles.hitPathText}>{hit.path.replace(/^\//, '')}</span>
           {hit.line != null && <span style={styles.hitLine}>:{hit.line}</span>}
         </button>
-        {/* Row actions: copy the file's full server-side path, or open the
-            file in the preview pane (bypassing the Files navigation that a
-            header click performs). Always visible so touch users can reach
-            them; muted until the row is hovered. */}
+        {/* Row actions: copy the full server-side path, or (for files) open
+            in the preview pane. Always visible so touch users can reach them;
+            muted until the row is hovered. */}
         <div
           style={{
             ...styles.hitActions,
@@ -1004,15 +1044,17 @@ function HitCardBody({
               ? <IconCheck style={{ width: 14, height: 14, color: c.accent }} />
               : <IconClipboard style={{ width: 14, height: 14 }} />}
           </button>
-          <button
-            type="button"
-            style={styles.hitActionBtn}
-            onClick={() => onPreview?.(hit.root, hit.path)}
-            title="Open in preview pane"
-            aria-label="Open in preview pane"
-          >
-            <IconPreview style={{ width: 14, height: 14 }} />
-          </button>
+          {!isDir && (
+            <button
+              type="button"
+              style={styles.hitActionBtn}
+              onClick={() => onPreview?.(hit.root, hit.path)}
+              title="Open in preview pane"
+              aria-label="Open in preview pane"
+            >
+              <IconPreview style={{ width: 14, height: 14 }} />
+            </button>
+          )}
         </div>
       </div>
       {hasContext && (
@@ -1069,7 +1111,7 @@ const styles: Record<string, CSSProperties> = {
   modeBtn: {
     border: 'none',
     borderRadius: 0,
-    padding: '0 12px',
+    padding: '0 10px',
     height: '100%',
     fontSize: 12,
     fontWeight: 500,
@@ -1080,7 +1122,7 @@ const styles: Record<string, CSSProperties> = {
     transition: 'background 0.12s, color 0.12s',
     lineHeight: 1,
   },
-  modeBtnStart: {
+  modeBtnDivider: {
     borderRight: `1px solid ${c.border}`,
   },
   modeBtnEnd: {},
@@ -1538,6 +1580,13 @@ const styles: Record<string, CSSProperties> = {
   hitRoot: {
     color: c.accent,
     fontWeight: 600,
+    flexShrink: 0,
+  },
+  hitFolderIcon: {
+    width: 14,
+    height: 14,
+    color: c.textMuted,
+    marginRight: 6,
     flexShrink: 0,
   },
   hitSep: {

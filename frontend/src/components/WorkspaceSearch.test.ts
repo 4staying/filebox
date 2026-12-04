@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { SearchHit } from '../api/client';
-import { clampContext, hitMatchesFilter, isValidIgnoreName, normalizeFolderPath, parseIgnoreList, parseMaxDepth } from './WorkspaceSearch';
+import { clampContext, hitMatchesFilter, hitOpenPath, isValidIgnoreName, normalizeFolderPath, parseIgnoreList, parseMaxDepth } from './WorkspaceSearch';
 
 it.each(['', '.', '..', 'a/b', '*.js', 'a?', '[a]', 'a\\b', 'a\0b', 'a\tb', 'x'.repeat(129)])('rejects invalid exact ignore name %j', name => expect(isValidIgnoreName(name)).toBe(false));
 it.each(['.cache', '目录', 'node_modules', 'x'.repeat(128)])('accepts exact component %s', name => expect(isValidIgnoreName(name)).toBe(true));
@@ -22,4 +22,9 @@ it.each([[' ', true], ['REPORT', true], ['ROOT', true], ['世界', true], ['abse
   const hit = { root: 'Root', path: '/report.txt', context: [{ text: 'Hello 世界' }] } as SearchHit;
   expect(hitMatchesFilter(hit, needle)).toBe(expected);
   expect(hitMatchesFilter({ ...hit, context: [] }, 'absent')).toBe(false);
+});
+it('opens folder hits directly and file hits via their parent directory', () => {
+  expect(hitOpenPath({ path: '/results/exp1', is_dir: true })).toBe('/results/exp1');
+  expect(hitOpenPath({ path: '/results/exp1/plot.png', is_dir: false })).toBe('/results/exp1');
+  expect(hitOpenPath({ path: '/report.txt' })).toBe('/');
 });

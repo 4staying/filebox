@@ -161,15 +161,28 @@ pub async fn workspace_search_handler(
             false,
         );
     }
+    if body.mode == SearchMode::Folders && !agent.capabilities.workspace_search_folders {
+        return error_response(
+            StatusCode::NOT_IMPLEMENTED,
+            "unsupported",
+            "This agent does not support folder search — upgrade the agent",
+            false,
+        );
+    }
 
     let req_id = format!("ws_search_{}", Uuid::new_v4());
+    let extensions = if body.mode == SearchMode::Folders {
+        Vec::new()
+    } else {
+        body.extensions
+    };
     let msg = HubMessage::WorkspaceSearchRequest {
         req_id: req_id.clone(),
         mode: body.mode,
         root: body.root.trim().to_string(),
         path,
         query,
-        extensions: body.extensions,
+        extensions,
         max_results: body.max_results,
         context: body.context,
         ignore,

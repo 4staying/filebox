@@ -91,6 +91,7 @@ pub(super) async fn connect_and_register(
     capabilities.port_forward = config.port_forward;
     capabilities.tunnel_mux = config.port_forward;
     capabilities.workspace_search = true;
+    capabilities.workspace_search_folders = true;
     // Temporary runtime degradation is request-scoped, not a capability
     // change. Keeping the configured capability advertised lets a later
     // user-triggered retry recover after Office is reinstalled, without

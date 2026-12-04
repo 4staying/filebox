@@ -394,6 +394,7 @@ export interface AgentCapabilities {
   office_max_pdf_bytes?: number | null;
   office_timeout_secs?: number | null;
   workspace_search: boolean;
+  workspace_search_folders: boolean;
   pinned_folders: boolean;
   collections: boolean;
   temp_upload: boolean;
@@ -572,7 +573,7 @@ export async function getSysStats(agentId: string): Promise<SysStats & { error?:
   return raw.stats!;
 }
 
-export type SearchMode = 'find' | 'content';
+export type SearchMode = 'find' | 'folders' | 'content';
 
 export interface SearchContextLine {
   line: number;
@@ -585,6 +586,7 @@ export interface SearchHit {
   path: string;
   line?: number | null;
   context: SearchContextLine[];
+  is_dir?: boolean;
 }
 
 export interface WorkspaceSearchResult {
