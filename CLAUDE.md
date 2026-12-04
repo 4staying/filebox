@@ -73,18 +73,9 @@ Re-read `crates/agent/src/connection/` and `crates/hub/src/{ws/,agent_registry.r
 - **Web Port Forwarding (`/_fwd/<agent>/<port>/`)**: loopback-only (`127.0.0.1`, then `::1`) over muxed data tunnels (`tunnel_mux`), gated by `capabilities.port_forward` (`FILEBOX_AGENT_PORT_FORWARD=off` kill switch) and Agent-local `trusted_ports` / `FILEBOX_AGENT_TRUSTED_PORTS` (deny-all when empty; never advertised to Hub). Forwarded apps share the Hub origin — **trusted apps only**.
 - **Out of scope**: general file writes/deletes, remote desktop, remote terminal (removed), arbitrary TCP/LAN proxying, WebDAV/sync, multi-tenant RBAC.
 
-## AI Agents (Herdr TUI & herdr-core / `hc` — Disabled, Code Retained)
+## Dormant Feature: AI Agents (Disabled, Code Retained)
 
-> **Status: Completely disabled/shielded on the user and frontend sides; all code retained in-tree.**
-> Filebox does not currently plan to ship this feature, so users and the frontend must have **zero awareness** of it (no sidebar entry, no Settings toggle/selector, no banners/polling, no HTTP routes, no `capabilities.ai_agents` JSON, no SSE events, no `--init-llm` CLI flag, no startup probing/logs). **Do not delete the retained code, tests, or docs** (`docs/herdr-*.md`, `docs/hc-compatibility.md`, `docs/llm-providers.md`), and **do not re-expose it without explicit sign-off**.
-
-**Compile-time switches (all `false`):**
-- **Frontend**: `AI_AGENTS_ENABLED` in `frontend/src/lib/features.ts` — hides sidebar nav, `AiAgentsView` / `AiAgentsSetup`, `AiAgentsIntroduction`, `AiAgentAttention`, the **Coding agents** Settings card (`AgentSettings.tsx`), and disables `useAiAgentAttention` background polling.
-- **Hub**: `AI_AGENTS_FEATURE_ENABLED` in `crates/hub/src/ai_agents_proxy.rs` — unmounts `/api/agents/{id}/ai-agents*`, omits `capabilities.ai_agents` from `/api/agents` JSON, suppresses `ai_agent_settings_updated` SSE, silences prompt-review startup logs (existing `hub.json` configs still parse), and hides the `hub --init-llm` hint.
-- **Updater CLI**: `INIT_LLM_ENABLED` in `crates/updater/src/lib.rs` — hides and rejects `hub --init-llm`.
-- **Agent**: `AI_AGENTS_FEATURE_ENABLED` in `crates/agent/src/ai_agents/mod.rs` — skips env checks and `herdr`/`hc` probing on startup, omits `capabilities.ai_agents` on `Register`, and rejects incoming AI Agent messages with `ai_agents_disabled`.
-
-To re-enable in the future, set these four constants to `true` and consult `docs/herdr-compatibility.md`, `docs/hc-compatibility.md`, and `docs/llm-providers.md`.
+Herdr TUI (`herdr`) and herdr-core (`hc`) integration (plus `crates/llm` / prompt review / `--init-llm`) is **disabled end-to-end** so users and the frontend have zero awareness of it. **Keep all retained code, tests, and `docs/{herdr-*,hc-compatibility,llm-providers}.md` intact — do not delete or re-expose without sign-off.** Compile-time switches (all `false`): `frontend/src/lib/features.ts` (`AI_AGENTS_ENABLED`), `crates/hub/src/ai_agents_proxy.rs` (`AI_AGENTS_FEATURE_ENABLED`), `crates/updater/src/lib.rs` (`INIT_LLM_ENABLED`), and `crates/agent/src/ai_agents/mod.rs` (`AI_AGENTS_FEATURE_ENABLED`).
 
 ## Build & Local Dev
 

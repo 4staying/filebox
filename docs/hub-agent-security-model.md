@@ -83,8 +83,8 @@ Agent                                    Hub
 
 ## 4. 消息通道与消息级校验
 
-- **单条 JSON over WS**，`serde(tag="type")` 标签化枚举（`message.rs`）。
-  未知/无法解析的消息被忽略（debug 日志），不影响连接。
+- **控制通道（`/ws/agent`）**：JSON over WS（`serde(tag="type")` 标签化枚举，`message.rs`），加上二进制 `FileChunk` 帧快速通道（可选 zstd 压缩，`capabilities.binary_file_chunks`）。未知/无法解析的消息被忽略（debug 日志），不影响连接。
+- **转发数据通道（`/ws/agent-data`）**：Web Port Forwarding 专用多路复用出站数据隧道（`tunnel_mux`），由控制通道下发一次性 ticket 授权，仅连接本机回环且受 Agent 本地 `trusted_ports` 约束。
 - **消息大小上限**：Hub 收 Agent 消息 24 MiB（`MAX_AGENT_WS_MESSAGE_SIZE`），
   兼容滚动升级期间老 Agent 发 4 MiB 的 FileChunk，同时封死恶意大消息。
 - **请求-响应关联（req_id）**：Agent 的每个响应都带 `req_id`。Hub 取回 pending
@@ -146,9 +146,11 @@ Agent                                    Hub
      （单文件默认 20 MiB、目录默认 1 GiB，预留制记账）、`O_NOFOLLOW` 防
      symlink、0700 目录 0600 文件、清理永不跟随 symlink。除此之外 Agent
      没有任何写路径。
+   - **Web Port Forwarding 本机回环白名单**（`trusted_ports.rs`）：仅拨号 `127.0.0.1` / `::1`，由 Agent 本地 `trusted_ports` / `FILEBOX_AGENT_TRUSTED_PORTS` 控制（默认空 = 全部拒绝，策略永不上报给 Hub）。
    - **Capabilities 门控**：`pinned_folders` / `collections` /
-     `workspace_search` / `temp_upload` 等以 `Capabilities` 在 Register 时
-     上报；Hub 对不支持的特性返回 `400 unsupported_feature`，不会硬推。
+     `workspace_search` / `temp_upload` / `port_forward` / `tunnel_mux` /
+     `binary_file_chunks` 等以 `Capabilities` 在 Register 时上报；Hub 对不
+     支持的特性返回 `400 unsupported_feature`，不会硬推。
 3. **"读"能力本身是产品功能**：任何持有登录会话的用户都能读已配置 root 内
    的非敏感文件。安全模型不防"合法用户读文件"，防的是路径逃逸、越权写、
    凭据泄漏。
@@ -179,9 +181,7 @@ Agent                                    Hub
   每 Agent 资源更新串行锁；HTTP body 1 MiB。
 - Agent：FS 32 worker / 256 inflight；目录列表 4/32；工作区搜索同时 1 个
   （9 min deadline）；temp 写队列 16；所有 FS 任务带 cancel 标志，连接断开
-  即取消；终端最多 8 会话（原子准入）、30 分钟无输入即收割
-  （`FILEBOX_AGENT_TERMINAL_IDLE_TIMEOUT_SECS`）、输出走 64 帧有界通道
-  （拥塞时断开浏览器，Shell 保留；最近输出上限 256 KiB）。
+  即取消。
 
 ### 心跳
 
@@ -194,8 +194,6 @@ Agent 通道相关的审计事件（`audit.rs`，JSONL 侧文件，0600）：
 
 - `agent_auth_failed`（ip）
 - `agent_registered`（ip、agent_id、name）
-- 远程终端：`terminal_opened`、`terminal_open_failed`、
-  `terminal_detached`、`terminal_kill`（username、ip、UA）
 - 与登录审计同一通道，只读 API `GET /api/audit/logins` 暴露（session+CSRF
   保护）。
 
@@ -212,7 +210,7 @@ Agent 通道相关的审计事件（`audit.rs`，JSONL 侧文件，0600）：
 | 7 | Hub 信任 Agent 的文件数据 | Agent 返回什么前端看到什么 | 读权限本来就是 Agent 的；信任边界在 Agent 主机 |
 | 8 | 无逐请求的 Hub→Agent 消息签名 | 仅 TLS 完整性保护 | 依赖 TLS 通道本身（webpki-roots 校验） |
 | 9 | token 受 bcrypt 72 字节限制 | 超长 token 校验行为不直观 | 生成 token 时控制长度 ≤72 字节 |
-| 10 | 远程终端（Agent 本地 2FA） | Hub 可抢先消费新码或控制已授权 attachment；Shell 无沙箱 | 本地配置/校验、跨重连防重放和限流；保护 Hub 本身 |
+| 10 | Web Port Forwarding（`/_fwd/`） | 转发应用共享 Hub origin 且可执行本地操作 | 仅回环连接 + Agent 本地 `trusted_ports` 默认全拒绝，只转发受信应用 |
 
 ## 10. 一句话总结
 
@@ -220,6 +218,6 @@ Agent 通道相关的审计事件（`audit.rs`，JSONL 侧文件，0600）：
 > Hub 自证身份；Hub 用「会话 + CSRF + PoW」向浏览器自证身份；两者之间的
 > 信任不对称——Agent 完全信任 Hub 的控制消息，Hub 完全信任 Agent 的数据
 > 响应，而**真正的纵深防御在 Agent 侧**：root 白名单、canonicalize 防逃逸、
-> denylist、只读打开、唯一文件上传写路径（temp 文件夹）+ 配额。AI Agents 的 Herdr backend 通过
-> 独立 CLI 白名单执行编码代理操作，不提供任意 shell。整条
-> 链路的健壮性靠双向心跳、分层超时、退避重连和资源上限兜底。
+> denylist、只读打开、唯一文件上传写路径（temp 文件夹）+ 配额，以及默认全拒绝的
+> 本机回环 Web 端口转发白名单（`trusted_ports`）。AI Agents 功能当前已全链路屏蔽
+> （代码保留备用）。整条链路的健壮性靠双向心跳、分层超时、退避重连和资源上限兜底。
