@@ -720,10 +720,76 @@ fn check_raw_chunk(
 const RAW_CACHE_CONTROL: &str = "private, max-age=0, must-revalidate";
 
 /// Strong ETag built from the agent-reported size + mtime. No mtime
-/// (filesystem without one) → no ETag → the response has no validator and
-/// simply won't be revalidated.
+/// (filesystem without one) or invalid header characters → no ETag → the
+/// response has no validator and simply won't be revalidated.
 fn etag_for(file_size: u64, modified: Option<&str>) -> Option<String> {
-    modified.map(|m| format!("\"{}-{}\"", file_size, m))
+    let m = modified?.trim();
+    if m.is_empty()
+        || !m
+            .bytes()
+            .all(|b| (0x20..=0x7E).contains(&b) && b != b'"' && b != b'\\')
+    {
+        return None;
+    }
+    Some(format!("\"{}-{}\"", file_size, m))
+}
+
+/// Build a standards-compliant RFC 6266 / RFC 5987 `Content-Disposition` value.
+///
+/// Always emits pure printable ASCII (`0x20..=0x7E`) so HTTP/2 proxies and
+/// `HeaderValue` validation can never fail or panic on control characters or
+/// raw UTF-8 bytes. Plain ASCII filenames keep the concise `filename="..."`
+/// form; filenames with non-ASCII characters or stripped quotes/backslashes
+/// also include `filename*=UTF-8''<percent-encoded>` so browsers preserve the
+/// original filename.
+fn content_disposition_header(disposition: &str, filename: &str) -> String {
+    let cleaned: String = filename.chars().filter(|c| !c.is_control()).collect();
+    let effective = if cleaned.is_empty() {
+        "file"
+    } else {
+        cleaned.as_str()
+    };
+
+    let mut ascii_fallback = String::with_capacity(effective.len());
+    let mut needs_ext = false;
+    for ch in effective.chars() {
+        if ch == '"' || ch == '\\' {
+            needs_ext = true;
+            continue;
+        }
+        if ch.is_ascii() && (0x20..=0x7E).contains(&(ch as u32)) {
+            ascii_fallback.push(ch);
+        } else {
+            needs_ext = true;
+            ascii_fallback.push('_');
+        }
+    }
+    if ascii_fallback.is_empty() {
+        ascii_fallback.push_str("file");
+    }
+
+    if !needs_ext {
+        return format!("{}; filename=\"{}\"", disposition, ascii_fallback);
+    }
+
+    let mut encoded = String::with_capacity(effective.len() * 3);
+    for &byte in effective.as_bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'!' | b'#' | b'$' | b'&' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            )
+        {
+            encoded.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(encoded, "%{:02X}", byte);
+        }
+    }
+    format!(
+        "{}; filename=\"{}\"; filename*=UTF-8''{}",
+        disposition, ascii_fallback, encoded
+    )
 }
 
 /// RFC 9110 If-None-Match matching: `*` matches anything; otherwise a
@@ -871,8 +937,7 @@ async fn serve_raw_file(
     let content_type = guess_content_type(&file_path);
     let disposition = if is_inline_type(content_type) { "inline" } else { "attachment" };
     let filename = file_path.rsplit('/').next().unwrap_or("file");
-    // Sanitize filename: remove chars that could break Content-Disposition header
-    let safe_filename: String = filename.chars().filter(|c| *c != '"' && *c != '\\' && *c != '\n' && *c != '\r').collect();
+    let content_disposition = content_disposition_header(disposition, filename);
     let body = if is_head {
         axum::body::Body::empty()
     } else {
@@ -1014,10 +1079,7 @@ async fn serve_raw_file(
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CONTENT_LENGTH, body_len)
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(
-            header::CONTENT_DISPOSITION,
-            format!("{}; filename=\"{}\"", disposition, safe_filename),
-        );
+        .header(header::CONTENT_DISPOSITION, content_disposition);
     if is_partial {
         let end = offset_start.saturating_add(body_len).saturating_sub(1);
         builder = builder.header(
@@ -2539,6 +2601,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preview_navigation_keeps_csp_header_compact_on_deep_utf8_paths() {
+        let state = AppState::new(&test_config(), true);
+        let (tx, agent_handle) = spawn_mock_file_agent(state.clone(), "a1", 64, 64);
+        register_mock_agent(&state, "a1", tx).await;
+        let principal = active_principal_id(&state).await;
+
+        let token = "36ef2598d1f3a55c31cdfb9172ee8abd02ef416c0196ade92230d7fd06f050cb";
+        let base_path = "ongoing/prot_tissue_lc_cluster/12_yzm_debug_question/\
+            01_Table_S4与Figure_S2A_相关系数/k3单页综合图/权威度第1第2层_独立组图";
+        let resource_path = format!("{}/工作小结.html", base_path);
+        let now = std::time::Instant::now();
+        state
+            .inner
+            .read()
+            .await
+            .preview_sessions
+            .write()
+            .await
+            .insert(
+                token.to_string(),
+                PreviewSession {
+                    session_id: principal,
+                    agent_id: "a1".to_string(),
+                    root: "test".to_string(),
+                    base_path: base_path.to_string(),
+                    absolute_base_url: "https://filebox.example.com".to_string(),
+                    created_at: now,
+                    expires_at: now + std::time::Duration::from_secs(3600),
+                    requests_served: 0,
+                    bytes_served: 0,
+                },
+            );
+
+        let response = preview_resource_handler(
+            State(state.clone()),
+            Path((token.to_string(), resource_path)),
+            build_preview_request("GET", Some("navigate"), "/api/preview/deep"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let csp = response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            csp.len() < 2048,
+            "CSP header must stay well below nginx's 4 KiB proxy_buffer_size (got {} bytes)",
+            csp.len()
+        );
+        let expected_token_prefix = format!("https://filebox.example.com/api/preview/{}/", token);
+        assert!(csp.contains(&expected_token_prefix), "csp: {csp}");
+
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&bytes);
+        let expected_base = format!(
+            "https://filebox.example.com{}",
+            crate::preview_doc::preview_base_url(token, base_path)
+        );
+        assert!(
+            html.contains(&format!("<base href=\"{}\" target=\"_self\">", expected_base)),
+            "body <base> must keep the full directory URL"
+        );
+
+        agent_handle.abort();
+    }
+
+    #[tokio::test]
     async fn preview_plain_get_stays_raw_with_locked_down_csp() {
         let state = AppState::new(&test_config(), true);
         let (tx, agent_handle) = spawn_mock_file_agent(state.clone(), "a1", 64, 64);
@@ -3027,6 +3162,97 @@ mod tests {
             .to_str()
             .unwrap();
         assert!(csp.contains("sandbox"), "got: {}", csp);
+
+        agent_handle.abort();
+    }
+
+    #[test]
+    fn content_disposition_encodes_utf8_and_strips_control_chars() {
+        assert_eq!(
+            content_disposition_header("inline", "report.pdf"),
+            "inline; filename=\"report.pdf\""
+        );
+        let zh = content_disposition_header("inline", "工作小结.png");
+        assert_eq!(
+            zh,
+            "inline; filename=\"____.png\"; filename*=UTF-8''%E5%B7%A5%E4%BD%9C%E5%B0%8F%E7%BB%93.png"
+        );
+        assert!(zh.bytes().all(|b| (0x20..=0x7E).contains(&b)));
+        assert!(HeaderValue::from_str(&zh).is_ok());
+
+        let ctrl = content_disposition_header("attachment", "a\x07\x1f\x7fb\r\n.txt");
+        assert_eq!(ctrl, "attachment; filename=\"ab.txt\"");
+        assert!(HeaderValue::from_str(&ctrl).is_ok());
+
+        let only_ctrl = content_disposition_header("attachment", "\x01\x02\x7f");
+        assert_eq!(only_ctrl, "attachment; filename=\"file\"");
+        assert!(HeaderValue::from_str(&only_ctrl).is_ok());
+
+        let quoted = content_disposition_header("inline", "a\"b\\c.csv");
+        assert_eq!(
+            quoted,
+            "inline; filename=\"abc.csv\"; filename*=UTF-8''a%22b%5Cc.csv"
+        );
+        assert!(HeaderValue::from_str(&quoted).is_ok());
+    }
+
+    #[test]
+    fn etag_for_rejects_control_characters() {
+        assert_eq!(
+            etag_for(128, Some("2026-01-01T00:00:00+00:00")),
+            Some("\"128-2026-01-01T00:00:00+00:00\"".to_string())
+        );
+        assert_eq!(etag_for(128, Some("bad\x07mtime")), None);
+        assert_eq!(etag_for(128, Some("bad\"mtime")), None);
+        assert_eq!(etag_for(128, Some("   ")), None);
+    }
+
+    #[tokio::test]
+    async fn file_raw_handler_handles_utf8_and_control_char_filenames_without_panic() {
+        let state = AppState::new(&test_config(), true);
+        let (tx, agent_handle) = spawn_mock_file_agent(
+            state.clone(),
+            "a1",
+            32,
+            filebox_protocol::message::FILE_CHUNK_MAX_BYTES,
+        );
+        register_mock_agent(&state, "a1", tx).await;
+
+        for path in [
+            "dir/工作小结.png",
+            "dir/odd\x07name\x7f.png",
+        ] {
+            let params = FileRawParams {
+                agent_id: "a1".to_string(),
+                root: "test".to_string(),
+                path: path.to_string(),
+            };
+            let response = file_raw_handler(
+                State(state.clone()),
+                test_session(),
+                Query(params),
+                build_raw_request(None),
+            )
+            .await;
+
+            assert_eq!(response.status(), StatusCode::OK, "path={path:?}");
+            let disposition = response
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap();
+            assert!(
+                disposition.bytes().all(|b| (0x20..=0x7E).contains(&b)),
+                "header must be pure printable ASCII, got: {disposition}"
+            );
+            if path.contains("工作小结") {
+                assert!(
+                    disposition.contains("filename*=UTF-8''%E5%B7%A5%E4%BD%9C%E5%B0%8F%E7%BB%93.png"),
+                    "got: {disposition}"
+                );
+            }
+        }
 
         agent_handle.abort();
     }
