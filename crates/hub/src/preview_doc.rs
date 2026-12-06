@@ -79,12 +79,34 @@ pub fn absolute_origin_from_request(headers: &HeaderMap) -> String {
 /// `data:application/javascript` module scripts and `data:text/css`
 /// stylesheets. Inline scripts/styles were already permitted via
 /// `'unsafe-inline'`; `data:` does not widen network egress.
-pub fn preview_document_csp(base_url: &str) -> String {
-    let source = if base_url.ends_with('/') {
+/// Collapse a tokenized preview directory URL (`<origin>/api/preview/<token>/<base_path>/`)
+/// to its token-scoped prefix (`<origin>/api/preview/<token>/`) for CSP source lists.
+///
+/// Rationale: `preview_document_csp` repeats the allowed source across 10 directives.
+/// Deep or non-ASCII (percent-encoded UTF-8) directory paths easily reach 350+ bytes,
+/// which repeated 10× pushes the `Content-Security-Policy` HTTP response header past
+/// default reverse-proxy header buffers (e.g. nginx `proxy_buffer_size 4k`) and triggers
+/// `502 Bad Gateway`. The Hub already enforces directory containment (`base_path`)
+/// server-side for every request under `/api/preview/<token>/`, so scoping CSP to the
+/// 256-bit token prefix preserves identical isolation while keeping the header constant-size.
+fn csp_source_for_preview_url(base_url: &str) -> String {
+    const PREVIEW_PREFIX: &str = "/api/preview/";
+    if let Some(prefix_idx) = base_url.find(PREVIEW_PREFIX) {
+        let after_prefix = &base_url[prefix_idx + PREVIEW_PREFIX.len()..];
+        let token = after_prefix.split('/').next().unwrap_or("");
+        if !token.is_empty() {
+            return format!("{}{}{}/", &base_url[..prefix_idx], PREVIEW_PREFIX, token);
+        }
+    }
+    if base_url.ends_with('/') {
         base_url.to_string()
     } else {
         format!("{}/", base_url)
-    };
+    }
+}
+
+pub fn preview_document_csp(base_url: &str) -> String {
+    let source = csp_source_for_preview_url(base_url);
     format!(
         "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data: {}; \
          style-src 'unsafe-inline' data: {}; img-src data: blob: {}; font-src data: {}; \
@@ -350,6 +372,34 @@ mod tests {
         assert!(csp.contains("base-uri http://h:3000/api/preview/tok/"));
         assert!(!csp.contains("frame-ancestors"));
         assert!(csp.contains("form-action 'none'"));
+    }
+
+    #[test]
+    fn document_csp_scopes_to_token_prefix_for_deep_utf8_paths() {
+        let token = "36ef2598d1f3a55c31cdfb9172ee8abd02ef416c0196ade92230d7fd06f050cb";
+        let deep_path = "ongoing/prot_tissue_lc_cluster/12_yzm_debug_question/\
+            01_Table_S4与Figure_S2A_相关系数/k3单页综合图/权威度第1第2层_独立组图";
+        let base_url = format!(
+            "https://filebox.example.com{}",
+            preview_base_url(token, deep_path)
+        );
+        let token_prefix = format!("https://filebox.example.com/api/preview/{}/", token);
+
+        let csp = preview_document_csp(&base_url);
+        assert!(
+            csp.len() < 2048,
+            "CSP header must stay compact regardless of directory depth/UTF-8 (got {} bytes)",
+            csp.len()
+        );
+        assert!(csp.contains(&format!("script-src 'unsafe-inline' 'unsafe-eval' blob: data: {}", token_prefix)));
+        assert!(csp.contains(&format!("base-uri {}", token_prefix)));
+        assert!(!csp.contains("prot_tissue_lc_cluster"));
+
+        // <base href> in the injected HTML body still preserves the full directory path
+        // so relative subresources resolve inside the document's directory.
+        let html = b"<!doctype html><html><head></head><body>ok</body></html>";
+        let out = String::from_utf8(inject_preview_guards(html, &base_url)).unwrap();
+        assert!(out.contains(&format!("<base href=\"{}\" target=\"_self\">", base_url)));
     }
 
     #[test]
