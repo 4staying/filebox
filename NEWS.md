@@ -2,6 +2,12 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v3.5.1
+
+### Fixed
+- **HTML preview 502 Bad Gateway on deep / UTF-8 paths** — scope document-mode preview `Content-Security-Policy` sources to the constant-size `<origin>/api/preview/<token>/` prefix (~1.3 KiB) instead of repeating the full percent-encoded directory path 10× (which exceeded nginx's default 4 KiB `proxy_buffer_size` on deep or Chinese directory paths). The injected `<base href>` still keeps the full directory URL and server-side directory containment is unchanged.
+- **Raw file response header safety** — emit RFC 6266 / RFC 5987 `Content-Disposition` headers (`filename="..."` ASCII fallback + `filename*=UTF-8''...`, stripping all control characters) and reject invalid header characters in `ETag` generation so unusual filenames or timestamps never fail header construction.
+
 ## v3.5.0
 
 ### Added
