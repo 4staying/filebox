@@ -2,6 +2,11 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v3.5.5
+
+### Performance
+- **Switch `hub` and `agent` to `mimalloc` (`v0.1.52`, mimalloc v3.3.2 with `no_thp`)** — replace the default system/musl allocator with `mimalloc`'s lock-free thread-local heap allocator to eliminate musl `mallocng` global-lock contention and lock-holder preemption stalls under Tokio work-stealing and CPU-oversubscribed hosts, while disabling Linux Transparent Huge Pages to keep daemon RSS predictable.
+
 ## v3.5.1
 
 ### Fixed

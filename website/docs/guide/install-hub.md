@@ -112,7 +112,7 @@ WantedBy=multi-user.target
 
 ```bash
 curl -s http://127.0.0.1:3000/api/health
-# {"hub":{"status":"ok","uptime_sec":…,"version":"3.5.1"}}
+# {"hub":{"status":"ok","uptime_sec":…,"version":"3.5.5"}}
 ```
 
 Open the Hub URL in a browser — you should see the login page:
