@@ -1,5 +1,8 @@
 use tracing_subscriber::EnvFilter;
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod config;
 mod tunnel;
 mod tunnel_mux;
