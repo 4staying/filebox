@@ -18,6 +18,7 @@ lol_html = "3"
 url = "2"
 filebox-protocol = { workspace = true }
 filebox-llm = { workspace = true, features = ["cli"] }
+mimalloc = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true }
 axum = { workspace = true }

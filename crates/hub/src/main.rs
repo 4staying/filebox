@@ -1,5 +1,8 @@
 use tracing_subscriber::EnvFilter;
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod agent_registry;
 mod agent_requests;
 mod audit;
