@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" />
+    <title>filebox — Offline</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body { height: 100%; background: #ffffff; color: #0f172a; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      body { display: flex; align-items: center; justify-content: center; padding: 24px; }
+      main { max-width: 340px; width: 100%; text-align: center; }
+      .icon { width: 40px; height: 40px; margin: 0 auto 14px; color: #2563eb; display: flex; align-items: center; justify-content: center; border-radius: 10px; background: #eaf2ff; }
+      h1 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 6px; }
+      p { font-size: 13px; line-height: 1.5; color: #475569; margin-bottom: 18px; }
+      a { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 14px; border-radius: 6px; background: #2563eb; color: #ffffff; font-size: 13px; font-weight: 500; text-decoration: none; }
+      a:active { opacity: 0.9; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2.5 5.5a8.5 8.5 0 0 1 11 0" />
+          <path d="M4.8 8.2a5.2 5.2 0 0 1 6.4 0" />
+          <circle cx="8" cy="11.5" r="0.9" fill="currentColor" stroke="none" />
+          <path d="M2.5 2.5l11 11" />
+        </svg>
+      </div>
+      <h1>You&rsquo;re offline</h1>
+      <p>filebox needs a network connection to reach your Hub and remote Agents.</p>
+      <a href="/">Retry</a>
+    </main>
+  </body>
+</html>

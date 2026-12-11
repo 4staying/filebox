@@ -325,3 +325,14 @@ export function IconAiAgents({ style }: SvgProps) {
     </Svg>
   );
 }
+
+/** Downward arrow into a tray — "Install app" PWA affordance. */
+export function IconDownload({ style }: SvgProps) {
+  return (
+    <Svg style={style}>
+      <path d="M8 2.5V10" />
+      <path d="M4.5 6.5L8 10l3.5-3.5" />
+      <path d="M2.5 13.5h11" />
+    </Svg>
+  );
+}

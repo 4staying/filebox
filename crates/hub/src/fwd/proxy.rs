@@ -68,7 +68,7 @@ fn failure(status: StatusCode) -> Response {
     if status == StatusCode::FORBIDDEN {
         return (status, "Port not trusted by agent. Add it to the agent's trusted_ports.").into_response();
     }
-    (status, axum::response::Html(format!("<!doctype html><html><head><title>Forward unavailable</title></head><body><h1>{}</h1><p>Check the agent and local web service, then retry.</p></body></html>", status.canonical_reason().unwrap_or("Forward unavailable")))).into_response()
+    (status, axum::response::Html(format!("<!doctype html><html><head><title>Forward unavailable</title></head><body><h1>{}</h1><p>Check the agent and local web service, then retry.</p><p><a href=\"/\" referrerpolicy=\"no-referrer\" rel=\"noreferrer\">Back to filebox</a></p></body></html>", status.canonical_reason().unwrap_or("Forward unavailable")))).into_response()
 }
 
 fn authority_bounce() -> Response {

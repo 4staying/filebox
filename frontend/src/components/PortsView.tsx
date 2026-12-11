@@ -2,6 +2,7 @@ import { useState, type CSSProperties, type FormEvent } from 'react';
 import * as api from '../api/client';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
+import { useIsStandalone } from '../state/useIsStandalone';
 import { c, font, radius } from '../theme';
 import { IconCheck, IconClipboard, IconClose, IconTrash } from './icons';
 
@@ -16,6 +17,7 @@ export function PortsView({ agent, onRefresh }: Props) {
 
 function PortsViewContent({ agent, onRefresh }: Props) {
   const isMobile = useIsMobile();
+  const isStandalone = useIsStandalone();
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
   const [port, setPort] = useState('');
   const [name, setName] = useState('');
@@ -136,8 +138,15 @@ function PortsViewContent({ agent, onRefresh }: Props) {
               {forward.trusted !== true && <span style={{ fontSize: 11, color: c.textMuted }}>Not trusted by agent</span>}
             </div>
             <div style={styles.actions}>
-              {canOpen ? <a href={path} target="_blank" rel="noopener noreferrer" style={styles.button}>Open</a>
-                : <button type="button" disabled title={forward.trusted !== true ? 'Not trusted by agent' : agent.status === 'offline' ? 'Agent offline' : 'Waiting for sync'} style={{ ...styles.button, color: c.textMuted, cursor: 'default' }}>Open</button>}
+              {canOpen ? (
+                <a
+                  href={path}
+                  {...(isStandalone ? {} : { target: '_blank', rel: 'noopener noreferrer' })}
+                  style={styles.button}
+                >
+                  Open
+                </a>
+              ) : <button type="button" disabled title={forward.trusted !== true ? 'Not trusted by agent' : agent.status === 'offline' ? 'Agent offline' : 'Waiting for sync'} style={{ ...styles.button, color: c.textMuted, cursor: 'default' }}>Open</button>}
               <button type="button" aria-label={`Copy link for ${forward.name}`} title="Copy link" style={styles.iconButton} onClick={async () => {
                 const ok = await copyToClipboard(new URL(path, window.location.origin).href, path);
                 setErrors((previous) => ({ ...previous, [forward.port]: ok ? null : 'Could not copy the link.' }));

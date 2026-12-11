@@ -3,6 +3,7 @@ import { useSession } from './state/session';
 import { useHealth } from './state/health';
 import { useSse } from './state/events';
 import { useIsMobile } from './state/useIsMobile';
+import { usePwaInstall } from './state/usePwaInstall';
 import {
   VIEW_STORAGE,
   LAST_AGENT_STORAGE,
@@ -53,6 +54,7 @@ import {
   IconClose,
   IconBrandMark,
   IconAudit,
+  IconDownload,
   IconUpload,
   IconPorts,
   IconAiAgents,
@@ -99,6 +101,7 @@ export default function App() {
   const { loggedIn, login, logout } = useSession();
   const { health, agents, error: healthError, refresh } = useHealth(loggedIn === true);
   const isMobile = useIsMobile();
+  const pwaInstall = usePwaInstall();
 
   // ── Refresh persistence ──
   // The selected agent and the Files/Explorer mode are restored from
@@ -984,6 +987,18 @@ export default function App() {
                 collapsed={collapsed}
                 onClick={() => navigate('audit')}
               />
+              {pwaInstall.canInstall && (
+                <SidebarNavButton
+                  label="Install app"
+                  Icon={IconDownload}
+                  active={false}
+                  collapsed={collapsed}
+                  onClick={() => {
+                    if (isMobile) setSidebarOpen(false);
+                    void pwaInstall.promptInstall();
+                  }}
+                />
+              )}
             </div>
           </div>
         </>
@@ -1157,6 +1172,17 @@ export default function App() {
                 agent: search has nothing to search without one. While the
                 sheet is open its backdrop covers this bar, so the button is
                 an opener only (close via backdrop / × / swipe / Esc). */}
+            {pwaInstall.canInstall && (
+              <button
+                type="button"
+                onClick={() => void pwaInstall.promptInstall()}
+                style={styles.hamburger}
+                title="Install app"
+                aria-label="Install app"
+              >
+                <IconDownload style={{ width: 17, height: 17 }} />
+              </button>
+            )}
             {selectedAgent && (
               <button
                 type="button"
@@ -1678,6 +1704,10 @@ const styles: Record<string, React.CSSProperties> = {
   sidebarDrawer: {
     position: 'absolute', top: 0, left: 0, bottom: 0, zIndex: 200,
     width: 'min(280px, 84vw)', maxWidth: 300,
+    paddingTop: 'env(safe-area-inset-top, 0px)',
+    paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+    paddingLeft: 'env(safe-area-inset-left, 0px)',
+    boxSizing: 'border-box',
     transition: 'transform 0.22s ease',
     boxShadow: shadow.lg, background: c.bgSubtle,
   } as React.CSSProperties,
@@ -1850,9 +1880,13 @@ const styles: Record<string, React.CSSProperties> = {
   // ── Mobile top bar ──
   mobileTopBar: {
     display: 'flex', alignItems: 'center', gap: 10,
-    padding: '0 12px', borderBottom: `1px solid ${c.border}`,
+    paddingTop: 'env(safe-area-inset-top, 0px)',
+    paddingRight: 'max(12px, env(safe-area-inset-right, 0px))',
+    paddingBottom: 0,
+    paddingLeft: 'max(12px, env(safe-area-inset-left, 0px))',
+    borderBottom: `1px solid ${c.border}`,
     flexShrink: 0, background: c.bgSubtle,
-    height: 48, boxSizing: 'border-box',
+    minHeight: 'calc(48px + env(safe-area-inset-top, 0px))', boxSizing: 'border-box',
   },
   hamburger: {
     background: c.bgMuted, border: 'none',
@@ -1889,7 +1923,10 @@ const styles: Record<string, React.CSSProperties> = {
   },
   // ── Main content ──
   main: { flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 },
-  mainMobile: { flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' },
+  mainMobile: {
+    flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden',
+    paddingBottom: 'env(safe-area-inset-bottom, 0px)', boxSizing: 'border-box',
+  },
   // Row flex: Files shell and Settings/Stats are siblings; only one is visible.
   // Absolute-positioned hidden siblings (filesViewHidden shells) anchor to
   // this container; the visible sibling stays a normal flex child filling it.

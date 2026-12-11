@@ -140,13 +140,14 @@
         } catch (_) {}
       }
     }
+    let homeLink = null;
     const fixAttribute = (element, name) => {
       try { if (element?.hasAttribute(name)) element.setAttribute(name, fix(element.getAttribute(name))); } catch (_) {}
     };
     document.addEventListener?.('click', event => {
       try {
         const anchor = event.composedPath().find(node => node?.localName === 'a') || event.target?.closest?.('a');
-        fixAttribute(anchor, 'href');
+        if (anchor && anchor !== homeLink) fixAttribute(anchor, 'href');
       } catch (_) {}
     }, true);
     const fixForm = (form, submitter) => {
@@ -238,5 +239,238 @@
         } });
       }
     } catch (_) {}
+    const mountBackButton = () => {
+      try {
+        if (window !== window.top) return;
+        if (!document.createElement || !document.documentElement) return;
+        if (document.documentElement.querySelector?.('filebox-fwd-back')) return;
+        const STORE_KEY = '__filebox_fwd_back_pos';
+        const PAD_Y = 16;
+        const DRAG_SQ = 36;
+        const IDLE_MS = 2400;
+        let state = { side: 'right', ratio: 0.68 };
+        try {
+          const saved = JSON.parse(window.localStorage?.getItem(STORE_KEY) || 'null');
+          if (saved && (saved.side === 'left' || saved.side === 'right') && Number.isFinite(saved.ratio)) {
+            state = { side: saved.side, ratio: Math.max(0, Math.min(1, saved.ratio)) };
+          }
+        } catch (_) {}
+        const host = document.createElement('filebox-fwd-back');
+        if (nativeAttribute) Reflect.apply(nativeAttribute, host, ['data-filebox-back', '']);
+        Object.assign(host.style, {
+          all: 'initial', position: 'fixed', top: '0', left: '0', zIndex: '2147483647',
+          pointerEvents: 'none', margin: '0', padding: '0', willChange: 'transform',
+        });
+        const root = host.attachShadow ? host.attachShadow({ mode: 'closed' }) : host;
+        const homeUrl = location.origin && location.origin !== 'null' ? location.origin + '/' : '/';
+        const navLink = document.createElement('a');
+        if (nativeAttribute) {
+          Reflect.apply(nativeAttribute, navLink, ['href', homeUrl]);
+          Reflect.apply(nativeAttribute, navLink, ['rel', 'noreferrer']);
+          Reflect.apply(nativeAttribute, navLink, ['referrerpolicy', 'no-referrer']);
+        }
+        navLink.style.display = 'none';
+        homeLink = navLink;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('aria-label', 'Back to filebox');
+        btn.title = 'Back to filebox (drag to dock)';
+        Object.assign(btn.style, {
+          all: 'unset', boxSizing: 'border-box', display: 'inline-flex', alignItems: 'center',
+          gap: '4px', height: '26px', pointerEvents: 'auto', cursor: 'pointer',
+          fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+          fontSize: '11.5px', fontWeight: '500', lineHeight: '1', letterSpacing: '-0.01em',
+          whiteSpace: 'nowrap', userSelect: 'none', webkitUserSelect: 'none',
+          touchAction: 'none', webkitTapHighlightColor: 'transparent',
+          borderStyle: 'solid', borderWidth: '1px', backdropFilter: 'blur(8px)',
+          webkitBackdropFilter: 'blur(8px)', opacity: '0.94',
+          transition: 'opacity 240ms ease, background 150ms ease, border-radius 180ms ease, box-shadow 180ms ease',
+        });
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('width', '12');
+        svg.setAttribute('height', '12');
+        svg.setAttribute('viewBox', '0 0 16 16');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '1.8');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.style.flexShrink = '0';
+        const path = document.createElementNS(svgNS, 'path');
+        path.setAttribute('d', 'M10.25 3.5L5.75 8l4.5 4.5');
+        svg.appendChild(path);
+        const label = document.createElement('span');
+        label.textContent = 'Back';
+        btn.appendChild(svg);
+        btn.appendChild(label);
+        root.appendChild(btn);
+        root.appendChild(navLink);
+        const darkQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+        const applyTheme = (floating = false) => {
+          const dark = !!darkQuery?.matches;
+          btn.style.background = dark ? 'rgba(15,23,42,0.84)' : 'rgba(255,255,255,0.88)';
+          btn.style.color = dark ? '#f8fafc' : '#0f172a';
+          btn.style.borderColor = dark ? 'rgba(248,250,252,0.18)' : 'rgba(15,23,42,0.14)';
+          btn.style.boxShadow = floating
+            ? (dark ? '0 6px 18px rgba(0,0,0,0.45)' : '0 6px 16px rgba(15,23,42,0.18)')
+            : (dark ? '0 2px 10px rgba(0,0,0,0.34)' : '0 2px 8px rgba(15,23,42,0.11)');
+        };
+        const applyDockStyle = (floating = false) => {
+          applyTheme(floating);
+          if (floating) {
+            btn.style.borderRadius = '9999px';
+            btn.style.borderLeftWidth = '1px';
+            btn.style.borderRightWidth = '1px';
+            btn.style.padding = '0 10px';
+            btn.style.cursor = 'grabbing';
+          } else if (state.side === 'left') {
+            btn.style.borderRadius = '0 13px 13px 0';
+            btn.style.borderLeftWidth = '0';
+            btn.style.borderRightWidth = '1px';
+            btn.style.padding = '0 9px 0 calc(8px + env(safe-area-inset-left, 0px))';
+            btn.style.cursor = 'pointer';
+          } else {
+            btn.style.borderRadius = '13px 0 0 13px';
+            btn.style.borderLeftWidth = '1px';
+            btn.style.borderRightWidth = '0';
+            btn.style.padding = '0 calc(8px + env(safe-area-inset-right, 0px)) 0 9px';
+            btn.style.cursor = 'pointer';
+          }
+        };
+        const metrics = () => {
+          const vv = window.visualViewport;
+          const cw = document.documentElement.clientWidth || 0;
+          const ch = document.documentElement.clientHeight || 0;
+          const vw = vv?.width ? (cw > 0 ? Math.min(cw, vv.width) : vv.width) : (cw > 0 ? cw : (window.innerWidth || 320));
+          const vh = vv?.height || (ch > 0 ? ch : (window.innerHeight || 480));
+          const ox = vv?.offsetLeft || 0;
+          const oy = vv?.offsetTop || 0;
+          const rect = btn.getBoundingClientRect?.();
+          const w = rect?.width > 0 ? rect.width : 60;
+          const h = rect?.height > 0 ? rect.height : 26;
+          return { vw, vh, ox, oy, w, h };
+        };
+        let curX = 0;
+        let curY = 0;
+        const moveTo = (x, y, animate) => {
+          curX = Math.round(x);
+          curY = Math.round(y);
+          host.style.transition = animate ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
+          host.style.transform = `translate3d(${curX}px, ${curY}px, 0)`;
+        };
+        const place = animate => {
+          const { vw, vh, ox, oy, w, h } = metrics();
+          const usableH = Math.max(0, vh - h - PAD_Y * 2);
+          const x = state.side === 'left' ? ox : ox + Math.max(0, vw - w);
+          const y = oy + PAD_Y + state.ratio * usableH;
+          moveTo(x, y, animate);
+        };
+        let idleTimer = null;
+        let hovered = false;
+        let focused = false;
+        let dragging = false;
+        const wake = () => {
+          if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+          btn.style.opacity = dragging ? '0.98' : '0.96';
+        };
+        const scheduleIdle = () => {
+          if (idleTimer) clearTimeout(idleTimer);
+          if (hovered || focused || dragging) return;
+          idleTimer = setTimeout(() => {
+            idleTimer = null;
+            if (!hovered && !focused && !dragging) btn.style.opacity = '0.42';
+          }, IDLE_MS);
+        };
+        let pointerId = null;
+        let startX = 0;
+        let startY = 0;
+        let origX = 0;
+        let origY = 0;
+        let moved = false;
+        let suppressClick = false;
+        const onPointerMove = event => {
+          if (!dragging || event.pointerId !== pointerId) return;
+          const dx = event.clientX - startX;
+          const dy = event.clientY - startY;
+          if (!moved && dx * dx + dy * dy > DRAG_SQ) {
+            moved = true;
+            applyDockStyle(true);
+            wake();
+            try { btn.setPointerCapture?.(event.pointerId); } catch (_) {}
+          }
+          if (!moved) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const { vw, vh, ox, oy, w, h } = metrics();
+          const nextX = Math.max(ox, Math.min(ox + Math.max(0, vw - w), origX + dx));
+          const nextY = Math.max(oy + PAD_Y, Math.min(oy + Math.max(PAD_Y, vh - h - PAD_Y), origY + dy));
+          moveTo(nextX, nextY, false);
+        };
+        const finishDrag = event => {
+          if (!dragging || event.pointerId !== pointerId) return;
+          dragging = false;
+          window.removeEventListener('pointermove', onPointerMove, true);
+          window.removeEventListener('pointerup', finishDrag, true);
+          window.removeEventListener('pointercancel', finishDrag, true);
+          try { if (btn.hasPointerCapture?.(event.pointerId)) btn.releasePointerCapture(event.pointerId); } catch (_) {}
+          if (moved) {
+            event.stopPropagation();
+            suppressClick = true;
+            setTimeout(() => { suppressClick = false; }, 0);
+            const { vw, vh, ox, oy, w, h } = metrics();
+            const usableH = Math.max(0, vh - h - PAD_Y * 2);
+            state = {
+              side: curX + w / 2 < ox + vw / 2 ? 'left' : 'right',
+              ratio: usableH > 0 ? Math.max(0, Math.min(1, (curY - oy - PAD_Y) / usableH)) : state.ratio,
+            };
+            try { window.localStorage?.setItem(STORE_KEY, JSON.stringify(state)); } catch (_) {}
+            applyDockStyle(false);
+            place(true);
+          }
+          scheduleIdle();
+        };
+        btn.addEventListener('pointerdown', event => {
+          if (event.button && event.button !== 0) return;
+          event.stopPropagation();
+          dragging = true;
+          moved = false;
+          pointerId = event.pointerId;
+          startX = event.clientX;
+          startY = event.clientY;
+          origX = curX;
+          origY = curY;
+          wake();
+          window.addEventListener('pointermove', onPointerMove, { capture: true, passive: false });
+          window.addEventListener('pointerup', finishDrag, true);
+          window.addEventListener('pointercancel', finishDrag, true);
+        });
+        btn.addEventListener('pointerenter', () => { hovered = true; wake(); });
+        btn.addEventListener('pointerleave', () => { hovered = false; scheduleIdle(); });
+        btn.addEventListener('focus', () => { focused = true; wake(); });
+        btn.addEventListener('blur', () => { focused = false; scheduleIdle(); });
+        btn.addEventListener('click', event => {
+          event.stopPropagation();
+          if (suppressClick) { suppressClick = false; event.preventDefault(); return; }
+          if (nativeAttribute) Reflect.apply(nativeAttribute, navLink, ['href', homeUrl]);
+          navLink.click();
+        });
+        darkQuery?.addEventListener?.('change', () => applyDockStyle(dragging && moved));
+        const reposition = () => { if (!dragging) place(false); };
+        window.addEventListener?.('resize', reposition);
+        window.visualViewport?.addEventListener?.('resize', reposition);
+        window.visualViewport?.addEventListener?.('scroll', reposition);
+        window.addEventListener?.('beforeprint', () => { host.style.display = 'none'; });
+        window.addEventListener?.('afterprint', () => { host.style.display = ''; });
+        applyDockStyle(false);
+        document.documentElement.appendChild(host);
+        place(false);
+        window.requestAnimationFrame?.(() => { if (!dragging) place(false); });
+        scheduleIdle();
+      } catch (_) {}
+    };
+    if (document.readyState === 'loading') document.addEventListener?.('DOMContentLoaded', mountBackButton, { once: true });
+    else mountBackButton();
   } catch (_) {}
 })();

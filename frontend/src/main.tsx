@@ -19,6 +19,21 @@ window.addEventListener('resize', syncViewportHeight);
 window.visualViewport?.addEventListener('resize', syncViewportHeight);
 window.visualViewport?.addEventListener('scroll', syncViewportHeight);
 
+// Register the minimal offline-fallback Service Worker so browsers that
+// require a SW for native install prompts (e.g. Android Chrome
+// `beforeinstallprompt`) recognize filebox as a full installable PWA.
+// The SW only intercepts top-level `/` navigations on offline failure and
+// never caches /api/*, /ws/*, /_fwd/*, or application bundles.
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+      .catch(() => {
+        // Non-fatal: manual browser menu installation still works.
+      });
+  }, { once: true });
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

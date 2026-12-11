@@ -253,3 +253,95 @@ test('worker shim supports classic and module contexts: fetch, native Requests, 
     assert.equal(context.fetch, original);
   }
 });
+
+test('floating back button mounts isolated on top-level forwards, docks on drag, persists position, and navigates home without Referer', async () => {
+  const waitReady = doc => doc.readyState === 'loading'
+    ? new Promise(resolve => doc.addEventListener('DOMContentLoaded', resolve, { once: true }))
+    : Promise.resolve();
+  const dom = new JSDOM(`<base href="${prefix}/app/"><a href="/inside">in</a>`, { url: `https://hub.test${prefix}/dir/page`, runScripts: 'outside-only' });
+  const { window } = dom;
+  const { document } = window;
+  let capturedShadow = null;
+  const origAttachShadow = window.Element.prototype.attachShadow;
+  window.Element.prototype.attachShadow = function (init) {
+    const shadow = origAttachShadow.call(this, init);
+    if (this.localName === 'filebox-fwd-back') capturedShadow = { mode: init.mode, shadow };
+    return shadow;
+  };
+  try {
+    window.eval(source);
+    await waitReady(document);
+    const hosts = document.querySelectorAll('filebox-fwd-back');
+    assert.equal(hosts.length, 1);
+    const host = hosts[0];
+    assert.equal(host.shadowRoot, null);
+    assert.equal(capturedShadow?.mode, 'closed');
+    // Host-page selectors must not see the injected button or link.
+    assert.equal(document.querySelectorAll('button').length, 0);
+    assert.equal(document.querySelectorAll('a').length, 1);
+    const btn = capturedShadow.shadow.querySelector('button');
+    const navLink = capturedShadow.shadow.querySelector('a');
+    assert.ok(btn);
+    assert.ok(navLink);
+    assert.equal(navLink.getAttribute('href'), 'https://hub.test/');
+    assert.equal(navLink.getAttribute('rel'), 'noreferrer');
+    assert.equal(navLink.getAttribute('referrerpolicy'), 'no-referrer');
+    // Default dock is right edge.
+    assert.equal(btn.style.borderRightWidth, '0px');
+    // Drag across to left edge and verify snap + persistence + click suppression.
+    let navClicks = 0;
+    navLink.addEventListener('click', event => { event.preventDefault(); navClicks++; });
+    const firePointer = (target, type, coords) => {
+      const event = new window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...coords });
+      Object.defineProperty(event, 'pointerId', { value: 1 });
+      target.dispatchEvent(event);
+    };
+    firePointer(btn, 'pointerdown', { clientX: 980, clientY: 300 });
+    firePointer(window, 'pointermove', { clientX: 40, clientY: 120 });
+    firePointer(window, 'pointerup', { clientX: 40, clientY: 120 });
+    btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    assert.equal(navClicks, 0);
+    assert.equal(btn.style.borderLeftWidth, '0px');
+    const saved = JSON.parse(window.localStorage.getItem('__filebox_fwd_back_pos'));
+    assert.equal(saved.side, 'left');
+    assert.ok(saved.ratio >= 0 && saved.ratio <= 1);
+    // Regular click (without drag) navigates to Hub root without rewriting href to /_fwd/.
+    btn.click();
+    assert.equal(navClicks, 1);
+    assert.equal(navLink.getAttribute('href'), 'https://hub.test/');
+  } finally { dom.window.close(); }
+
+  // Sub-iframe must NOT mount the back button (even when shim itself runs on a forward URL).
+  const framed = new JSDOM('', { url: `https://hub.test${prefix}/frame`, runScripts: 'outside-only' });
+  try {
+    await waitReady(framed.window.document);
+    const frameContext = {
+      URL, Request, location: framed.window.location, document: framed.window.document,
+      navigator: framed.window.navigator, history: framed.window.history,
+      XMLHttpRequest: framed.window.XMLHttpRequest, Element: framed.window.Element,
+      HTMLLinkElement: framed.window.HTMLLinkElement, top: {},
+    };
+    frameContext.window = frameContext;
+    vm.runInNewContext(source, frameContext);
+    assert.equal(frameContext.__fileboxForwardShim, true);
+    assert.equal(framed.window.document.querySelector('filebox-fwd-back'), null);
+  } finally { framed.window.close(); }
+
+  // Persisted side/ratio restores on next page load.
+  const restored = new JSDOM('', { url: `https://hub.test${prefix}/next`, runScripts: 'outside-only' });
+  let restoredShadow = null;
+  const origAttach = restored.window.Element.prototype.attachShadow;
+  restored.window.Element.prototype.attachShadow = function (init) {
+    const shadow = origAttach.call(this, init);
+    if (this.localName === 'filebox-fwd-back') restoredShadow = shadow;
+    return shadow;
+  };
+  try {
+    restored.window.localStorage.setItem('__filebox_fwd_back_pos', JSON.stringify({ side: 'left', ratio: 0.25 }));
+    restored.window.eval(source);
+    await waitReady(restored.window.document);
+    const btn = restoredShadow.querySelector('button');
+    assert.equal(btn.style.borderLeftWidth, '0px');
+    assert.equal(btn.style.borderRightWidth, '1px');
+  } finally { restored.window.close(); }
+});
