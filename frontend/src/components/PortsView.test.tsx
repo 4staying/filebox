@@ -339,3 +339,24 @@ it('clears an arriving agent error when last_config_error resets to null and dis
   await render({ ...agent, last_config_error: null });
   expect(host.querySelector('[role="alert"]')).toBeNull();
 });
+
+it('opens forwarded ports in the same window when running in standalone PWA mode', async () => {
+  const originalMatchMedia = window.matchMedia;
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      matches: query === '(display-mode: standalone)',
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+  });
+  try {
+    await render({ ...agent, forwards: [{ port: 9001, name: 'App', trusted: true }] });
+    const link = host.querySelector('a')!;
+    expect(link.getAttribute('href')).toBe('/_fwd/a1/9001/');
+    expect(link.getAttribute('target')).toBeNull();
+  } finally {
+    Object.defineProperty(window, 'matchMedia', { configurable: true, value: originalMatchMedia });
+  }
+});

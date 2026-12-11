@@ -70,7 +70,23 @@ export function useHealth(enabled: boolean, intervalMs = 5000) {
     // Start polling
     intervalRef.current = setInterval(refresh, intervalMs);
 
+    // Refresh promptly when returning from mobile background / bfcache.
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refresh();
+      }
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        void refresh();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onPageShow);
+
     return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onPageShow);
       if (intervalRef.current) {
         clearInterval(intervalRef.current);
         intervalRef.current = null;

@@ -69,10 +69,10 @@ pub(super) async fn cache_headers(
     if !resp.status().is_success() || path.starts_with("/api/") || path.starts_with("/ws/") || path.starts_with("/_fwd/") {
         return resp;
     }
-    // index.html must always be revalidated so a stale cached copy can never
-    // reference hashed JS that has been removed by a newer deployment.
+    // index.html and sw.js must always be revalidated so a stale cached copy
+    // can never reference removed hashed JS or delay Service Worker updates.
     // /assets/* filenames are content-hashed by Vite, so immutable is safe.
-    let cc = if path == "/" || path.ends_with(".html") {
+    let cc = if path == "/" || path.ends_with(".html") || path == "/sw.js" {
         "no-cache, must-revalidate"
     } else if path.starts_with("/assets/") {
         "public, max-age=31536000, immutable"

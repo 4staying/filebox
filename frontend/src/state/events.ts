@@ -23,8 +23,28 @@ class SseManager {
   private connectGeneration = 0;
   private reconnectAttempt = 0;
 
+  private resumeBound = false;
+
+  private handleResume = () => {
+    if (document.visibilityState === 'hidden' || this.listeners.size === 0) return;
+    if (this.source && this.source.readyState === EventSource.CLOSED) {
+      this.source.close();
+      this.source = null;
+    }
+    if (!this.source) {
+      this.reconnectAttempt = 0;
+      void this.ensureConnected();
+    }
+  };
+
   subscribe(listener: Listener) {
     this.listeners.add(listener);
+    if (!this.resumeBound && typeof document !== 'undefined' && typeof window !== 'undefined') {
+      this.resumeBound = true;
+      document.addEventListener('visibilitychange', this.handleResume);
+      window.addEventListener('pageshow', this.handleResume);
+      window.addEventListener('online', this.handleResume);
+    }
     if (!this.source) {
       void this.ensureConnected();
     }
@@ -208,6 +228,12 @@ class SseManager {
     this.connectGeneration += 1;
     this.clearReconnectTimer();
     this.clearRefreshTimer();
+    if (this.resumeBound && typeof document !== 'undefined' && typeof window !== 'undefined') {
+      this.resumeBound = false;
+      document.removeEventListener('visibilitychange', this.handleResume);
+      window.removeEventListener('pageshow', this.handleResume);
+      window.removeEventListener('online', this.handleResume);
+    }
     if (this.source) {
       this.source.close();
       this.source = null;
