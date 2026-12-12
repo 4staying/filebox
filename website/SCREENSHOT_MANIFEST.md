@@ -1,7 +1,6 @@
 # Real Hub+Agent screenshots / 真实 Hub + Agent 截图
 
 Source / 来源: http://localhost:3000 (v3.5.0, FILEBOX_DEV_MODE local).
-AI Agents is dormant in v3.5.0; retained 15-* shots are unchanged. / AI Agents 在 v3.5.0 处于休眠状态，保留的 15-* 截图未改动。
 
 | File / 文件 | Bytes / 字节 |
 |------|------|
@@ -47,9 +46,6 @@ AI Agents is dormant in v3.5.0; retained 15-* shots are unchanged. / AI Agents �
 | 14c-tabs-image.png | 662260 |
 | 14d-tabs-context-menu.png | 406914 |
 | 14e-tabs-picker.png | 551765 |
-| 15-ai-agents.png | 280623 |
-| 15b-ai-agents-settings.png | 209921 |
-| 15c-ai-agents-mobile.png | 153112 |
 | hero-tabs-pdf-1600.webp | 83514 |
 | hero-tabs-pdf-2400.webp | 141420 |
 | hero-tabs-pdf-mobile-1200.webp | 71454 |

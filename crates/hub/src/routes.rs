@@ -86,19 +86,6 @@ pub fn create_router(state: AppState) -> Router {
             post(crate::temp_proxy::temp_cleanup_handler),
         )
         .route("/api/cancel", post(cancel_handler));
-    let protected = if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
-        protected
-            .route(
-                "/api/agents/{agent_id}/ai-agents",
-                post(crate::ai_agents_proxy::ai_agents_handler),
-            )
-            .route(
-                "/api/agents/{agent_id}/ai-agents/settings",
-                post(crate::ai_agents_proxy::ai_agents_settings_handler),
-            )
-    } else {
-        protected
-    };
     let protected = protected.layer(axum::middleware::from_fn_with_state(
         state.clone(),
         require_session,

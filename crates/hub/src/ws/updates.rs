@@ -1,5 +1,4 @@
 use super::*;
-use crate::ws::responses::take_pending_locked;
 
 /// After a successful apply, prefer hub `desired` for the root set (names,
 /// enabled, pins — the hub may retain pins a legacy agent stripped on the
@@ -124,26 +123,7 @@ pub(super) async fn dispatch(context: &AgentContext, message: AgentMessage) {
                 "agent_id": id, "collections_revision": collections_revision, "state": "applied",
             })).await;
         }
-        AgentMessage::AiAgentSettingsApplied { req_id, ai_agents, error } => {
-            inner.agents.update_ai_agents_for_connection(
-                id,
-                context.connection_id,
-                ai_agents.clone(),
-            );
-            if let Some(pending) = take_pending_locked(&inner, context, &req_id).await {
-                pending.deliver(serde_json::json!({
-                    "ai_agents": ai_agents,
-                    "error": error,
-                }));
-            }
-            if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
-                AppState::emit_sse_locked(&inner, "ai_agent_settings_updated", serde_json::json!({
-                    "agent_id": id,
-                    "ai_agents": ai_agents,
-                })).await;
-            }
-        }
-        _ => unreachable!("only resource, collection, and AI agent settings updates are dispatched here"),
+        _ => unreachable!("only resource and collection updates are dispatched here"),
     }
 }
 

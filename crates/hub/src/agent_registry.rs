@@ -7,7 +7,7 @@ use tokio::sync::{mpsc, Notify};
 
 use filebox_protocol::resources::{
     Capabilities, CollectionConfig, CollectionInfo, DesiredCollections, DesiredResources,
-    AiAgentsCapability, ResourceRevision, RootConfig, RootInfo, TempRootInfo,
+    ResourceRevision, RootConfig, RootInfo, TempRootInfo,
 };
 use filebox_protocol::message::HubMessage;
 
@@ -148,11 +148,6 @@ impl AgentConnection {
                 office_max_pdf_bytes: self.capabilities.office_max_pdf_bytes,
                 office_timeout_secs: self.capabilities.office_timeout_secs,
                 temp_upload: self.capabilities.temp_upload,
-                ai_agents: if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
-                    self.capabilities.ai_agents.clone()
-                } else {
-                    None
-                },
             },
         }
     }
@@ -199,8 +194,6 @@ pub struct AgentCapabilitiesInfo {
     pub pinned_folders: bool,
     pub collections: bool,
     pub temp_upload: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ai_agents: Option<AiAgentsCapability>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -473,21 +466,6 @@ impl AgentRegistry {
             return false;
         }
         self.update_collections(agent_id, revision, collections);
-        true
-    }
-
-    pub fn update_ai_agents_for_connection(
-        &mut self,
-        agent_id: &str,
-        connection_id: u64,
-        capability: AiAgentsCapability,
-    ) -> bool {
-        if !self.is_current_connection(agent_id, connection_id) {
-            return false;
-        }
-        if let Some(agent) = self.agents.get_mut(agent_id) {
-            agent.capabilities.ai_agents = Some(capability);
-        }
         true
     }
 

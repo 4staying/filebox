@@ -112,16 +112,14 @@ pub(super) async fn dispatch(context: &AgentContext, text: &str) {
         | AgentMessage::ResourcesUpdated { .. }
         | AgentMessage::CollectionsApplied { .. }
         | AgentMessage::CollectionsRejected { .. }
-        | AgentMessage::CollectionsUpdated { .. }
-        | AgentMessage::AiAgentSettingsApplied { .. }) => updates::dispatch(context, message).await,
+        | AgentMessage::CollectionsUpdated { .. }) => updates::dispatch(context, message).await,
         AgentMessage::FsListResponse { .. }
         | AgentMessage::FsStatResponse { .. }
         | AgentMessage::SysStatsResponse { .. }
         | AgentMessage::WorkspaceSearchResponse { .. }
         | AgentMessage::OfficeConvertResponse { .. }
         | AgentMessage::TempUploadResponse { .. }
-        | AgentMessage::TempCleanupResponse { .. }
-        | AgentMessage::AiAgentResponse { .. } => deliver_response(context, value).await,
+        | AgentMessage::TempCleanupResponse { .. } => deliver_response(context, value).await,
         AgentMessage::Progress { req_id, phase, processed, total, message } => {
             let inner = context.state.inner.write().await;
             if !inner.agents.is_current_connection(&context.agent_id, context.connection_id) {

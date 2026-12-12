@@ -1,14 +1,8 @@
 # Local Debugging Guide
 
-A runbook for bringing up Filebox locally and diagnosing problems. Written
-for AI coding agents working in this repo, but useful for humans too.
-
-**Read this before you `kill` a process or assume "the backend is broken."**
-Most local-debugging failures are not in the code you just changed — they
-are environment state (stale processes, poisoned browser caches, cookie
-traps) that reading code will never reveal.
-
----
+Use this guide to start a local Hub and Agent. Before restarting processes,
+check which Hub is listening and reproduce the problem with the curl probes
+in §2. If those succeed, check the browser settings in §4–5.
 
 ## Intermittent loss and file-transfer stalls
 
@@ -58,19 +52,12 @@ Do not apply host-wide network impairment to a production machine.
 Browser ──HTTP──▶ Hub ◀──WS(outbound)── Agent ──▶ local files
 ```
 
-- **The frontend is a thin client.** It renders nothing useful without a
-  live Hub AND at least one connected Agent. A Vite dev server alone is not
-  enough — there is no mock backend. If you see "No agents connected" or an
-  empty file list, the data path (Hub → Agent → filesystem) is broken
-  somewhere, not the UI.
-- **Hub serves the built frontend** via `tower_http::ServeDir`, reading
-  `frontend/dist` from disk at request time. It is **not** embedded at
-  compile time, and **not** a Vite dev server. So after a frontend change
-  you must `npm run build` (or `vite build`) — then the running Hub picks
-  it up immediately, no Hub restart needed.
-- **Agents dial out.** They hold a persistent WS to `/ws/agent` on the Hub.
-  Browsers never touch agents directly. Agents reconnect forever; a brief
-  Hub restart just makes them reconnect.
+- File browsing requires a live Hub and a connected Agent. Vite alone has no
+  mock backend.
+- The Hub serves `frontend/dist` from disk. Rebuild the frontend with
+  `npm --prefix frontend run build` to pick up changes without restarting the Hub.
+- Agents connect to `/ws/agent` and reconnect automatically after a Hub restart.
+  Browsers communicate only with the Hub.
 
 ---
 
@@ -175,21 +162,14 @@ same mtime, refresh or wait for cache invalidation.
 
 ## 2. Backend API probes (do this BEFORE blaming the frontend)
 
-When the UI shows an error or empty state, **prove the backend works with
-curl first.** The frontend is a thin client; if curl works, the problem is
-browser-side (§4). If curl fails, the problem is Hub/Agent. This single
-discipline localizes ~90% of issues.
+Test the same request with curl before investigating the UI. Use
+`--noproxy '*'` for local probes to avoid sending loopback traffic through
+a configured proxy (see §5).
 
 ### Authenticate and keep the cookie
 
 ```bash
-# Fetch a login proof-of-work challenge and solve it. The hub asks for a
-# nonce where sha256("{id}:{salt}:{nonce}") has `difficulty` leading zero
-# bits — ~1M hashes at the default difficulty 20 (sub-second in CPython's
-# C-backed hashlib). Every login attempt consumes its challenge, so fetch
-# a fresh one per attempt. The nonce is any ASCII decimal string ≤ 20
-# digits (the browser zero-pads to 16; this helper emits unpadded) — the
-# hub hashes exactly the string you submit.
+# Each login consumes a fresh challenge. The Hub hashes the exact nonce string.
 POW_JSON=$(curl -s --noproxy '*' http://127.0.0.1:3000/api/pow/challenge)
 POW_ID=$(printf '%s' "$POW_JSON" \
   | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
@@ -206,45 +186,17 @@ while True:
     nonce += 1
 print(nonce)")
 
-# Login, store session + CSRF cookies in a jar (mimics a browser)
-curl -s -c /tmp/fb.cookie --noproxy '*' \
+# Save both cookies and check their flags on the same login.
+# In dev mode neither cookie should have the Secure flag.
+curl -sS -D - -c /tmp/fb.cookie --noproxy '*' \
   -X POST http://127.0.0.1:3000/api/session/exchange \
   -H 'Content-Type: application/json' \
   -d "{\"username\":\"admin\",\"password\":\"dev-password\",\"pow_id\":\"$POW_ID\",\"pow_nonce\":\"$POW_NONCE\"}" \
-  -o /tmp/fb.login.json
+  -o /tmp/fb.login.json \
+  | sed -nE 's/^([Ss]et-[Cc]ookie: [^=]+=)[^;]*/\1[redacted]/p'
 
-# CSRF token from login JSON (also present as filebox_csrf cookie)
 CSRF=$(python3 -c "import json;print(json.load(open('/tmp/fb.login.json'))['csrf_token'])")
-
-# Confirm Set-Cookie includes session + csrf, without Secure in dev mode
-# (fresh challenge required — the previous one was consumed by the login above)
-POW_JSON=$(curl -s --noproxy '*' http://127.0.0.1:3000/api/pow/challenge)
-POW_ID=$(printf '%s' "$POW_JSON" \
-  | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
-POW_NONCE=$(printf '%s' "$POW_JSON" | python3 -c "
-import sys, json, hashlib
-ch = json.load(sys.stdin)
-prefix = f\"{ch['id']}:{ch['salt']}:\"
-target = ch['difficulty']
-nonce = 0
-while True:
-    digest = hashlib.sha256((prefix + str(nonce)).encode()).digest()
-    if int.from_bytes(digest, 'big') >> (256 - target) == 0:
-        break
-    nonce += 1
-print(nonce)")
-curl -s -D - -o /dev/null --noproxy '*' \
-  -X POST http://127.0.0.1:3000/api/session/exchange \
-  -H 'Content-Type: application/json' \
-  -d "{\"username\":\"admin\",\"password\":\"dev-password\",\"pow_id\":\"$POW_ID\",\"pow_nonce\":\"$POW_NONCE\"}" \
-  | grep -i set-cookie
 ```
-
-**Why `--noproxy '*'`:** if your shell has `http_proxy`/`https_proxy` set
-(common on dev machines), curl routes `127.0.0.1` through the proxy,
-injecting `Proxy-Connection` headers and sometimes mangling the request.
-Always bypass the proxy for localhost probes. The appearance of
-`Proxy-Connection` in a response is a tell that the proxy interfered.
 
 ### Probe the data path
 

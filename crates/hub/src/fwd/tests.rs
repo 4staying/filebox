@@ -114,7 +114,6 @@ async fn harness() -> Harness {
     let local_task = tokio::spawn(async move { axum::serve(local, local_app).await.unwrap(); });
     let state = AppState::new(&crate::config::HubConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(), agent_token_hash: "fake".into(), users: vec![],
-        prompt_review_mode: crate::prompt_review::ReviewMode::Mandatory, prompt_review: None, llm_providers: Default::default(),
     }, false);
     let (session, _) = state.inner.write().await.sessions.create_session("admin", false);
     let cookie = format!("{}={}", crate::routes::middleware::session_cookie_name(false, &state.cookie_suffix), session.session_id);

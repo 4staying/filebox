@@ -6,7 +6,6 @@ use super::*;
 #[path = "search.rs"] mod search;
 #[path = "office.rs"] mod office;
 #[path = "uploads.rs"] mod uploads;
-#[path = "ai_agents.rs"] mod ai_agents;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum DisconnectReason {
@@ -38,7 +37,6 @@ pub(super) struct ConnectionSession<'a> {
     fs_tx: mpsc::Sender<Message>,
     temp_tx: mpsc::Sender<AgentMessage>,
     dir_tx: mpsc::Sender<AgentMessage>,
-    ai_agents_tx: mpsc::Sender<AgentMessage>,
     fs_admission: Arc<Semaphore>,
     tunnel_admission: Arc<Semaphore>,
     allowed_forward_ports: Arc<std::sync::RwLock<std::collections::HashSet<u16>>>,
@@ -61,20 +59,19 @@ impl<'a> ConnectionSession<'a> {
         let (fs_tx, fs_rx) = mpsc::channel(128);
         let (temp_tx, temp_rx) = mpsc::channel(16);
         let (dir_tx, dir_rx) = mpsc::channel(32);
-        let (ai_agents_tx, ai_agents_rx) = mpsc::channel(8);
         let (control_tx, control_rx) = mpsc::channel(CONTROL_QUEUE_CAPACITY);
         let writer = ConnectionWriter(tokio::spawn(run_connection_writer_with_framed(
             write,
             control_rx,
             vec![fs_rx],
-            vec![search_rx, office_rx, stats_rx, dir_rx, temp_rx, ai_agents_rx],
+            vec![search_rx, office_rx, stats_rx, dir_rx, temp_rx],
         )));
         let allowed_forward_ports = Arc::new(std::sync::RwLock::new(
             runtime.resource_mgr.config.forwards.iter().map(|f| f.port).collect(),
         ));
         Self {
             runtime, assigned_agent_id, writer, control_tx, search_tx, office_tx,
-            stats_tx, fs_tx, temp_tx, dir_tx, ai_agents_tx,
+            stats_tx, fs_tx, temp_tx, dir_tx,
             fs_admission: Arc::new(Semaphore::new(FS_MAX_INFLIGHT)),
             tunnel_admission: Arc::new(Semaphore::new(256)),
             allowed_forward_ports,
@@ -124,7 +121,7 @@ impl<'a> ConnectionSession<'a> {
                             return DisconnectReason::ReadFailed;
                         }
                         Some(Ok(Message::Text(text))) => match serde_json::from_str::<HubMessage>(&text) {
-                            Ok(message) => if let Err(reason) = self.dispatch(message).await { return reason; },
+                            Ok(message) => if let Err(reason) = self.dispatch(message) { return reason; },
                             Err(error) => tracing::debug!("Failed to parse hub message: {}", error),
                         },
                         Some(Ok(Message::Ping(data))) => {
@@ -146,7 +143,7 @@ impl<'a> ConnectionSession<'a> {
         }
     }
 
-    async fn dispatch(&mut self, message: HubMessage) -> Result<(), DisconnectReason> {
+    fn dispatch(&mut self, message: HubMessage) -> Result<(), DisconnectReason> {
         self.temp_writers.retain(|_, writer| writer.is_active());
         match message {
             HubMessage::TunnelOpen { ticket, port, compression } => {
@@ -223,8 +220,6 @@ impl<'a> ConnectionSession<'a> {
             HubMessage::WorkspaceSearchRequest { .. } => self.handle_search(message),
             HubMessage::OfficeConvertRequest { .. } => self.handle_office(message),
             HubMessage::TempUploadBegin { .. } | HubMessage::TempUploadChunk { .. } | HubMessage::TempCleanupRequest { .. } => self.handle_uploads(message),
-            HubMessage::AiAgentRequest { .. } => self.handle_ai_agent_request(message),
-            HubMessage::AiAgentSettingsSet { .. } => self.handle_ai_agent_settings(message).await,
             HubMessage::Ping | HubMessage::Cancel { .. } | HubMessage::SysStatsRequest { .. } | HubMessage::Error { .. } => self.handle_control(message),
             _ => Ok(()),
         }
@@ -240,10 +235,6 @@ impl<'a> ConnectionSession<'a> {
         }
         if let Ok(map) = self.runtime.search_cancels.lock() {
             for flag in map.values() { flag.store(true, Ordering::Relaxed); }
-        }
-        if let Ok(mut map) = self.runtime.ai_agent_cancels.lock() {
-            // Aborted tasks cannot reach their normal removal below handle().
-            for (_, flag) in map.drain() { flag.store(true, Ordering::Relaxed); }
         }
         if let Some(runtime) = &self.runtime.office_runtime { runtime.cancel_all(); }
         self.temp_writers.clear();

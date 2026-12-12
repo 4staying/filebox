@@ -445,7 +445,7 @@ export function TempTransferView({ agent, uploadRequest, onUploadsHandled, tempR
                     ...(isMobile ? styles.pathBtnIcon : {}),
                     ...(copiedPath === `path-${f.name}` ? styles.pathBtnActive : {}),
                   }}
-                  title="Copy the file's absolute path on the agent (e.g. to hand to a CLI agent)"
+                  title="Copy the file's absolute path on the agent"
                   aria-label={`Copy path of ${f.name}`}
                 >
                   {copiedPath === `path-${f.name}`

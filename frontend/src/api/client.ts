@@ -182,21 +182,6 @@ export function friendlyMessage(error: unknown): string {
     temp_upload_too_large: 'This file exceeds the agent’s upload limit.',
     temp_unavailable: 'The temp folder is not available on this agent.',
     temp_internal_error: 'The upload failed safely. Please retry.',
-    ai_agents_disabled: 'AI Agents is disabled on this backend.',
-    ai_agents_environment_override: 'This AI Agents setting is controlled by FILEBOX_AGENT_AI_AGENTS_ENABLED or FILEBOX_AGENT_AI_AGENTS_BACKEND. Change the applicable variable and restart the Filebox Agent.',
-    ai_agents_settings_save_failed: 'The AI Agents setting could not be saved.',
-    ai_agent_backend_changed: 'The AI agent backend changed on this Agent. Refresh and retry.',
-    ai_agent_backend_not_detected: 'The selected AI agent backend is not detected on this Agent. Install it or choose another backend in Settings.',
-    ai_agent_backend_unavailable: 'The AI agent backend is installed but the server is not running on this backend. Start it, then refresh.',
-    ai_agent_timeout: 'The AI agent command timed out. Read the latest output before retrying.',
-    ai_agent_key_unsupported: 'This shortcut is unavailable on this backend. Use the backend directly instead.',
-    ai_agent_unsupported_operation: 'This AI agent backend does not support that operation.',
-    ai_agent_backend_incompatible: 'The AI agent backend returned an incompatible response. Update its CLI and restart the backend with a matching version.',
-    ai_agent_blocked: 'That agent is waiting for an approval. Inspect the output, then tap a key.',
-    ai_agent_missing: 'That AI agent is no longer running.',
-    ai_agent_not_ready: 'The agent did not become ready in time. Read the output before retrying.',
-    ai_agent_not_idle: 'That agent is busy, so its latest output could not be read. Retry in a moment.',
-    ai_agent_failed: 'The AI agent command failed. Check the output and retry.',
   };
   if (typeof code === 'string' && Object.hasOwn(map, code)) return map[code];
   return 'An unexpected error occurred.';
@@ -398,45 +383,6 @@ export interface AgentCapabilities {
   pinned_folders: boolean;
   collections: boolean;
   temp_upload: boolean;
-  ai_agents?: AiAgentsCapability | null;
-}
-
-export interface AiAgentsCapability {
-  available: boolean;
-  backend: string | null;
-  version: string | null;
-  backends: AiAgentBackendInfo[];
-  settings: AiAgentSettings;
-}
-
-export interface AiAgentBackendInfo {
-  kind: string;
-  version: string;
-  features?: AiAgentFeatures;
-}
-
-export interface AiAgentFeatures {
-  prompt_wait: boolean;
-  read_visible: boolean;
-  read_ansi?: boolean;
-  keys: string[] | null;
-  status_detection: boolean;
-}
-
-export interface AiAgentSettings {
-  enabled: boolean;
-  environment_override: boolean | null;
-  backend: string | null;
-  backend_environment_override: string | null;
-}
-
-export function setAiAgentsSettings(agentId: string, settings: Pick<AiAgentSettings, 'enabled' | 'backend'>) {
-  return request<AiAgentsCapability>(
-    `/api/agents/${encodeURIComponent(agentId)}/ai-agents/settings`,
-    { method: 'POST', body: JSON.stringify(settings) },
-    false,
-    15_000,
-  );
 }
 
 export interface AgentInfo {
@@ -455,8 +401,7 @@ export interface AgentInfo {
   temp_root_name?: string | null;
   /** Agent-enforced per-file upload cap (bytes), when advertised. */
   temp_max_file_bytes?: number | null;
-  /** Canonical absolute path of the temp folder on the agent (for copying
-      file paths to a CLI agent on that machine). */
+  /** Canonical absolute path of the temp folder on the agent. */
   temp_root_path?: string | null;
   collections_revision: number;
   pending_collections_update: boolean;
@@ -1128,73 +1073,5 @@ export async function cleanupTempFolder(agentId: string, signal?: AbortSignal) {
     { method: 'POST', signal },
     false,
     75_000,
-  );
-}
-
-export type AiAgentOp = 'status' | 'read' | 'prompt' | 'send_keys';
-export type AiAgentStatus = 'idle' | 'working' | 'blocked' | 'done' | 'unknown';
-
-export interface AiAgent {
-  target: string;
-  name?: string | null;
-  kind?: string | null;
-  status: AiAgentStatus;
-  completion_seq?: number | null;
-  id: string;
-  scope: string;
-  cwd?: string | null;
-  title?: string | null;
-  focused: boolean;
-}
-
-export interface AiAgentBackendStatus {
-  installed: boolean;
-  reachable: boolean;
-  version?: string | null;
-  message?: string | null;
-}
-
-/** Hub-side prompt review state, configured only in hub.json. */
-export interface AiAgentPromptReview {
-  state: 'on' | 'off' | 'not_configured';
-  model?: string | null;
-}
-
-export interface AiAgentResponse {
-  req_id: string;
-  error?: string | null;
-  status?: AiAgentBackendStatus | null;
-  prompt_review?: AiAgentPromptReview | null;
-  agents?: AiAgent[];
-  agent?: AiAgent | null;
-  output?: string | null;
-}
-
-export interface AiAgentCommandBody {
-  op: AiAgentOp;
-  backend?: string;
-  target?: string;
-  text?: string;
-  keys?: string[];
-  lines?: number;
-  read_source?: 'visible' | 'bottom';
-  ansi?: boolean;
-  wait?: boolean;
-  timeout_ms?: number;
-}
-
-/** Execute an AI agent operation. Prompt-with-wait may take up to ~2 minutes. */
-export async function aiAgentCommand(
-  agentId: string,
-  body: AiAgentCommandBody,
-  signal?: AbortSignal,
-  timeoutMs?: number,
-) {
-  const waitBudget = body.wait ? Math.min(130_000, (body.timeout_ms ?? 30_000) + 15_000) : 25_000;
-  return request<AiAgentResponse>(
-    `/api/agents/${encodeURIComponent(agentId)}/ai-agents`,
-    { method: 'POST', body: JSON.stringify(body), signal },
-    false,
-    timeoutMs ?? waitBudget,
   );
 }
