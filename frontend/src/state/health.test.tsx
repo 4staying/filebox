@@ -181,4 +181,14 @@ describe('useHealth', () => {
     expect(api.getHealth).toHaveBeenCalledTimes(1);
     expect(isAgentOnline('a')).toBe(false);
   });
+
+  it('refreshes immediately when the browser comes back online', async () => {
+    render(true);
+    await act(async () => {});
+    expect(api.getHealth).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(api.getHealth).toHaveBeenCalledTimes(2);
+  });
 });

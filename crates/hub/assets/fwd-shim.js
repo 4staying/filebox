@@ -307,6 +307,14 @@
         btn.appendChild(label);
         root.appendChild(btn);
         root.appendChild(navLink);
+        const insetProbe = document.createElement('div');
+        Object.assign(insetProbe.style, {
+          position: 'fixed', top: '0', left: '0', width: '0', height: '0',
+          visibility: 'hidden', pointerEvents: 'none',
+          paddingTop: 'env(safe-area-inset-top, 0px)',
+          paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+        });
+        root.appendChild(insetProbe);
         const darkQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
         const applyTheme = (floating = false) => {
           const dark = !!darkQuery?.matches;
@@ -350,7 +358,16 @@
           const rect = btn.getBoundingClientRect?.();
           const w = rect?.width > 0 ? rect.width : 60;
           const h = rect?.height > 0 ? rect.height : 26;
-          return { vw, vh, ox, oy, w, h };
+          let padTop = PAD_Y;
+          let padBottom = PAD_Y;
+          try {
+            const cs = window.getComputedStyle?.(insetProbe);
+            const safeTop = parseFloat(cs?.paddingTop || '0') || 0;
+            const safeBottom = parseFloat(cs?.paddingBottom || '0') || 0;
+            if (safeTop > 0) padTop = Math.max(PAD_Y, Math.ceil(safeTop) + 8);
+            if (safeBottom > 0) padBottom = Math.max(PAD_Y, Math.ceil(safeBottom) + 8);
+          } catch (_) {}
+          return { vw, vh, ox, oy, w, h, padTop, padBottom };
         };
         let curX = 0;
         let curY = 0;
@@ -361,10 +378,10 @@
           host.style.transform = `translate3d(${curX}px, ${curY}px, 0)`;
         };
         const place = animate => {
-          const { vw, vh, ox, oy, w, h } = metrics();
-          const usableH = Math.max(0, vh - h - PAD_Y * 2);
+          const { vw, vh, ox, oy, w, h, padTop, padBottom } = metrics();
+          const usableH = Math.max(0, vh - h - padTop - padBottom);
           const x = state.side === 'left' ? ox : ox + Math.max(0, vw - w);
-          const y = oy + PAD_Y + state.ratio * usableH;
+          const y = oy + padTop + state.ratio * usableH;
           moveTo(x, y, animate);
         };
         let idleTimer = null;
@@ -403,27 +420,43 @@
           if (!moved) return;
           event.preventDefault();
           event.stopPropagation();
-          const { vw, vh, ox, oy, w, h } = metrics();
+          const { vw, vh, ox, oy, w, h, padTop, padBottom } = metrics();
           const nextX = Math.max(ox, Math.min(ox + Math.max(0, vw - w), origX + dx));
-          const nextY = Math.max(oy + PAD_Y, Math.min(oy + Math.max(PAD_Y, vh - h - PAD_Y), origY + dy));
+          const nextY = Math.max(oy + padTop, Math.min(oy + Math.max(padTop, vh - h - padBottom), origY + dy));
           moveTo(nextX, nextY, false);
+        };
+        const releaseDragListeners = () => {
+          window.removeEventListener('pointermove', onPointerMove, true);
+          window.removeEventListener('pointerup', finishDrag, true);
+          window.removeEventListener('pointercancel', finishDrag, true);
+          try { if (pointerId !== null && btn.hasPointerCapture?.(pointerId)) btn.releasePointerCapture(pointerId); } catch (_) {}
+          pointerId = null;
+        };
+        const cancelDrag = () => {
+          if (!dragging) return;
+          dragging = false;
+          const wasMoved = moved;
+          moved = false;
+          releaseDragListeners();
+          if (wasMoved) {
+            applyDockStyle(false);
+            place(true);
+          }
+          scheduleIdle();
         };
         const finishDrag = event => {
           if (!dragging || event.pointerId !== pointerId) return;
           dragging = false;
-          window.removeEventListener('pointermove', onPointerMove, true);
-          window.removeEventListener('pointerup', finishDrag, true);
-          window.removeEventListener('pointercancel', finishDrag, true);
-          try { if (btn.hasPointerCapture?.(event.pointerId)) btn.releasePointerCapture(event.pointerId); } catch (_) {}
+          releaseDragListeners();
           if (moved) {
             event.stopPropagation();
             suppressClick = true;
             setTimeout(() => { suppressClick = false; }, 0);
-            const { vw, vh, ox, oy, w, h } = metrics();
-            const usableH = Math.max(0, vh - h - PAD_Y * 2);
+            const { vw, vh, ox, oy, w, h, padTop, padBottom } = metrics();
+            const usableH = Math.max(0, vh - h - padTop - padBottom);
             state = {
               side: curX + w / 2 < ox + vw / 2 ? 'left' : 'right',
-              ratio: usableH > 0 ? Math.max(0, Math.min(1, (curY - oy - PAD_Y) / usableH)) : state.ratio,
+              ratio: usableH > 0 ? Math.max(0, Math.min(1, (curY - oy - padTop) / usableH)) : state.ratio,
             };
             try { window.localStorage?.setItem(STORE_KEY, JSON.stringify(state)); } catch (_) {}
             applyDockStyle(false);
@@ -459,12 +492,31 @@
         darkQuery?.addEventListener?.('change', () => applyDockStyle(dragging && moved));
         const reposition = () => { if (!dragging) place(false); };
         window.addEventListener?.('resize', reposition);
+        window.addEventListener?.('orientationchange', () => {
+          window.requestAnimationFrame ? window.requestAnimationFrame(reposition) : reposition();
+        });
+        window.addEventListener?.('blur', cancelDrag);
+        document.addEventListener?.('visibilitychange', () => {
+          if (document.visibilityState === 'hidden') cancelDrag();
+        });
         window.visualViewport?.addEventListener?.('resize', reposition);
         window.visualViewport?.addEventListener?.('scroll', reposition);
         window.addEventListener?.('beforeprint', () => { host.style.display = 'none'; });
         window.addEventListener?.('afterprint', () => { host.style.display = ''; });
         applyDockStyle(false);
         document.documentElement.appendChild(host);
+        if (window.MutationObserver) {
+          let healing = false;
+          new MutationObserver(() => {
+            if (healing || host.isConnected || !document.documentElement) return;
+            healing = true;
+            try {
+              document.documentElement.appendChild(host);
+              if (!dragging) place(false);
+            } catch (_) {}
+            healing = false;
+          }).observe(document.documentElement, { childList: true });
+        }
         place(false);
         window.requestAnimationFrame?.(() => { if (!dragging) place(false); });
         scheduleIdle();

@@ -344,4 +344,51 @@ test('floating back button mounts isolated on top-level forwards, docks on drag,
     assert.equal(btn.style.borderLeftWidth, '0px');
     assert.equal(btn.style.borderRightWidth, '1px');
   } finally { restored.window.close(); }
+
+  // Vertical safe-area insets push ratio=0 below the top notch/status bar.
+  const notched = new JSDOM('', { url: `https://hub.test${prefix}/notched`, runScripts: 'outside-only' });
+  const origGetComputedStyle = notched.window.getComputedStyle;
+  notched.window.getComputedStyle = el => {
+    if (el?.localName === 'div') return { paddingTop: '54px', paddingBottom: '34px' };
+    return origGetComputedStyle(el);
+  };
+  try {
+    notched.window.localStorage.setItem('__filebox_fwd_back_pos', JSON.stringify({ side: 'right', ratio: 0 }));
+    notched.window.eval(source);
+    await waitReady(notched.window.document);
+    const host = notched.window.document.querySelector('filebox-fwd-back');
+    const match = host.style.transform.match(/translate3d\([^,]+,\s*(\d+)px/);
+    assert.ok(match && Number(match[1]) >= 62, `expected y >= 62 with 54px top inset, got ${host.style.transform}`);
+  } finally { notched.window.close(); }
+
+  // Drag canceled by window blur resets cleanly; removing host self-heals.
+  const resilient = new JSDOM('', { url: `https://hub.test${prefix}/resilient`, runScripts: 'outside-only' });
+  let resilientShadow = null;
+  const origAttachResilient = resilient.window.Element.prototype.attachShadow;
+  resilient.window.Element.prototype.attachShadow = function (init) {
+    const shadow = origAttachResilient.call(this, init);
+    if (this.localName === 'filebox-fwd-back') resilientShadow = shadow;
+    return shadow;
+  };
+  try {
+    resilient.window.eval(source);
+    await waitReady(resilient.window.document);
+    const btn = resilientShadow.querySelector('button');
+    const firePtr = (target, type, coords) => {
+      const event = new resilient.window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...coords });
+      Object.defineProperty(event, 'pointerId', { value: 7 });
+      target.dispatchEvent(event);
+    };
+    firePtr(btn, 'pointerdown', { clientX: 980, clientY: 300 });
+    firePtr(resilient.window, 'pointermove', { clientX: 500, clientY: 200 });
+    assert.equal(btn.style.cursor, 'grabbing');
+    resilient.window.dispatchEvent(new resilient.window.Event('blur'));
+    assert.equal(btn.style.cursor, 'pointer');
+    assert.equal(btn.style.borderRightWidth, '0px');
+
+    const host = resilient.window.document.querySelector('filebox-fwd-back');
+    host.remove();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(resilient.window.document.querySelectorAll('filebox-fwd-back').length, 1);
+  } finally { resilient.window.close(); }
 });

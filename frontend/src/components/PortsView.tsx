@@ -106,11 +106,11 @@ function PortsViewContent({ agent, onRefresh }: Props) {
       <form noValidate onSubmit={add} style={styles.form}>
         <label style={{ ...styles.label, flex: '0 1 84px' }}>Port
           <input aria-label="Port" type="number" min="1" max="65535" step="1" required value={port}
-            onChange={(event) => { setPort(event.target.value); clearAddError(); }} style={styles.input} disabled={busy === 'add'} placeholder="9001" />
+            onChange={(event) => { setPort(event.target.value); clearAddError(); }} style={isMobile ? { ...styles.input, fontSize: 16 } : styles.input} disabled={busy === 'add'} placeholder="9001" />
         </label>
         <label style={{ ...styles.label, flex: '1 1 136px' }}>Name <span style={{ color: c.textMuted }}>(optional)</span>
           <input aria-label="Name (optional)" value={name} onChange={(event) => { setName(event.target.value); clearAddError(); }}
-            style={styles.input} disabled={busy === 'add'} placeholder="Local app" />
+            style={isMobile ? { ...styles.input, fontSize: 16 } : styles.input} disabled={busy === 'add'} placeholder="Local app" />
         </label>
         <button type="submit" disabled={!!busy} style={{ ...styles.button, color: c.onAccent, background: c.accent, borderColor: c.accent, opacity: busy ? 0.6 : 1 }}>
           {busy === 'add' ? 'Saving…' : 'Add port'}
