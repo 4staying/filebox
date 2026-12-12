@@ -64,11 +64,42 @@ fn request_is_https(request: &Request) -> bool {
             && browser_origin(request.headers()).is_some_and(|source| source.scheme_str() == Some("https")))
 }
 
-fn failure(status: StatusCode) -> Response {
+fn failure_html(status: StatusCode, title: &str, heading: &str, message: &str) -> Response {
+    (
+        status,
+        axum::response::Html(format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><meta name=\"theme-color\" content=\"#f8fafc\"><title>{title}</title><style>*{{box-sizing:border-box;margin:0;padding:0}}html,body{{height:100%;background:#f8fafc;color:#0f172a;font-family:Inter,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif}}body{{display:flex;align-items:center;justify-content:center;padding:max(24px,env(safe-area-inset-top,0px)) max(24px,env(safe-area-inset-right,0px)) max(24px,env(safe-area-inset-bottom,0px)) max(24px,env(safe-area-inset-left,0px))}}main{{max-width:360px;width:100%;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:22px 20px;text-align:center}}h1{{font-size:16px;font-weight:600;margin-bottom:8px}}p{{font-size:13px;line-height:1.5;color:#475569;margin-bottom:16px}}a{{display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 14px;border-radius:6px;background:#2563eb;color:#ffffff;font-size:13px;font-weight:500;text-decoration:none}}</style></head><body><main><h1>{heading}</h1><p>{message}</p><a href=\"/\" referrerpolicy=\"no-referrer\" rel=\"noreferrer\">Back to filebox</a></main></body></html>"
+        )),
+    )
+        .into_response()
+}
+
+fn failure(status: StatusCode, document: bool) -> Response {
     if status == StatusCode::FORBIDDEN {
-        return (status, "Port not trusted by agent. Add it to the agent's trusted_ports.").into_response();
+        const MSG: &str = "Port not trusted by agent. Add it to the agent's trusted_ports.";
+        if !document {
+            return (status, MSG).into_response();
+        }
+        return failure_html(status, "Forward forbidden", "Forbidden", MSG);
     }
-    (status, axum::response::Html(format!("<!doctype html><html><head><title>Forward unavailable</title></head><body><h1>{}</h1><p>Check the agent and local web service, then retry.</p><p><a href=\"/\" referrerpolicy=\"no-referrer\" rel=\"noreferrer\">Back to filebox</a></p></body></html>", status.canonical_reason().unwrap_or("Forward unavailable")))).into_response()
+    if status == StatusCode::NOT_FOUND {
+        if !document {
+            return status.into_response();
+        }
+        return failure_html(
+            status,
+            "Forward not found",
+            "Forward unavailable",
+            "This agent may be offline or the port is no longer forwarded.",
+        );
+    }
+    let reason = status.canonical_reason().unwrap_or("Forward unavailable");
+    failure_html(
+        status,
+        "Forward unavailable",
+        reason,
+        "Check the agent and local web service, then retry.",
+    )
 }
 
 fn authority_bounce() -> Response {
@@ -141,15 +172,15 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
     }
     if request.method() == Method::CONNECT { return StatusCode::METHOD_NOT_ALLOWED.into_response(); }
     let agent = parsed_agent;
-    let Some(port) = parsed_port else { return StatusCode::NOT_FOUND.into_response(); };
+    let Some(port) = parsed_port else { return failure(StatusCode::NOT_FOUND, document); };
     let rest = parsed_rest;
     if rest.is_none() {
         let query = request.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
         return Redirect::permanent(&format!("{path}/{query}")).into_response();
     }
     let prefix = format!("/_fwd/{agent}/{port}");
-    let Some((keep_prefix, trusted)) = forward_lookup.flatten() else { return StatusCode::NOT_FOUND.into_response(); };
-    if !trusted { return failure(StatusCode::FORBIDDEN); }
+    let Some((keep_prefix, trusted)) = forward_lookup.flatten() else { return failure(StatusCode::NOT_FOUND, document); };
+    if !trusted { return failure(StatusCode::FORBIDDEN, document); }
     let scope = state.tunnels.scope(state.clone(), session.principal_id.clone(), session.expires_at, agent.into(), port);
     let base = own.join(request.uri().path_and_query().unwrap().as_str()).unwrap();
     let signer = super::manifest::Signer::new(base, prefix.clone(), session);
@@ -201,7 +232,7 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
     let mut connection = tokio::select! {
         _ = scope.cancel.cancelled() => return StatusCode::UNAUTHORIZED.into_response(),
         result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, super::pool::connect(&state, agent, port, !websocket)) => match result {
-            Ok(Ok(connection)) => connection, Ok(Err(status)) => return failure(status), Err(_) => return failure(StatusCode::GATEWAY_TIMEOUT),
+            Ok(Ok(connection)) => connection, Ok(Err(status)) => return failure(status, document), Err(_) => return failure(StatusCode::GATEWAY_TIMEOUT, document),
         }
     };
     scope.attach(&connection.cancel);
@@ -214,23 +245,23 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
         result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, connection.sender.send_request(upstream_req)) => result,
     } {
         Ok(Ok(response)) => response,
-        Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
+        Err(_) => return failure(StatusCode::GATEWAY_TIMEOUT, document),
         Ok(Err(_)) => {
             let rst = connection.reset_code();
             if rst == filebox_protocol::tunnel_mux::RST_PORT_NOT_TRUSTED {
-                return failure(StatusCode::FORBIDDEN);
+                return failure(StatusCode::FORBIDDEN, document);
             }
             // Transparent 1x retry for bodyless idempotent requests when a pooled
             // keep-alive socket closed or a mux lane dropped before any response byte.
             let can_retry = replayable && (connection.from_pool || (rst == super::mux::RST_LANE_CLOSED && !connection.received_any_data()));
             if !can_retry {
-                return StatusCode::BAD_GATEWAY.into_response();
+                return failure(StatusCode::BAD_GATEWAY, document);
             }
             drop(connection);
             connection = tokio::select! {
                 _ = scope.cancel.cancelled() => return StatusCode::UNAUTHORIZED.into_response(),
                 result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, super::pool::connect(&state, agent, port, false)) => match result {
-                    Ok(Ok(connection)) => connection, Ok(Err(status)) => return failure(status), Err(_) => return failure(StatusCode::GATEWAY_TIMEOUT),
+                    Ok(Ok(connection)) => connection, Ok(Err(status)) => return failure(status, document), Err(_) => return failure(StatusCode::GATEWAY_TIMEOUT, document),
                 }
             };
             scope.attach(&connection.cancel);
@@ -245,11 +276,11 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
                 Ok(Ok(response)) => response,
                 Ok(Err(_)) => {
                     if connection.reset_code() == filebox_protocol::tunnel_mux::RST_PORT_NOT_TRUSTED {
-                        return failure(StatusCode::FORBIDDEN);
+                        return failure(StatusCode::FORBIDDEN, document);
                     }
-                    return StatusCode::BAD_GATEWAY.into_response();
+                    return failure(StatusCode::BAD_GATEWAY, document);
                 }
-                Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
+                Err(_) => return failure(StatusCode::GATEWAY_TIMEOUT, document),
             }
         }
     };

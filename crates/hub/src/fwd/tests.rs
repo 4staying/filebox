@@ -192,6 +192,14 @@ async fn mock_agent_http_reaches_real_tcp_server_and_injects_html() {
     assert_eq!(slash.status(), StatusCode::PERMANENT_REDIRECT);
     assert_eq!(slash.headers()[header::LOCATION], format!("/_fwd/agent/{}/", harness.port));
     assert_eq!(client.get(format!("{}/_fwd/agent/1/", harness.hub)).header(header::COOKIE, &harness.cookie).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let missing_doc = client.get(format!("{}/_fwd/agent/1/", harness.hub))
+        .header(header::COOKIE, &harness.cookie)
+        .header(header::ACCEPT, "text/html")
+        .send().await.unwrap();
+    assert_eq!(missing_doc.status(), StatusCode::NOT_FOUND);
+    let missing_html = missing_doc.text().await.unwrap();
+    assert!(missing_html.contains("Back to filebox"));
+    assert!(missing_html.contains("referrerpolicy=\"no-referrer\""));
     assert_eq!(client.post(format!("{base}/echo")).header(header::COOKIE, &harness.cookie).header("sec-fetch-site", "cross-site").send().await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(client.get(format!("{base}/")).header(header::COOKIE, &harness.cookie).header("sec-fetch-dest", "serviceworker").send().await.unwrap().status(), StatusCode::FORBIDDEN);
     let payload = vec![b'x'; 2 * 1024 * 1024];
@@ -655,12 +663,22 @@ async fn mux_tunnel_handles_high_concurrency_large_streaming_ws_sse_rst_and_stal
     assert!(sse.headers().get(header::CONTENT_ENCODING).is_none());
     assert_eq!(tokio::time::timeout(Duration::from_secs(2), sse.chunk()).await.unwrap().unwrap().unwrap(), "data: first\n\n");
 
-    // 5. Agent-side RST_PORT_NOT_TRUSTED maps to 403 Forbidden even when Hub thinks trusted
+    // 5. Agent-side RST_PORT_NOT_TRUSTED maps to 403 Forbidden even when Hub thinks trusted;
+    // document navigations get an HTML page with a no-referrer Back to filebox link.
     harness.state.tunnels.idle.lock().unwrap().clear();
     untrusted_override.store(true, Ordering::SeqCst);
     let denied = client.get(format!("{base}/")).header(header::COOKIE, &harness.cookie).send().await.unwrap();
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     assert!(denied.text().await.unwrap().contains("Port not trusted by agent"));
+    let denied_doc = client.get(format!("{base}/"))
+        .header(header::COOKIE, &harness.cookie)
+        .header(header::ACCEPT, "text/html")
+        .send().await.unwrap();
+    assert_eq!(denied_doc.status(), StatusCode::FORBIDDEN);
+    let denied_html = denied_doc.text().await.unwrap();
+    assert!(denied_html.contains("Port not trusted by agent"));
+    assert!(denied_html.contains("Back to filebox"));
+    assert!(denied_html.contains("referrerpolicy=\"no-referrer\""));
     untrusted_override.store(false, Ordering::SeqCst);
 
     // 6. Stale pooled connection transparent 1x retry: poison idle pool with a closed peer

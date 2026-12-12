@@ -12,6 +12,8 @@ type Listener = (event: SseEvent) => void;
 /** Remint a bit before the Hub's 30m events token TTL so SSE never 403s mid-tab. */
 const EVENTS_TOKEN_REFRESH_MARGIN_MS = 60_000;
 const EVENTS_TOKEN_REUSE_FAILURES = 2;
+/** After sleeping this long in mobile background, TCP sockets are often half-open. */
+const BACKGROUND_SUSPEND_RECONNECT_MS = 45_000;
 
 class SseManager {
   private source: EventSource | null = null;
@@ -22,14 +24,37 @@ class SseManager {
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private connectGeneration = 0;
   private reconnectAttempt = 0;
+  private hiddenAt: number | null = null;
 
   private resumeBound = false;
 
-  private handleResume = () => {
-    if (document.visibilityState === 'hidden' || this.listeners.size === 0) return;
-    if (this.source && this.source.readyState === EventSource.CLOSED) {
+  private handleResume = (event?: Event) => {
+    if (document.visibilityState === 'hidden') {
+      if (this.hiddenAt === null) this.hiddenAt = Date.now();
+      return;
+    }
+    const sleptMs = this.hiddenAt !== null ? Date.now() - this.hiddenAt : 0;
+    this.hiddenAt = null;
+    if (this.listeners.size === 0) return;
+
+    const tokenNearExpiry =
+      !this.access || this.access.expiresAt - Date.now() <= EVENTS_TOKEN_REFRESH_MARGIN_MS;
+    const isNetworkOrBfcacheWake =
+      event?.type === 'online' || (event?.type === 'pageshow' && (event as PageTransitionEvent).persisted);
+    const shouldForceReopen =
+      isNetworkOrBfcacheWake || tokenNearExpiry || sleptMs >= BACKGROUND_SUSPEND_RECONNECT_MS;
+
+    const closedState =
+      typeof EventSource !== 'undefined' && typeof EventSource.CLOSED === 'number'
+        ? EventSource.CLOSED
+        : 2;
+    if (this.source && (this.source.readyState === closedState || shouldForceReopen)) {
       this.source.close();
       this.source = null;
+      this.clearRefreshTimer();
+    }
+    if (tokenNearExpiry) {
+      this.access = null;
     }
     if (!this.source) {
       this.reconnectAttempt = 0;
@@ -241,6 +266,7 @@ class SseManager {
     this.access = null;
     this.connectPromise = null;
     this.reconnectAttempt = 0;
+    this.hiddenAt = null;
   }
 }
 

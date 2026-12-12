@@ -3,7 +3,9 @@ import { useSession } from './state/session';
 import { useHealth } from './state/health';
 import { useSse } from './state/events';
 import { useIsMobile } from './state/useIsMobile';
+import { useMobileBackHandler } from './state/useMobileBackHandler';
 import { usePwaInstall } from './state/usePwaInstall';
+import { detectVersionMismatch, getBuildVersion, reloadForUpdate } from './state/appUpdate';
 import {
   VIEW_STORAGE,
   LAST_AGENT_STORAGE,
@@ -26,6 +28,7 @@ import { usePreviewTabs } from './hooks/usePreviewTabs';
 import { AgentSettings } from './components/AgentSettings';
 import { AiAgentsIntroduction, AiAgentsSetup } from './components/AiAgentsSetup';
 import { AboutDialog } from './components/AboutDialog';
+import { PwaInstallGuideDialog } from './components/PwaInstallGuideDialog';
 import { SystemStats } from './components/SystemStats';
 import { LoginAudit } from './components/LoginAudit';
 import { SearchFloatWindow } from './components/SearchFloatWindow';
@@ -102,6 +105,15 @@ export default function App() {
   const { health, agents, error: healthError, refresh } = useHealth(loggedIn === true);
   const isMobile = useIsMobile();
   const pwaInstall = usePwaInstall();
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
+
+  const handleInstallApp = useCallback(() => {
+    if (pwaInstall.canInstall) {
+      void pwaInstall.promptInstall();
+    } else if (pwaInstall.installGuide) {
+      setInstallGuideOpen(true);
+    }
+  }, [pwaInstall]);
 
   // ── Refresh persistence ──
   // The selected agent and the Files/Explorer mode are restored from
@@ -308,29 +320,33 @@ export default function App() {
   );
 
   // ── Version tracking: detect when the running Hub has been upgraded ──
-  // First non-empty version seen is the version this bundle shipped with.
-  // Subsequent differing values trigger the "new version available" toast.
-  const initialVersionRef = useRef<string | null>(null);
+  // Baseline starts with this bundle's build-time version (from package.json)
+  // so even a stale cached PWA/browser bundle detects a newer Hub on its very
+  // first /api/health response; falls back to the first seen version if unset.
+  const initialVersionRef = useRef<string | null>(getBuildVersion());
   const [newVersion, setNewVersion] = useState<string | null>(null);
+  const [reloadingUpdate, setReloadingUpdate] = useState(false);
   useEffect(() => {
     const v = health?.hub.version;
     if (!v) return;
     if (initialVersionRef.current === null) {
       initialVersionRef.current = v;
-      // If user already dismissed this version earlier in the session, respect it.
       if (getDismissedVersion() === v) {
         setNewVersion(null);
       }
       return;
     }
-    if (v !== initialVersionRef.current && v !== getDismissedVersion()) {
-      setNewVersion(v);
+    const mismatch = detectVersionMismatch(v, initialVersionRef.current, getDismissedVersion());
+    if (mismatch) {
+      setNewVersion(mismatch);
     }
   }, [health?.hub.version]);
 
   const handleReload = useCallback(() => {
-    window.location.reload();
-  }, []);
+    if (reloadingUpdate) return;
+    setReloadingUpdate(true);
+    void reloadForUpdate();
+  }, [reloadingUpdate]);
 
   const handleDismissVersion = useCallback(() => {
     if (newVersion) setDismissedVersion(newVersion);
@@ -809,6 +825,44 @@ export default function App() {
     handleFileSelect(root, path, entry, { refresh: true });
   }, [handleFileSelect, isMobile, view]);
 
+  const showMobilePreview = isMobile && !!activeTab
+    && (view === 'files' || view === 'explorer' || view === 'collections');
+  const activeInstallGuide = installGuideOpen ? pwaInstall.installGuide : null;
+  const mobileBackLayerCount =
+    (activeInstallGuide ? 1 : 0)
+    + (loggedIn === true && aboutOpen ? 1 : 0)
+    + (loggedIn === true && collectionPicker ? 1 : 0)
+    + (loggedIn === true && searchOpen ? 1 : 0)
+    + (loggedIn === true && sidebarOpen ? 1 : 0)
+    + (loggedIn === true && showMobilePreview ? 1 : 0);
+
+  const handleMobileBack = useCallback(() => {
+    if (activeInstallGuide) {
+      setInstallGuideOpen(false);
+    } else if (loggedIn === true && aboutOpen) {
+      setAboutOpen(false);
+    } else if (loggedIn === true && collectionPicker) {
+      setCollectionPicker(null);
+    } else if (loggedIn === true && searchOpen) {
+      setSearchOpen(false);
+    } else if (loggedIn === true && sidebarOpen) {
+      setSidebarOpen(false);
+    } else if (loggedIn === true && showMobilePreview) {
+      previewTabs.closeAll();
+    }
+  }, [
+    activeInstallGuide,
+    loggedIn,
+    aboutOpen,
+    collectionPicker,
+    searchOpen,
+    sidebarOpen,
+    showMobilePreview,
+    previewTabs,
+  ]);
+
+  useMobileBackHandler(isMobile, mobileBackLayerCount, handleMobileBack);
+
   const activeProgress = Array.from(progressMap.values());
 
   if (loggedIn === null) {
@@ -816,7 +870,18 @@ export default function App() {
   }
 
   if (!loggedIn) {
-    return <Login onLogin={login} />;
+    return (
+      <>
+        <Login
+          onLogin={login}
+          onInstallApp={pwaInstall.canOfferInstall ? handleInstallApp : undefined}
+        />
+        <PwaInstallGuideDialog
+          guide={activeInstallGuide}
+          onClose={() => setInstallGuideOpen(false)}
+        />
+      </>
+    );
   }
 
   // ── Sidebar content (shared between desktop inline & mobile drawer) ──
@@ -987,7 +1052,7 @@ export default function App() {
                 collapsed={collapsed}
                 onClick={() => navigate('audit')}
               />
-              {pwaInstall.canInstall && (
+              {pwaInstall.canOfferInstall && (
                 <SidebarNavButton
                   label="Install app"
                   Icon={IconDownload}
@@ -995,7 +1060,7 @@ export default function App() {
                   collapsed={collapsed}
                   onClick={() => {
                     if (isMobile) setSidebarOpen(false);
-                    void pwaInstall.promptInstall();
+                    handleInstallApp();
                   }}
                 />
               )}
@@ -1045,8 +1110,7 @@ export default function App() {
   );
 
   // ── Mobile file view: show list OR preview, not both ──
-  const showMobilePreview = isMobile && !!activeTab
-    && (view === 'files' || view === 'explorer' || view === 'collections');
+  // (`showMobilePreview` computed above alongside `useMobileBackHandler`.)
 
   return (
     <div style={styles.app}>
@@ -1527,8 +1591,22 @@ export default function App() {
             New version available (v{newVersion}). Reload to update.
           </div>
           <div style={styles.versionToastActions}>
-            <button onClick={handleReload} style={styles.versionToastReload}>Reload</button>
-            <button onClick={handleDismissVersion} style={styles.versionToastDismiss}>Dismiss</button>
+            <button
+              type="button"
+              onClick={handleReload}
+              disabled={reloadingUpdate}
+              style={styles.versionToastReload}
+            >
+              {reloadingUpdate ? 'Reloading…' : 'Reload'}
+            </button>
+            <button
+              type="button"
+              onClick={handleDismissVersion}
+              disabled={reloadingUpdate}
+              style={styles.versionToastDismiss}
+            >
+              Dismiss
+            </button>
           </div>
         </div>
       )}
@@ -1541,6 +1619,12 @@ export default function App() {
         healthError={healthError}
         isLikelyDev={isLikelyDev}
         onClose={handleCloseAbout}
+      />
+
+      {/* Manual Add to Home Screen guide (Android Firefox/OEM, in-app WebViews, iOS) */}
+      <PwaInstallGuideDialog
+        guide={activeInstallGuide}
+        onClose={() => setInstallGuideOpen(false)}
       />
     </div>
   );
@@ -1999,7 +2083,10 @@ const styles: Record<string, React.CSSProperties> = {
   mobilePreviewWrap: { flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0, minHeight: 0 },
   // ── Progress toasts ──
   progressToast: {
-    position: 'fixed', bottom: 16, right: 16, zIndex: 1000,
+    position: 'fixed',
+    bottom: 'max(16px, env(safe-area-inset-bottom, 0px))',
+    right: 'max(16px, env(safe-area-inset-right, 0px))',
+    zIndex: 1000,
     display: 'flex', flexDirection: 'column', gap: 6,
     maxWidth: 'calc(100vw - 32px)',
   },
@@ -2015,7 +2102,10 @@ const styles: Record<string, React.CSSProperties> = {
   progressBytes: { color: c.textMuted, fontFamily: font.mono },
   // ── Version toast ──
   versionToast: {
-    position: 'fixed', bottom: 16, left: 16, zIndex: 1000,
+    position: 'fixed',
+    bottom: 'max(16px, env(safe-area-inset-bottom, 0px))',
+    left: 'max(16px, env(safe-area-inset-left, 0px))',
+    zIndex: 1000,
     padding: '12px 16px', borderRadius: radius.lg,
     background: c.surface, border: `1px solid ${c.accent}`,
     boxShadow: shadow.lg,
@@ -2026,7 +2116,7 @@ const styles: Record<string, React.CSSProperties> = {
   versionToastActions: { display: 'flex', gap: 8 },
   versionToastReload: {
     padding: '6px 16px', borderRadius: radius.md, border: 'none',
-    background: c.accent, color: '#fff', cursor: 'pointer', fontSize: 12,
+    background: c.accent, color: c.onAccent, cursor: 'pointer', fontSize: 12,
     fontWeight: 500, transition: 'background 0.15s',
   },
   versionToastDismiss: {

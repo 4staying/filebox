@@ -9,7 +9,9 @@ vi.mock('../api/client', () => ({ eventsAccessUrl: vi.fn() }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 class FakeEventSource {
+  static CLOSED = 2;
   static instances: FakeEventSource[] = [];
+  readyState = 1;
   url: string;
   close = vi.fn();
   onopen: (() => void) | null = null;
@@ -248,5 +250,43 @@ describe('SSE dispatch', () => {
     latest().emit('agent_disconnected', '{"agent_id":"a"}');
     expect(isAgentOnline('a')).toBe(false);
     expect(observations).toEqual([true, false]);
+  });
+
+  it('reopens stale SSE after long background sleep and on online recovery, reminting expired tokens', async () => {
+    vi.mocked(eventsAccessUrl)
+      .mockResolvedValueOnce({ url: '/events?token=first', expiresInSec: 1800 })
+      .mockResolvedValueOnce({ url: '/events?token=second', expiresInSec: 1800 });
+    render([vi.fn()]);
+    await act(async () => {});
+    const first = latest();
+
+    // Brief 5s background switch should keep the live EventSource untouched.
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.setSystemTime(Date.now() + 5_000);
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await act(async () => {});
+    expect(first.close).not.toHaveBeenCalled();
+
+    // Long 60s background sleep forces a fresh socket (reusing still-valid token).
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.setSystemTime(Date.now() + 60_000);
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await act(async () => {});
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(FakeEventSource.instances).toHaveLength(2);
+    expect(eventsAccessUrl).toHaveBeenCalledTimes(1);
+
+    // Network `online` event after token expiry remints and reconnects.
+    const second = latest();
+    vi.setSystemTime(Date.now() + 1_800_000);
+    window.dispatchEvent(new Event('online'));
+    await act(async () => {});
+    expect(second.close).toHaveBeenCalledTimes(1);
+    expect(eventsAccessUrl).toHaveBeenCalledTimes(2);
+    expect(latest().url).toBe('/events?token=second');
   });
 });

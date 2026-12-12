@@ -336,3 +336,36 @@ export function IconDownload({ style }: SvgProps) {
     </Svg>
   );
 }
+
+/** iOS Share glyph (box with upward arrow) — used in the iOS install guide. */
+export function IconShareIos({ style }: SvgProps) {
+  return (
+    <Svg style={style}>
+      <path d="M8 10V2.5" />
+      <path d="M5 5.5L8 2.5l3 3" />
+      <path d="M4.5 6.5H3.5a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1h-1" />
+    </Svg>
+  );
+}
+
+/** Three vertical dots — Android browser menu glyph used in the install guide. */
+export function IconMoreVertical({ style }: SvgProps) {
+  return (
+    <Svg style={style}>
+      <circle cx="8" cy="3.5" r="1" fill="currentColor" stroke="none" />
+      <circle cx="8" cy="8" r="1" fill="currentColor" stroke="none" />
+      <circle cx="8" cy="12.5" r="1" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
+/** Open in external browser — used in the in-app WebView install guide. */
+export function IconOpenExternal({ style }: SvgProps) {
+  return (
+    <Svg style={style}>
+      <path d="M9.5 2.5h4v4" />
+      <path d="M13.5 2.5L7.5 8.5" />
+      <path d="M11.5 8.5v4a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h4" />
+    </Svg>
+  );
+}

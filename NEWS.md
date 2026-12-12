@@ -2,6 +2,17 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v3.5.7
+
+### Added
+- **Mobile PWA installability & cross-platform install guides** — add a security-hardened manifest (`icon-192.png`, `icon-512.png`, `icon-maskable-192.png`, `icon-maskable-512.png`, `apple-touch-icon.png`) and minimal offline-fallback Service Worker (`/sw.js` caching only `/offline.html`, never touching `/api/*`, `/ws/*`, `/_fwd/*`, or bundles). Surface native one-tap install prompts on supported browsers and tailored 2-step manual guides for Android Firefox, Chinese OEM/HarmonyOS browsers, WeChat/Feishu/DingTalk in-app WebViews, and iOS Safari.
+- **Edge-dockable port-forward `Back` button** — inject a closed-Shadow-DOM, CSP/Trusted-Types-safe draggable `Back` pill on top-level `/_fwd/*` pages with `no-referrer` return to `/`, vertical/horizontal safe-area avoidance, `blur`/`visibilitychange` drag cleanup, and DOM detachment self-healing.
+- **Android system Back gesture support** — intercept hardware/edge-swipe Back on mobile to close stacked overlays (dialogs, search sheet, sidebar drawer, full-screen preview) cleanly before exiting the PWA.
+
+### Fixed
+- **Stale cached frontend detection & reload** — compare `/api/health` against the build-time `package.json` version so cached PWA bundles detect newer Hubs immediately, revalidate `/` + SW registration before reloading, and auto-recover once from stale lazy-chunk `vite:preloadError` 404s.
+- **Mobile background & standalone resilience** — reopen stale half-open SSE connections after ≥45s background sleep or network recovery, refresh health on `online`, prevent Android pinch-zoom viewport collapse and iOS input auto-zoom, and serve mobile-friendly `Back to filebox` HTML error pages for document `403`/`404`/`502`/`504` responses on forwarded ports.
+
 ## v3.5.5
 
 ### Performance

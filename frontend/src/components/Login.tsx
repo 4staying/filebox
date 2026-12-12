@@ -13,11 +13,12 @@ interface Props {
     powId: string,
     powNonce: string,
   ) => Promise<boolean>;
+  onInstallApp?: () => void;
 }
 
 type VerificationStatus = 'loading' | 'solving' | 'ready' | 'error';
 
-export function Login({ onLogin }: Props) {
+export function Login({ onLogin, onInstallApp }: Props) {
   const isMobile = useIsMobile();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -192,6 +193,7 @@ export function Login({ onLogin }: Props) {
                 onBlur={() => setFocused(null)}
                 style={{
                   ...styles.input,
+                  ...(isMobile ? styles.inputMobile : null),
                   ...(focused === 'user' ? styles.inputFocus : null),
                   ...(error ? styles.inputError : null),
                 }}
@@ -217,6 +219,7 @@ export function Login({ onLogin }: Props) {
                   style={{
                     ...styles.input,
                     ...styles.passwordInput,
+                    ...(isMobile ? styles.inputMobile : null),
                     ...(focused === 'pass' ? styles.inputFocus : null),
                     ...(error ? styles.inputError : null),
                   }}
@@ -316,6 +319,18 @@ export function Login({ onLogin }: Props) {
 
         <p style={styles.footerNote}>
           Read-only remote file browser
+          {onInstallApp && (
+            <>
+              {' · '}
+              <button
+                type="button"
+                onClick={onInstallApp}
+                style={styles.installLink}
+              >
+                Install app
+              </button>
+            </>
+          )}
         </p>
       </div>
     </div>
@@ -330,7 +345,10 @@ const styles: Record<string, React.CSSProperties> = {
     justifyContent: 'center',
     height: '100%',
     minHeight: '100%',
-    padding: 24,
+    paddingTop: 'max(24px, env(safe-area-inset-top, 0px))',
+    paddingRight: 'max(24px, env(safe-area-inset-right, 0px))',
+    paddingBottom: 'max(24px, env(safe-area-inset-bottom, 0px))',
+    paddingLeft: 'max(24px, env(safe-area-inset-left, 0px))',
     boxSizing: 'border-box',
     background: c.bgSubtle,
     fontFamily: font.sans,
@@ -444,6 +462,10 @@ const styles: Record<string, React.CSSProperties> = {
     boxSizing: 'border-box',
     transition: 'border-color 0.12s, box-shadow 0.12s',
     lineHeight: 1.35,
+  },
+  // 16px prevents iOS Safari / standalone PWA from auto-zooming on input focus.
+  inputMobile: {
+    fontSize: 16,
   },
   inputFocus: {
     borderColor: c.accent,
@@ -607,5 +629,15 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 12,
     color: c.textMuted,
     letterSpacing: '-0.01em',
+  },
+  installLink: {
+    border: 'none',
+    background: 'transparent',
+    padding: 0,
+    color: c.accent,
+    fontSize: 12,
+    fontWeight: 500,
+    fontFamily: font.sans,
+    cursor: 'pointer',
   },
 };

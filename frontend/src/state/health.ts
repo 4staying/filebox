@@ -70,7 +70,7 @@ export function useHealth(enabled: boolean, intervalMs = 5000) {
     // Start polling
     intervalRef.current = setInterval(refresh, intervalMs);
 
-    // Refresh promptly when returning from mobile background / bfcache.
+    // Refresh promptly when returning from mobile background / bfcache / offline.
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         void refresh();
@@ -81,12 +81,17 @@ export function useHealth(enabled: boolean, intervalMs = 5000) {
         void refresh();
       }
     };
+    const onOnline = () => {
+      void refresh();
+    };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('online', onOnline);
 
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('online', onOnline);
       if (intervalRef.current) {
         clearInterval(intervalRef.current);
         intervalRef.current = null;
