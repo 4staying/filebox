@@ -160,10 +160,6 @@ pub struct Capabilities {
     /// the folder could not be initialized.
     #[serde(default)]
     pub temp_upload: bool,
-    /// AI agent feature information. `None` identifies an Agent predating the
-    /// feature; `available` reflects effective enablement and backend presence.
-    #[serde(default)]
-    pub ai_agents: Option<AiAgentsCapability>,
     /// Whether this agent supports compact binary WebSocket `FileChunk` frames
     /// (with opportunistic zstd compression) when requested via
     /// `FileReadRequest { binary: true }`. Defaults to `false` for rolling
@@ -175,68 +171,6 @@ pub struct Capabilities {
     /// forwarding. Defaults to `false` for rolling upgrades.
     #[serde(default)]
     pub tunnel_mux: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AiAgentsCapability {
-    pub available: bool,
-    pub backend: Option<String>,
-    pub version: Option<String>,
-    #[serde(default)]
-    pub backends: Vec<AiAgentBackendInfo>,
-    pub settings: AiAgentSettings,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AiAgentFeatures {
-    #[serde(default = "default_true")]
-    pub prompt_wait: bool,
-    /// Bottom reads are mandatory for every backend.
-    #[serde(default = "default_true")]
-    pub read_visible: bool,
-    #[serde(default)]
-    pub read_ansi: bool,
-    /// `None` allows the full Filebox key allowlist.
-    #[serde(default)]
-    pub keys: Option<Vec<String>>,
-    #[serde(default = "default_true")]
-    pub status_detection: bool,
-}
-
-impl Default for AiAgentFeatures {
-    fn default() -> Self {
-        Self {
-            prompt_wait: true,
-            read_visible: true,
-            read_ansi: false,
-            keys: None,
-            status_detection: true,
-        }
-    }
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AiAgentBackendInfo {
-    pub kind: String,
-    pub version: String,
-    #[serde(default)]
-    pub features: AiAgentFeatures,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AiAgentSettings {
-    pub enabled: bool,
-    /// `Some` when FILEBOX_AGENT_AI_AGENTS_ENABLED is set or invalid.
-    #[serde(default)]
-    pub environment_override: Option<bool>,
-    #[serde(default)]
-    pub backend: Option<String>,
-    #[serde(default)]
-    pub backend_environment_override: Option<String>,
 }
 
 impl Default for Capabilities {
@@ -260,7 +194,6 @@ impl Default for Capabilities {
             office_max_pdf_bytes: None,
             office_timeout_secs: None,
             temp_upload: false,
-            ai_agents: None,
             binary_file_chunks: false,
             tunnel_mux: false,
         }
@@ -503,7 +436,6 @@ mod tests {
             !caps.office_pdf_preview,
             "office_pdf_preview must default to false (legacy-detection sentinel)"
         );
-        assert!(caps.ai_agents.is_none());
     }
 
     #[test]
@@ -524,7 +456,6 @@ mod tests {
         let caps: Capabilities = serde_json::from_str(legacy_json).unwrap();
         assert!(!caps.pinned_folders);
         assert!(!caps.office_pdf_preview);
-        assert!(caps.ai_agents.is_none());
         assert!(caps.fs_list);
     }
 

@@ -27,7 +27,7 @@ Browser ──HTTPS──▶ Hub ◀──WSS (outbound)── Agent ──▶ l
 
 ## Core Architecture
 
-Workspace crates (`Cargo.toml`): `protocol` (shared WS/JSON/binary wire types), `hub` (Axum + Tokio), `agent` (outbound WSS + local FS/sysinfo), `updater` (`--init-config`, `--update`), and `llm` (dormant, retained for AI Agents). Frontend lives in `frontend/` (React + TypeScript + Vite).
+Workspace crates (`Cargo.toml`): `protocol` (shared WS/JSON/binary wire types), `hub` (Axum + Tokio), `agent` (outbound WSS + local FS/sysinfo), and `updater` (`--init-config`, `--update`). Frontend lives in `frontend/` (React + TypeScript + Vite).
 
 ### 1. Connectivity, Streaming & Caching
 
@@ -72,10 +72,6 @@ Re-read `crates/agent/src/connection/` and `crates/hub/src/{ws/,agent_registry.r
 - **Temp Upload (Transfer)**: the Agent's **only** file-write path (`crates/agent/src/temp_store.rs`). Single-component filenames only, `O_NOFOLLOW` staging, atomic no-clobber `hard_link`, 0700/0600 perms, per-file & total quotas, never exposed as a browseable root.
 - **Web Port Forwarding (`/_fwd/<agent>/<port>/`)**: loopback-only (`127.0.0.1`, then `::1`) over muxed data tunnels (`tunnel_mux`), gated by `capabilities.port_forward` (`FILEBOX_AGENT_PORT_FORWARD=off` kill switch) and Agent-local `trusted_ports` / `FILEBOX_AGENT_TRUSTED_PORTS` (deny-all when empty; never advertised to Hub). Forwarded apps share the Hub origin — **trusted apps only**.
 - **Out of scope**: general file writes/deletes, remote desktop, remote terminal (removed), arbitrary TCP/LAN proxying, WebDAV/sync, multi-tenant RBAC.
-
-## Dormant Feature: AI Agents (Disabled, Code Retained)
-
-Herdr TUI (`herdr`) and herdr-core (`hc`) integration (plus `crates/llm` / prompt review / `--init-llm`) is **disabled end-to-end** so users and the frontend have zero awareness of it. **Keep all retained code, tests, and `docs/{herdr-*,hc-compatibility,llm-providers}.md` intact — do not delete or re-expose without sign-off.** Compile-time switches (all `false`): `frontend/src/lib/features.ts` (`AI_AGENTS_ENABLED`), `crates/hub/src/ai_agents_proxy.rs` (`AI_AGENTS_FEATURE_ENABLED`), `crates/updater/src/lib.rs` (`INIT_LLM_ENABLED`), and `crates/agent/src/ai_agents/mod.rs` (`AI_AGENTS_FEATURE_ENABLED`).
 
 ## Build & Local Dev
 

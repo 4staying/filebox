@@ -36,12 +36,7 @@
 
 ## v3.0.0 新截图 / New screenshots
 
-AI Agents 使用合成 Herdr CLI 输出；15/15c 仅覆盖显示的审核状态为 on / deepseek-flash，不发送提示。 / AI Agents uses synthetic Herdr CLI output; 15/15c override only the displayed review state to on / deepseek-flash, without sending prompts.
-
 | 文件 / File | 内容 / Content |
 |------|------|
 | 07b-about-licenses.png | 第三方许可证浏览器 / Third-party licenses browser |
 | 08j-preview-math.png | Markdown 数学公式 / Markdown math |
-| 15-ai-agents.png | 桌面列表与详情 / Desktop list and detail |
-| 15b-ai-agents-settings.png | Agent Settings 的 AI Agents 区域 / AI Agents section |
-| 15c-ai-agents-mobile.png | 手机 AI Agents / Mobile AI Agents |

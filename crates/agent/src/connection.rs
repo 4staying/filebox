@@ -416,7 +416,7 @@ pub async fn run_connection_loop(config: &AgentConfig) {
         return;
     }
 
-    let mut runtime = AgentRuntime::new(config).await;
+    let mut runtime = AgentRuntime::new(config);
 
     tracing::info!(
         "Agent ID: {}, data dir: {:?}",

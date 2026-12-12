@@ -12,7 +12,6 @@ mod connection;
 mod content_cache;
 mod dir_cache;
 mod fs;
-mod ai_agents;
 mod office_convert;
 mod resources;
 mod search;
@@ -49,10 +48,6 @@ async fn run() {
                 std::process::exit(1);
             }
             return;
-        }
-        Ok(filebox_updater::UpdateCommand::InitLlm(_)) => {
-            eprintln!("[agent] --init-llm is only available for hub");
-            std::process::exit(2);
         }
         Ok(filebox_updater::UpdateCommand::Update(request)) => {
             match filebox_updater::run_update(filebox_updater::Product::Agent, request).await {

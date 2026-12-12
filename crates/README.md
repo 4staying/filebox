@@ -1,6 +1,6 @@
 # crates/ — Rust Workspace
 
-filebox's backend is a Cargo workspace of five crates. Agents dial out to the Hub over WSS; browsers talk only to the Hub over HTTPS.
+filebox's backend is a Cargo workspace of four crates. Agents dial out to the Hub over WSS; browsers talk only to the Hub over HTTPS.
 
 ```text
 Browser ──HTTPS──▶ Hub (ServeDir + HTTP/SSE + WS) ◀──WSS (outbound)── Agent ──▶ local FS + sysinfo
@@ -16,11 +16,10 @@ For top-level product focus, hard rules, and invariants, see root [`CLAUDE.md`](
 | [`hub/`](hub/) | `filebox-hub` | binary `hub` | Auth, agent registry, HTTP/SSE API, file/search/office/temp/fwd proxies, static UI |
 | [`agent/`](agent/) | `filebox-agent` | binary `agent` | Outbound WSS client; read-only FS, caches, search, sysinfo, Office convert, temp upload, loopback fwd |
 | [`updater/`](updater/) | `filebox-updater` | library | Shared `--init-config` / `--update` CLI helpers |
-| [`llm/`](llm/) | `filebox-llm` | library | Dormant (retained for disabled AI Agents subsystem; see [`CLAUDE.md`](../CLAUDE.md)) |
 
 ## `protocol` — Shared Wire Contract
 
-I/O-free shared types: `message.rs` (tagged `HubMessage` / `AgentMessage` enums), `binary_chunk.rs` (compact binary `FileChunk` frames + zstd), `resources.rs` (roots, pins, collections, revisions, `Capabilities`, `TempRootInfo`), `search.rs`, `denylist.rs`, `temp.rs`, `forwards.rs`, `tunnel.rs`, `tunnel_mux.rs`, and `ai_agents.rs` (dormant).
+I/O-free shared types: `message.rs` (tagged `HubMessage` / `AgentMessage` enums), `binary_chunk.rs` (compact binary `FileChunk` frames + zstd), `resources.rs` (roots, pins, collections, revisions, `Capabilities`, `TempRootInfo`), `search.rs`, `denylist.rs`, `temp.rs`, `forwards.rs`, `tunnel.rs`, and `tunnel_mux.rs`.
 
 Active capability flags: `pinned_folders`, `collections`, `workspace_search`, `office_pdf_preview`, `temp_upload`, `port_forward`, `tunnel_mux`, `binary_file_chunks`. Vestigial flags (`image_preview`, `pdf_preview`, `serve_dir`) default `false` and are not gated on.
 
@@ -65,7 +64,6 @@ Outbound-only Tokio process (2 async workers + dedicated blocking I/O pools) tha
 Key invariants:
 - Receive loop reserves two control reply slots before accepting requests so `Updated` always precedes `Applied`. Business handlers never block the WS read/write loops.
 - Every FS/search request enforces: resolve root → normalize/canonicalize → verify inside root → reject symlink escape → denylist → open read-only.
-- Dormant AI Agents modules (`hub/src/{ai_agents_proxy,prompt_review,llm_wizard}.rs`, `agent/src/ai_agents/`, `agent/src/connection/ai_agents.rs`) are retained in-tree but disabled by compile-time flags (`false`); see [`CLAUDE.md`](../CLAUDE.md).
 
 ## `updater` — CLI Helpers
 

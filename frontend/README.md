@@ -18,7 +18,6 @@ For hard rules and cross-stack invariants, see root [`CLAUDE.md`](../CLAUDE.md).
 - Custom 16×16 SVG icons in `src/components/icons.tsx` — **no emojis**.
 - **Aesthetics & compactness first**: keep buttons, inputs, and panels compact and refined on both desktop and mobile (do not inflate hit areas).
 - Vite `manualChunks` splits only `react`, `markdown`, and `tiff`. **Never** add Monaco to `manualChunks` — keep it behind `TextPreview`'s `React.lazy()` import.
-- Dormant AI Agents files (`AiAgents*`, `useAiAgentAttention`, `aiAgent*`) are retained in-tree behind `AI_AGENTS_ENABLED = false` in `src/lib/features.ts`; do not expose them.
 
 ## Development & Build
 

@@ -2,8 +2,8 @@
  * Capture screenshots from a locally hosted real Hub+Agent (not the Pages demo mock).
  * Prerequisites: Hub on http://localhost:3000, agent online, roots seeded.
  * Usage: node scripts/capture-real-screenshots.mjs
- * Requires puppeteer-core and Playwright (PUPPETEER_PATH / PLAYWRIGHT_PATH
- * may point to external installs). CHROME_PATH selects a local Chrome binary.
+ * Requires puppeteer-core (PUPPETEER_PATH may point to an external install).
+ * CHROME_PATH selects a local Chrome binary.
  * Then run scripts/capture-tabs.mjs: it re-captures 08d-preview-pdf.png cleanly and adds the
  * multi-tab shots + homepage hero.
  */
@@ -104,39 +104,6 @@ async function closePreviews(page) {
     await page.click('button[title="Close (Esc)"]')
     await sleep(150)
   }
-}
-
-async function captureAiAgents(browser, page) {
-  const require = createRequire(import.meta.url)
-  const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright')
-  const client = await chromium.connectOverCDP(browser.wsEndpoint())
-  const aiPage = client.contexts()[0].pages().find((p) => p.url() === page.url())
-  // Dev mode has no review provider. Change only the displayed review state,
-  // never send a prompt or bypass the live Hub's actual review policy.
-  await aiPage.route('**/api/agents/*/ai-agents', async (route) => {
-    const response = await route.fetch()
-    const body = await response.json()
-    if (route.request().postDataJSON()?.op === 'status') {
-      body.prompt_review = { state: 'on', model: 'deepseek-flash' }
-    }
-    await route.fulfill({ response, json: body })
-  })
-  await aiPage.locator('button[title="AI Agents"]').click()
-  await aiPage.getByRole('button', { name: 'assay-analysis', exact: false }).first().click()
-  await aiPage.getByLabel('Output from assay-analysis', { exact: true }).waitFor()
-  await aiPage.getByText('Reviewed by deepseek-flash', { exact: true }).waitFor()
-  await aiPage.getByLabel('Prompt for assay-analysis', { exact: true }).fill('Summarize the borderline batches and suggest a repeat-measurement plan.')
-  await sleep(1200)
-  await shot(page, '15-ai-agents.png')
-  await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2 })
-  const closeMenu = aiPage.getByRole('button', { name: 'Close menu', exact: true })
-  if (await closeMenu.isVisible()) await closeMenu.click()
-  await aiPage.getByRole('dialog', { name: 'Navigation', exact: true }).waitFor({ state: 'hidden' })
-  await sleep(1200)
-  await shot(page, '15c-ai-agents-mobile.png')
-  await aiPage.unroute('**/api/agents/*/ai-agents')
-  await client.close()
-  await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 2 })
 }
 
 async function main() {
@@ -388,15 +355,6 @@ async function main() {
   await clickNav(page, 'Settings')
   await sleep(1000)
   await shot(page, '11-settings.png')
-  const hasCodingAgents = await page.evaluate(() => {
-    const h = [...document.querySelectorAll('h3')].find((e) => e.textContent === 'Coding agents')
-    if (h) h.scrollIntoView({ block: 'center' })
-    return Boolean(h)
-  })
-  if (hasCodingAgents) {
-    await sleep(400)
-    await shot(page, '15b-ai-agents-settings.png')
-  }
   // scroll to Add root
   await page.evaluate(() => {
     const t = [...document.querySelectorAll('h4,h3')].find((e) => e.textContent?.includes('Add root'))
@@ -482,20 +440,12 @@ async function main() {
     if (name.endsWith('.md')) await page.waitForSelector('.katex-display')
     await shot(page, file)
   }
-  const hasAiAgents = await page.evaluate(() =>
-    [...document.querySelectorAll('button')].some((b) => b.getAttribute('title') === 'AI Agents'))
-  if (hasAiAgents) {
-    await captureAiAgents(browser, page)
-  } else {
-    console.log('AI Agents nav disabled; skipping 15-* shots')
-  }
 
   // Manifest
   const { readdir, stat } = await import('node:fs/promises')
   const files = (await readdir(outDir)).filter((f) => f.endsWith('.png') || f.endsWith('.webp')).sort()
   const lines = ['# Real Hub+Agent screenshots / 真实 Hub + Agent 截图', '',
     `Source / 来源: ${baseUrl} (v3.5.7, FILEBOX_DEV_MODE local).`,
-    'AI Agents uses synthetic Herdr CLI output; shots 15/15c override only the displayed review state to on / deepseek-flash. / AI Agents 使用合成 CLI 输出；15/15c 仅覆盖显示的审核状态。',
     '', '| File / 文件 | Bytes / 字节 |', '|------|------|']
   for (const f of files) {
     const st = await stat(path.join(outDir, f))

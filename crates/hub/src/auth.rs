@@ -320,9 +320,6 @@ mod tests {
 
     fn make_store(users: Vec<(&str, &str)>, agent_hash: &str) -> SessionStore {
         let config = HubConfig {
-            prompt_review_mode: crate::prompt_review::ReviewMode::Mandatory,
-            prompt_review: None,
-            llm_providers: Default::default(),
             listen_addr: "0.0.0.0:3000".parse().unwrap(),
             agent_token_hash: agent_hash.to_string(),
             users: users

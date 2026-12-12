@@ -3,7 +3,6 @@ use super::*;
 fn store() -> SessionStore {
     SessionStore::from_config(&crate::config::HubConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(), agent_token_hash: "fake".into(), users: vec![],
-        prompt_review_mode: crate::prompt_review::ReviewMode::Mandatory, prompt_review: None, llm_providers: Default::default(),
     })
 }
 

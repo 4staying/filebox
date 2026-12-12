@@ -1,9 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::collections::BTreeMap;
 
 use base64::Engine;
-use filebox_llm::ProviderConfig;
 use filebox_updater::{
     ensure_output_available, prompt_confirmed_secret, prompt_line, prompt_nonempty_secret,
     prompt_yes_no, write_private_file,
@@ -21,33 +19,10 @@ pub struct UserConfig {
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct HubConfig {
-    #[serde(skip)]
-    pub prompt_review_mode: crate::prompt_review::ReviewMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_review: Option<PromptReviewConfig>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub llm_providers: BTreeMap<String, ProviderConfig>,
     #[serde(default = "default_listen_addr")]
     pub listen_addr: SocketAddr,
     pub agent_token_hash: String,
     pub users: Vec<UserConfig>,
-}
-
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
-#[serde(untagged)]
-pub enum PromptReviewConfig {
-    Provider(ProviderRef),
-    Inline(ProviderConfig),
-}
-
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProviderRef {
-    pub provider: String,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub timeout_secs: Option<u64>,
 }
 
 fn default_listen_addr() -> SocketAddr {
@@ -94,20 +69,6 @@ impl HubConfig {
     }
 
     pub fn load() -> Self {
-        let prompt_review_mode = if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
-            let (mode, invalid_mode) = crate::prompt_review::review_mode(
-                std::env::var("FILEBOX_HUB_PROMPT_REVIEW_ENABLED").ok().as_deref(),
-            );
-            if invalid_mode {
-                tracing::warn!("Invalid FILEBOX_HUB_PROMPT_REVIEW_ENABLED; prompt review remains mandatory");
-            }
-            if mode == crate::prompt_review::ReviewMode::Disabled {
-                tracing::warn!("prompt review: disabled at startup by FILEBOX_HUB_PROMPT_REVIEW_ENABLED; AI agent prompts will relay without review");
-            }
-            mode
-        } else {
-            crate::prompt_review::ReviewMode::Disabled
-        };
         let path = resolve_config_path();
         if !path.exists() {
             let dev_mode = std::env::var("FILEBOX_DEV_MODE")
@@ -124,14 +85,8 @@ impl HubConfig {
             eprintln!("[hub] WARNING: FILEBOX_DEV_MODE=1 — using insecure dev defaults");
             eprintln!("[hub] WARNING: binding to 127.0.0.1 only — NOT for production");
             eprintln!("[hub] WARNING: dev credentials: admin / dev-password, agent token: dev-token");
-            if prompt_review_mode == crate::prompt_review::ReviewMode::Mandatory {
-                tracing::info!("prompt review: not configured; AI agent prompts are disabled");
-            }
 
             return Self {
-                prompt_review_mode,
-                prompt_review: None,
-                llm_providers: BTreeMap::new(),
                 listen_addr: std::env::var("FILEBOX_LISTEN_ADDR")
                     .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
                     .parse()
@@ -147,36 +102,10 @@ impl HubConfig {
         let contents = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("Failed to read config file '{}': {}", path.display(), e));
 
-        let mut value: serde_json::Value = serde_json::from_str(&contents)
+        let value: serde_json::Value = serde_json::from_str(&contents)
             .unwrap_or_else(|e| panic!("Failed to parse config file '{}': invalid JSON at line {}, column {}", path.display(), e.line(), e.column()));
-        if prompt_review_mode == crate::prompt_review::ReviewMode::Disabled {
-            if let Some(object) = value.as_object_mut() { object.remove("prompt_review"); }
-        }
         let mut config: HubConfig = serde_json::from_value(value)
             .unwrap_or_else(|_| panic!("Failed to parse config file '{}': invalid Hub configuration fields", path.display()));
-        if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
-            for name in config.llm_providers.keys() {
-                validate_provider_name(name).unwrap_or_else(|error| panic!("prompt review: {error}"));
-            }
-        }
-        config.prompt_review_mode = prompt_review_mode;
-        if prompt_review_mode == crate::prompt_review::ReviewMode::Disabled {
-            config.prompt_review = None;
-        } else if let Some(provider_name) = config
-            .resolve_prompt_review()
-            .unwrap_or_else(|error| panic!("prompt review: {error}"))
-        {
-            if let Some(PromptReviewConfig::Inline(review)) = config.prompt_review.as_ref() {
-                tracing::info!(
-                    "prompt review: enabled, provider {}, protocol {}, model {}",
-                    provider_name,
-                    review.protocol.as_str(),
-                    review.model
-                );
-            }
-        } else {
-            tracing::info!("prompt review: not configured; AI agent prompts are disabled");
-        }
 
         // Allow env override for listen address
         if let Ok(addr) = std::env::var("FILEBOX_LISTEN_ADDR") {
@@ -191,56 +120,6 @@ impl HubConfig {
         }
 
         config
-    }
-
-    pub fn resolve_prompt_review(&mut self) -> Result<Option<String>, String> {
-        for name in self.llm_providers.keys() {
-            validate_provider_name(name)?;
-        }
-        let Some(prompt_review) = self.prompt_review.take() else {
-            return Ok(None);
-        };
-        match prompt_review {
-            PromptReviewConfig::Inline(mut provider) => {
-                provider.validate().map_err(str::to_owned)?;
-                provider.timeout_secs = provider.timeout_secs.clamp(1, 60);
-                self.prompt_review = Some(PromptReviewConfig::Inline(provider));
-                Ok(Some("inline".into()))
-            }
-            PromptReviewConfig::Provider(reference) => {
-                validate_provider_name(&reference.provider)?;
-                let mut provider = self
-                    .llm_providers
-                    .get(&reference.provider)
-                    .cloned()
-                    .ok_or_else(|| format!("unknown llm provider '{}'", reference.provider))?;
-                if let Some(model) = reference.model {
-                    provider.model = model;
-                }
-                if let Some(timeout_secs) = reference.timeout_secs {
-                    provider.timeout_secs = timeout_secs;
-                }
-                provider.validate().map_err(str::to_owned)?;
-                provider.timeout_secs = provider.timeout_secs.clamp(1, 60);
-                self.prompt_review = Some(PromptReviewConfig::Inline(provider));
-                Ok(Some(reference.provider))
-            }
-        }
-    }
-}
-
-fn validate_provider_name(name: &str) -> Result<(), String> {
-    let mut chars = name.chars();
-    let valid_first = chars
-        .next()
-        .is_some_and(|character| character.is_ascii_alphanumeric());
-    let valid_rest = chars.all(|character| {
-        character.is_ascii_alphanumeric() || character == '_' || character == '-'
-    });
-    if valid_first && valid_rest && name.len() <= 64 {
-        Ok(())
-    } else {
-        Err(format!("invalid llm provider name '{name}'"))
     }
 }
 
@@ -296,9 +175,6 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
     eprintln!("Admin username: {username}");
     eprintln!("Agent token (save this; it is shown only now): {agent_token}");
     eprintln!("Use the same token when running `agent --init-config`.");
-    if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
-        eprintln!("Run `hub --init-llm` to configure an LLM provider (AI Agents prompts require one).");
-    }
     Ok(())
 }
 
@@ -314,9 +190,6 @@ fn build_generated_config(
     let agent_token_hash = bcrypt::hash(agent_token, bcrypt_cost)
         .map_err(|error| format!("failed to hash agent token: {error}"))?;
     Ok(HubConfig {
-        prompt_review_mode: crate::prompt_review::ReviewMode::Mandatory,
-        prompt_review: None,
-        llm_providers: BTreeMap::new(),
         listen_addr,
         agent_token_hash,
         users: vec![UserConfig {
@@ -335,18 +208,6 @@ fn random_agent_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn test_provider() -> ProviderConfig {
-        ProviderConfig {
-            protocol: filebox_llm::Protocol::ChatCompletions,
-            base_url: "https://api.deepseek.com".into(),
-            model: "deepseek-flash".into(),
-            api_key: Some("test-key".into()),
-            api_key_env: None,
-            timeout_secs: 20,
-            path: None,
-        }
-    }
 
     #[test]
     fn default_listen_addr_binds_to_all_interfaces_port_3000() {
@@ -458,95 +319,5 @@ mod tests {
         assert!(first
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'));
-    }
-
-    #[test]
-    fn provider_reference_resolves_overrides_and_clamps_review_timeout() {
-        let mut config: HubConfig = serde_json::from_value(serde_json::json!({
-            "prompt_review": {
-                "provider": "deepseek",
-                "model": "review-model",
-                "timeout_secs": 120
-            },
-            "llm_providers": {
-                "deepseek": {
-                    "protocol": "chat_completions",
-                    "base_url": "https://api.deepseek.com",
-                    "model": "deepseek-flash",
-                    "api_key": "test-key"
-                }
-            },
-            "agent_token_hash": "hash",
-            "users": []
-        }))
-        .unwrap();
-
-        assert_eq!(
-            config.resolve_prompt_review().unwrap().as_deref(),
-            Some("deepseek")
-        );
-        let Some(PromptReviewConfig::Inline(provider)) = config.prompt_review else {
-            panic!("provider reference must resolve to inline config");
-        };
-        assert_eq!(provider.model, "review-model");
-        assert_eq!(provider.timeout_secs, 60);
-    }
-
-    #[test]
-    fn provider_reference_rejects_unknown_name() {
-        let mut config = HubConfig {
-            prompt_review_mode: crate::prompt_review::ReviewMode::Mandatory,
-            prompt_review: Some(PromptReviewConfig::Provider(ProviderRef {
-                provider: "missing".into(),
-                model: None,
-                timeout_secs: None,
-            })),
-            llm_providers: BTreeMap::new(),
-            listen_addr: default_listen_addr(),
-            agent_token_hash: "hash".into(),
-            users: vec![],
-        };
-        assert_eq!(
-            config.resolve_prompt_review().unwrap_err(),
-            "unknown llm provider 'missing'"
-        );
-    }
-
-    #[test]
-    fn invalid_provider_name_is_rejected_at_resolution() {
-        let mut config = HubConfig {
-            prompt_review_mode: crate::prompt_review::ReviewMode::Mandatory,
-            prompt_review: None,
-            llm_providers: BTreeMap::from([("bad.name".into(), test_provider())]),
-            listen_addr: default_listen_addr(),
-            agent_token_hash: "hash".into(),
-            users: vec![],
-        };
-        assert_eq!(
-            config.resolve_prompt_review().unwrap_err(),
-            "invalid llm provider name 'bad.name'"
-        );
-    }
-
-    #[test]
-    fn legacy_inline_prompt_review_remains_valid_and_is_clamped() {
-        let mut provider = test_provider();
-        provider.timeout_secs = 90;
-        let mut config = HubConfig {
-            prompt_review_mode: crate::prompt_review::ReviewMode::Mandatory,
-            prompt_review: Some(PromptReviewConfig::Inline(provider)),
-            llm_providers: BTreeMap::new(),
-            listen_addr: default_listen_addr(),
-            agent_token_hash: "hash".into(),
-            users: vec![],
-        };
-        assert_eq!(
-            config.resolve_prompt_review().unwrap().as_deref(),
-            Some("inline")
-        );
-        assert!(matches!(
-            config.prompt_review,
-            Some(PromptReviewConfig::Inline(provider)) if provider.timeout_secs == 60
-        ));
     }
 }

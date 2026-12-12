@@ -207,9 +207,6 @@ class SseManager {
     es.addEventListener('forwards_updated', (e) => {
       this.dispatch('forwards_updated', e.data);
     });
-    es.addEventListener('ai_agent_settings_updated', (e) => {
-      this.dispatch('ai_agent_settings_updated', e.data);
-    });
     es.addEventListener('progress', (e) => {
       this.dispatch('progress', e.data);
     });

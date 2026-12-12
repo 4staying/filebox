@@ -116,7 +116,6 @@ export default defineConfig({
   cleanUrls: true,
   lastUpdated: true,
   ignoreDeadLinks: false,
-  srcExclude: ['**/ai-agents.md', '**/llm-review.md'],
   head: [
     ['link', { rel: 'icon', href: '/filebox/filebox-whale-logo.png', type: 'image/png' }],
     ['meta', { name: 'theme-color', content: '#2563eb' }],

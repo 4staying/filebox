@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/protocol",
-    "crates/llm",
     "crates/updater",
     "crates/hub",
     "crates/agent",
@@ -26,7 +25,6 @@ rusqlite = { version = "0.35", features = ["bundled"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 filebox-protocol = { path = "crates/protocol" }
-filebox-llm = { path = "crates/llm" }
 rand = "0.9"
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"

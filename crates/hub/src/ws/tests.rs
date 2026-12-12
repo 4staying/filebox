@@ -62,9 +62,6 @@ fn reconcile_roots_keeps_desired_path_when_name_unknown_to_agent() {
 
 fn test_state() -> AppState {
     AppState::new(&crate::config::HubConfig {
-            prompt_review_mode: crate::prompt_review::ReviewMode::Mandatory,
-            prompt_review: None,
-            llm_providers: Default::default(),
         listen_addr: "127.0.0.1:0".parse().unwrap(),
         agent_token_hash: "not-a-hash".into(), users: vec![],
     }, false)
@@ -447,9 +444,6 @@ async fn auth_admission_does_not_hold_registry_lock() {
 
 async fn test_server() -> (AppState, String, tokio::task::JoinHandle<()>) {
     let state = AppState::new(&crate::config::HubConfig {
-            prompt_review_mode: crate::prompt_review::ReviewMode::Mandatory,
-            prompt_review: None,
-            llm_providers: Default::default(),
         listen_addr: "127.0.0.1:0".parse().unwrap(),
         agent_token_hash: bcrypt::hash("test-token", 4).unwrap(), users: vec![],
     }, false);
@@ -558,157 +552,4 @@ async fn old_collection_ack_and_rejection_keep_a_newer_queued_edit() {
     let agent = inner.agents.get("agent").unwrap();
     assert_eq!(agent.pending_collections_update.as_ref().unwrap().collections, latest);
     assert!(agent.collections.is_empty(), "an unsent edit must not become the applied mirror");
-}
-
-#[tokio::test]
-async fn ai_agents_updates_mirror_current_state_and_emit_sse_without_waiter() {
-    let state = test_state();
-    let (context, _) = install(&state).await;
-    let settings = filebox_protocol::resources::AiAgentsCapability {
-        available: false,
-        backend: None,
-        version: None,
-        backends: vec![],
-        settings: filebox_protocol::resources::AiAgentSettings { enabled: true, environment_override: None, backend: None, backend_environment_override: None },
-    };
-    updates::dispatch(
-        &context,
-        AgentMessage::AiAgentSettingsApplied {
-            req_id: "disconnected-caller".into(),
-            ai_agents: settings.clone(),
-            error: None,
-        },
-    )
-    .await;
-
-    let inner = state.inner.read().await;
-    let agent = inner.agents.get("agent").unwrap();
-    assert!(agent.capabilities.ai_agents.as_ref().unwrap().settings.enabled);
-    assert!(!agent.capabilities.ai_agents.as_ref().unwrap().available);
-    assert_eq!(
-        agent.to_info().capabilities.ai_agents,
-        crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED.then_some(settings)
-    );
-    let history = inner.sse_history.read().await;
-    if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
-        let event = history.back().unwrap();
-        assert_eq!(event.event, "ai_agent_settings_updated");
-        assert_eq!(event.data["agent_id"], "agent");
-    } else {
-        assert!(!history.iter().any(|event| event.event == "ai_agent_settings_updated"));
-    }
-}
-
-#[tokio::test]
-async fn stale_generation_ai_agents_cannot_update_mirror_or_emit_sse() {
-    let state = test_state();
-    let (old, _) = install(&state).await;
-    let (current, _) = install(&state).await;
-    let events_before = state.inner.read().await.sse_history.read().await.len();
-    updates::dispatch(
-        &old,
-        AgentMessage::AiAgentSettingsApplied {
-            req_id: "stale".into(),
-            ai_agents: filebox_protocol::resources::AiAgentsCapability {
-                available: false,
-                backend: None,
-                version: None,
-                backends: vec![],
-                settings: filebox_protocol::resources::AiAgentSettings { enabled: false, environment_override: Some(false), backend: None, backend_environment_override: None },
-            },
-            error: None,
-        },
-    )
-    .await;
-    {
-        let inner = state.inner.read().await;
-        assert!(inner.agents.get("agent").unwrap().capabilities.ai_agents.is_none());
-        assert_eq!(inner.sse_history.read().await.len(), events_before);
-    }
-
-    updates::dispatch(
-        &current,
-        AgentMessage::AiAgentSettingsApplied {
-            req_id: "current".into(),
-            ai_agents: filebox_protocol::resources::AiAgentsCapability {
-                available: false,
-                backend: None,
-                version: None,
-                backends: vec![],
-                settings: filebox_protocol::resources::AiAgentSettings { enabled: false, environment_override: Some(false), backend: None, backend_environment_override: None },
-            },
-            error: None,
-        },
-    )
-    .await;
-    let inner = state.inner.read().await;
-    assert_eq!(
-        inner.agents.get("agent").unwrap().capabilities.ai_agents,
-        Some(filebox_protocol::resources::AiAgentsCapability {
-            available: false,
-            backend: None,
-            version: None,
-            backends: vec![],
-            settings: filebox_protocol::resources::AiAgentSettings { enabled: false, environment_override: Some(false), backend: None, backend_environment_override: None },
-        })
-    );
-    if crate::ai_agents_proxy::AI_AGENTS_FEATURE_ENABLED {
-        assert_eq!(
-            inner.sse_history.read().await.back().unwrap().event,
-            "ai_agent_settings_updated"
-        );
-    } else {
-        assert_eq!(inner.sse_history.read().await.len(), events_before);
-    }
-}
-
-#[tokio::test]
-async fn ai_agents_pending_reply_is_generation_owned() {
-    let state = test_state();
-    let (old, _) = install(&state).await;
-    let mut old_reply = pending(&old, "settings-request", None).await;
-    let (current, _) = install(&state).await;
-    assert_eq!(old_reply.recv().await.unwrap()["error"], "backend_offline");
-    let mut current_reply = pending(&current, "settings-request", None).await;
-    let settings = filebox_protocol::resources::AiAgentsCapability {
-        available: false,
-        backend: None,
-        version: None,
-        backends: vec![],
-        settings: filebox_protocol::resources::AiAgentSettings {
-            enabled: false,
-            environment_override: Some(false),
-            backend: None,
-            backend_environment_override: None,
-        },
-    };
-
-    updates::dispatch(
-        &old,
-        AgentMessage::AiAgentSettingsApplied {
-            req_id: "settings-request".into(),
-            ai_agents: settings.clone(),
-            error: None,
-        },
-    )
-    .await;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), current_reply.recv())
-            .await
-            .is_err()
-    );
-
-    updates::dispatch(
-        &current,
-        AgentMessage::AiAgentSettingsApplied {
-            req_id: "settings-request".into(),
-            ai_agents: settings,
-            error: None,
-        },
-    )
-    .await;
-    assert_eq!(
-        current_reply.recv().await.unwrap()["ai_agents"]["settings"]["enabled"],
-        false
-    );
 }

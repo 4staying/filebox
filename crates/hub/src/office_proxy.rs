@@ -427,9 +427,6 @@ mod tests {
 
     fn test_config() -> crate::config::HubConfig {
         crate::config::HubConfig {
-            prompt_review_mode: crate::prompt_review::ReviewMode::Mandatory,
-            prompt_review: None,
-            llm_providers: Default::default(),
             listen_addr: "127.0.0.1:0".parse().unwrap(),
             agent_token_hash: "fake-hash".to_string(),
             users: vec![],
