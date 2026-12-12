@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { fsStat, type AgentInfo } from '../api/client';
 import { PinnedFolders } from './PinnedFolders';
 
@@ -10,8 +10,8 @@ vi.mock('../api/client', () => ({ fsStat: vi.fn() }));
 let host: HTMLDivElement;
 let root: Root;
 let agent: AgentInfo;
-let unpin: ReturnType<typeof vi.fn>;
-let navigate: ReturnType<typeof vi.fn>;
+let unpin: Mock<React.ComponentProps<typeof PinnedFolders>['onUnpin']>;
+let navigate: Mock<React.ComponentProps<typeof PinnedFolders>['onNavigate']>;
 const existing = (path = '/reports') => ({
   stat: { path, entry_type: 'directory' as const, size: 0, modified: null, denied: false },
 });
