@@ -1,10 +1,6 @@
 # Hub ↔ Agent 安全模型
 
-> 说明：本文基于当前代码（`crates/hub/src/ws.rs`、`crates/hub/src/auth.rs`、
-> `crates/hub/src/state.rs`、`crates/agent/src/connection.rs`、
-> `crates/agent/src/config.rs`、`crates/agent/src/fs.rs`、
-> `crates/agent/src/temp_store.rs`、`crates/protocol/src/message.rs`）整理，
-> 描述 **Agent 出站拨号到 Hub** 这条链路的实际安全机制与信任边界。
+Agent 主动连接 Hub。Hub 验证共享令牌，Agent 在本机执行路径、上传和端口限制。
 
 ## 1. 架构与信任边界
 
@@ -43,11 +39,8 @@
 
 - **Agent 侧**：token 明文存在 `agent.toml`（或 `FILEBOX_AGENT_TOKEN` env），
   `--init-config` 写入时权限 0600。
-- **Hub 侧**：`hub.json` 只存 token 的 **bcrypt hash**（`agent_token_hash`，
-  成本 12，`updater --init-config` 生成）。Hub 任何地方都没有 token 明文，
-  泄漏 `hub.json` 不能直接得到 token。
-- 注意：token 走 `bcrypt::verify` 校验，受 bcrypt 72 字节输入上限约束，
-  token 有效长度应控制在 72 字节以内（生成随机 token 时留意长度）。
+- **Hub 侧**：`hub --init-config` 在 `hub.json` 中保存一个共享的
+  `agent_token_hash`（bcrypt，成本 12）。令牌应控制在 72 字节以内。
 
 ### 握手时序（每步都有 10s 超时）
 
@@ -57,7 +50,7 @@ Agent                                    Hub
   │  2. AgentMessage::Auth { token }  ───▶ │
   │                                        │ 3. bcrypt::verify(token)
   │  4. ◀─── HubMessage::AuthResult        │    失败 → AuthResult{success:false} 并断开
-  │          { success: true, agent_id }   │    成功 → 记录审计 agent_auth_failed 的逆（成功）
+  │          { success: true, agent_id }   │    成功 → 分配临时 agent_id
   │  5. AgentMessage::Register {           │
   │        agent_id, name, resource_       │ 6. 注册进 agent_registry
   │        revision, roots, collections,   │    同 agent_id 已在线 → abort 旧连接（见 §5）
@@ -65,14 +58,8 @@ Agent                                    Hub
   │  7. 进入主消息循环（心跳/请求/响应）      │
 ```
 
-细节：
-
-- Auth 必须是连接后第一条 WS 消息；不是合法 JSON 或不是 `Auth` 变体 → 直接
-  断开，不返回任何信息。
-- token **只在 Auth 这一条消息里出现一次**，走 TLS，之后任何消息都不再携带。
-- 握手完成后，若再收到 `Auth` / `Register`（重放），Hub 只打 debug 日志且
-  **刻意不记录消息内容**——防止 token 被写进日志（代码注释明确说明了这一点）。
-- Hub 侧每个 Agent 连接的读循环一旦开始处理业务消息，就不再接受第二次认证。
+首条消息必须是文本格式的 `Auth`。验证成功后，Hub 等待 `Register` 才将 Agent
+加入在线列表。业务阶段忽略重复的认证和注册消息，日志不记录原始令牌。
 
 ### 预认证限流
 
@@ -102,11 +89,8 @@ Agent                                    Hub
 - **同一 `agent_id` 重复注册**：Hub 允许替换（真实重连必须能工作），但会
   打印警告（旧连接是否 Online、距上次心跳多久），然后 `abort_notify.notify_one()`
   唤醒旧连接读循环使其干净退出（`tokio::select!` 的 abort 分支，见 `ws.rs`）。
-  - 由于所有 Agent 默认**共享同一个 token**，任何持有 token 的进程都可以用
-    任意 `agent_id` 注册来"冒充"某台机器。Hub 只警告、不拒绝——这是当前
-    设计的有意取舍（简单部署），代价是**冒名者能看到该 agent_id 收到的所有
-    请求，也能替它响应**。要真正隔离，需要在 `hub.json` 给不同 Agent 配不同
-    token（代码支持，因为校验只比对 bcrypt hash，不绑定 agent_id）。
+  - 同一 Hub 的所有 Agent 共用一个令牌，令牌与 `agent_id` 不绑定。
+    持有令牌的进程可以用相同的 `agent_id` 替换已有连接并接收发往该 ID 的请求。
 - **断开清理**：连接退出时 `fail_pending_for_connection` 把所有挂在该
   连接的 pending 请求以"agent 断开"错误回复给前端；只有正常关闭（非
   abort）才广播 `agent_disconnected` SSE，避免重连轮换让 UI 状态闪动。
@@ -127,7 +111,7 @@ Agent                                    Hub
    （`/api/agents/*`、`/api/fs/*`、`/api/file/*`、`/api/agents/{id}/workspace-search`
    等）都在 session + CSRF 保护之下（HttpOnly/Secure/SameSite=Strict cookie、
    X-CSRF-Token 同步 token、登录 PoW、per-IP 登录限流，见 `auth.rs` / `pow.rs` /
-   `routes.rs`）。`/ws/agent` 是唯一公开的 Agent 端点——因为 Agent 是出站方。
+   `routes.rs`）。
 2. **Agent 侧防御纵深**（即使 Hub 被攻破，或 root 里混入恶意文件）：
 
    - **Roots 是动态 allowlist**：路径绝对或 `~` 相对，Agent 用自己 `$HOME`
@@ -190,18 +174,15 @@ Agent                                    Hub
 
 ## 8. 审计
 
-Agent 通道相关的审计事件（`audit.rs`，JSONL 侧文件，0600）：
-
-- `agent_auth_failed`（ip）
-- `agent_registered`（ip、agent_id、name）
-- 与登录审计同一通道，只读 API `GET /api/audit/logins` 暴露（session+CSRF
-  保护）。
+在 Hub 日志中查看 `agent_auth_failed` 和 `agent_registered`（`ws/handshake.rs`
+中的 `audit` 日志目标）。`GET /api/audit/logins` 提供浏览器登录审计，不能用于查询
+Agent 注册记录。
 
 ## 9. 已知边界与威胁清单
 
 | # | 现状 | 风险 | 缓解/说明 |
 |---|---|---|---|
-| 1 | 所有 Agent 默认共享一个 token | 拿到 token 即可冒充任意 agent_id 注册，Hub 只警告 | 生产为每台 Agent 配独立 token；冒充只会被审计记录，不拒绝 |
+| 1 | 同一 Hub 共享一个 token | 持有者可冒充其他 agent_id | 按信任边界分开部署 Hub |
 | 2 | token 明文存在于 Agent 机器 | Agent 机器被 root 拿下 = token 泄漏 | 0600 文件；token 与用户密码分离 |
 | 3 | 静态 token，无轮换机制 | 长期有效，泄漏后难以吊销单台 | 轮换 = 改 hub.json 的 hash + 所有 Agent 配置，属运维动作 |
 | 4 | 无 mTLS / 无客户端证书 | 无 per-agent 强身份 | 共享 token 是当前身份模型 |
@@ -211,13 +192,3 @@ Agent 通道相关的审计事件（`audit.rs`，JSONL 侧文件，0600）：
 | 8 | 无逐请求的 Hub→Agent 消息签名 | 仅 TLS 完整性保护 | 依赖 TLS 通道本身（webpki-roots 校验） |
 | 9 | token 受 bcrypt 72 字节限制 | 超长 token 校验行为不直观 | 生成 token 时控制长度 ≤72 字节 |
 | 10 | Web Port Forwarding（`/_fwd/`） | 转发应用共享 Hub origin 且可执行本地操作 | 仅回环连接 + Agent 本地 `trusted_ports` 默认全拒绝，只转发受信应用 |
-
-## 10. 一句话总结
-
-> Agent 用「出站 WSS + rustls 证书校验 + 共享 bcrypt 校验的静态 token」向
-> Hub 自证身份；Hub 用「会话 + CSRF + PoW」向浏览器自证身份；两者之间的
-> 信任不对称——Agent 完全信任 Hub 的控制消息，Hub 完全信任 Agent 的数据
-> 响应，而**真正的纵深防御在 Agent 侧**：root 白名单、canonicalize 防逃逸、
-> denylist、只读打开、唯一文件上传写路径（temp 文件夹）+ 配额，以及默认全拒绝的
-> 本机回环 Web 端口转发白名单（`trusted_ports`）。
-> 整条链路的健壮性靠双向心跳、分层超时、退避重连和资源上限兜底。
