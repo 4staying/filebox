@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { getPowChallenge, type PowChallenge } from '../api/client';
 import { solvePow } from '../lib/pow';
 import { Login } from './Login';
@@ -12,7 +12,7 @@ vi.mock('../state/useIsMobile', () => ({ useIsMobile: () => false }));
 
 let host: HTMLDivElement;
 let root: Root | null;
-let login: ReturnType<typeof vi.fn>;
+let login: Mock<React.ComponentProps<typeof Login>['onLogin']>;
 const challenge: PowChallenge = { id: 'first', salt: 'salt', difficulty: 4, expires_in_secs: 60 };
 function deferred<T>() {
   let resolve!: (value: T) => void;
