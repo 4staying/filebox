@@ -9,9 +9,11 @@ Bilingual how-to docs (English default + 中文 `/zh/`), built and published as 
 
 ## Develop
 
+Use Node.js 22.12 or newer. The docs workflow targets Node.js 24.
+
 ```bash
 cd website
-npm install
+npm ci
 npm run dev
 ```
 
