@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-agent"
-version = "3.5.7"
+version = "3.6.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -620,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-hub"
-version = "3.5.7"
+version = "3.6.0"
 dependencies = [
  "ammonia",
  "async-compression",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-protocol"
-version = "3.5.7"
+version = "3.6.0"
 dependencies = [
  "base64",
  "serde",
@@ -676,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-updater"
-version = "3.5.7"
+version = "3.6.0"
 dependencies = [
  "flate2",
  "hex",
@@ -2012,9 +2012,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.40"
+version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef86cd5876211988985292b91c96a8f2d298df24e75989a43a3c73f2d4d8168b"
+checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "once_cell",
  "ring",
@@ -2036,9 +2036,9 @@ dependencies = [
 
 [[package]]
 name = "rustls-webpki"
-version = "0.103.13"
+version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c429a8649f110dddef65e2a5ad240f747e85f7758a6bccc7e5777bd33f756e"
+checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
  "ring",
  "rustls-pki-types",

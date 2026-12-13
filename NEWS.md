@@ -2,6 +2,17 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v3.6.0
+
+### Security
+- Update rustls and rustls-webpki for TLS connections and DOMPurify for browser previews. Patch the affected frontend and documentation build dependencies.
+
+### Removed
+- Remove the retired AI Agents integration (Herdr and hc), including Hub prompt review and the LLM configuration command. File browsing and system monitoring continue to use the standard filebox Agent.
+
+### Upgrade notes
+- No migration is required. The Agent drops obsolete settings when it saves `agent_state.json`. If you plan to roll back to v3.2.0, back up this file before upgrading or set `FILEBOX_AGENT_AI_AGENTS_ENABLED=0` before restarting that older Agent. In v3.2.0 the integration defaults to enabled when the setting is absent.
+
 ## v3.5.7
 
 ### Added

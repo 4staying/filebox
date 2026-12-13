@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { fsList, type FsEntry } from '../api/client';
 import { AddressBar } from './AddressBar';
 
@@ -9,7 +9,7 @@ vi.mock('../api/client', () => ({ fsList: vi.fn() }));
 
 let host: HTMLDivElement;
 let root: Root;
-let navigate: ReturnType<typeof vi.fn>;
+let navigate: Mock<React.ComponentProps<typeof AddressBar>['onNavigate']>;
 const roots = [{ name: 'r', path_display: '/srv', enabled: true }];
 const entry = (name: string, entry_type: FsEntry['entry_type'] = 'directory', denied = false): FsEntry => ({
   name, entry_type, denied, size: null, modified: null,

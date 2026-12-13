@@ -11,5 +11,9 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // Use jsdom's per-window storage even when Node exposes its own localStorage.
+    execArgv: process.allowedNodeEnvironmentFlags.has('--no-experimental-webstorage')
+      ? ['--no-experimental-webstorage']
+      : [],
   },
 });

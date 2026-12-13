@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import * as api from '../api/client';
 import { TempTransferView } from './TempTransferView';
 
@@ -18,7 +18,7 @@ vi.mock('./FileDownloadLink', () => ({ FileDownloadLink: () => null }));
 let host: HTMLDivElement;
 let root: Root;
 let agent: api.AgentInfo;
-let handled: ReturnType<typeof vi.fn>;
+let handled: Mock<() => void>;
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;

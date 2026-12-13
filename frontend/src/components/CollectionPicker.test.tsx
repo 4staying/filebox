@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { AgentInfo } from '../api/client';
 import * as api from '../api/client';
 import { CollectionPicker } from './CollectionPicker';
@@ -65,8 +65,8 @@ describe('CollectionPicker mutations and dismissal', () => {
   let anchor: HTMLButtonElement;
   let root: Root;
   let agent: AgentInfo;
-  let close: ReturnType<typeof vi.fn>;
-  let changed: ReturnType<typeof vi.fn>;
+  let close: Mock<() => void>;
+  let changed: Mock<() => void>;
   const target = { root: 'r', path: '/f.txt' };
   const applied = { ok: true, state: 'applied' } as Awaited<ReturnType<typeof api.patchCollection>>;
 

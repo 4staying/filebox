@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { fileRawAccessUrl, friendlyMessage } from '../api/client';
 import { FileDownloadLink } from './FileDownloadLink';
 
@@ -9,7 +9,7 @@ vi.mock('../api/client', () => ({ fileRawAccessUrl: vi.fn(), friendlyMessage: vi
 
 let host: HTMLDivElement;
 let root: Root | null;
-let rowClick: ReturnType<typeof vi.fn>;
+let rowClick: Mock<React.MouseEventHandler<HTMLDivElement>>;
 let clicked: { href: string; download: string; rel: string; connected: boolean }[];
 const button = () => host.querySelector<HTMLButtonElement>('button[aria-label="Download report"]')!;
 
