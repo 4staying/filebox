@@ -127,11 +127,21 @@ pub(super) fn injection_headers(headers: &mut HeaderMap, html: bool) {
     for name in [header::CONTENT_LENGTH, header::CONTENT_ENCODING, header::ETAG, HeaderName::from_static("content-md5")] { headers.remove(name); }
 }
 
-pub(super) fn html_rewriter((prefix, host, port, mut signer): (String, String, u16, Option<super::manifest::Signer>), sink: impl FnMut(&[u8]) + Send + 'static) -> lol_html::send::HtmlRewriter<'static, impl FnMut(&[u8]) + Send> {
+pub(super) fn html_rewriter((prefix, host, port, mut signer): (String, String, u16, Option<super::manifest::Signer>), spa_frame: bool, sink: impl FnMut(&[u8]) + Send + 'static) -> lol_html::send::HtmlRewriter<'static, impl FnMut(&[u8]) + Send> {
     use lol_html::{element, MemorySettings};
     let settings = lol_html::send::Settings::new_send()
-        .with_memory_settings(MemorySettings::new().with_max_allowed_memory_usage(HTML_LIMIT).with_graceful_bail_out_on_memory_limit_exceeded(true))
-        .append_element_content_handler(element!("link, base, meta", move |el| {
+        .with_memory_settings(MemorySettings::new().with_max_allowed_memory_usage(HTML_LIMIT).with_graceful_bail_out_on_memory_limit_exceeded(true));
+    let selector = if spa_frame { "link, base, meta, [src], [poster]" } else { "link, base, meta" };
+    let settings = settings.append_element_content_handler(element!(selector, move |el| {
+            if spa_frame {
+                for key in ["src", "poster", "href"] {
+                    if key == "href" && el.tag_name() != "link" { continue; }
+                    let Some(raw) = el.get_attribute(key) else { continue; };
+                    let Some(url) = signer.as_ref().and_then(|s| s.base.join(&html_escape::decode_html_entities(&raw)).ok()) else { continue; };
+                    let path = location(url.as_str(), &prefix, &host, port);
+                    if path.starts_with('/') { el.set_attribute(key, &path.replace('&', "&amp;"))?; }
+                }
+            }
             match el.tag_name().as_str() {
                 "link" => {
                     if el.get_attribute("rel").is_some_and(|v| v.split_ascii_whitespace().any(|v| v.eq_ignore_ascii_case("manifest"))) {
@@ -143,7 +153,7 @@ pub(super) fn html_rewriter((prefix, host, port, mut signer): (String, String, u
                     if let Some(value) = el.get_attribute("href") {
                         let value = location(&value, &prefix, &host, port);
                         if let Some(signer) = &mut signer { if let Ok(base) = signer.base.join(&html_escape::decode_html_entities(&value)) { signer.base = base; } }
-                        el.set_attribute("href", &value)?;
+                        if !spa_frame { el.set_attribute("href", &value)?; }
                     }
                 }
                 "meta" => {

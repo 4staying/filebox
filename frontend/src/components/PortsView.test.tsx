@@ -32,6 +32,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  localStorage.removeItem('filebox:spa-ports:a1');
   window.innerWidth = width;
   vi.restoreAllMocks();
 });
@@ -47,6 +48,18 @@ function input(label: string, value: string) {
 }
 async function submit() {
   await act(async () => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+}
+
+function webMode(name?: string) {
+  const label = name ? `Web mode for ${name}` : 'Web mode';
+  return host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+}
+function chooseMode(value: 'standard' | 'spa', name?: string) {
+  const select = webMode(name);
+  act(() => {
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
 }
 
 it.each([false, undefined])('explains unavailable capability %s without showing controls', async (capability) => {
@@ -101,6 +114,53 @@ it('lists safe new-tab links, copies an absolute link and deletes the selected p
   expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/_fwd/a1/9001/`);
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Delete Notebook"]')!.click());
   expect(api.deleteForward).toHaveBeenCalledExactlyOnceWith('a1', 8888);
+});
+
+it('saves the selected web mode only after adding the port and resets the draft', async () => {
+  await render();
+  input('Port', '9001');
+  expect(webMode().value).toBe('standard');
+  chooseMode('spa');
+  vi.mocked(api.addForward).mockRejectedValueOnce({ message: 'Try again' });
+  await submit();
+  expect(webMode().value).toBe('spa');
+  expect(localStorage.getItem('filebox:spa-ports:a1')).toBeNull();
+  await submit();
+  expect(api.addForward).toHaveBeenLastCalledWith('a1', { port: 9001, name: 'Port 9001' });
+  expect(webMode().value).toBe('standard');
+  await render({ ...agent, forwards: [{ port: 9001, name: 'App', trusted: true }] });
+  expect(webMode('App').value).toBe('spa');
+  expect(host.querySelector('a')?.getAttribute('href')).toBe('/_fwd/a1/9001/__filebox_spa/');
+  chooseMode('standard', 'App');
+  expect(host.querySelector('a')?.getAttribute('href')).toBe('/_fwd/a1/9001/');
+  expect(api.setForwardPrefix).not.toHaveBeenCalled();
+});
+
+it('scopes SPA mode to one local forward and preserves the real base path', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  const app = { port: 9001, name: 'App', trusted: true };
+  const value = { ...agent, forwards: [app, { ...app, port: 8888, name: 'Other' }] };
+  const links = () => Array.from(host.querySelectorAll('a'), link => link.getAttribute('href'));
+  await render(value);
+  chooseMode('spa', 'App');
+  expect(links()).toEqual(['/_fwd/a1/9001/__filebox_spa/', '/_fwd/a1/8888/']);
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Copy link for App"]')!.click());
+  expect(writeText).toHaveBeenLastCalledWith(window.location.origin + links()[0]);
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Copy base path for App"]')!.click());
+  expect(writeText).toHaveBeenLastCalledWith('/_fwd/a1/9001/');
+  await render({ ...value, id: 'a2' });
+  expect(links()[0]).toBe('/_fwd/a2/9001/');
+  await render(value);
+  expect(links()[0]).toBe('/_fwd/a1/9001/__filebox_spa/');
+  await render({ ...value, forwards: [{ ...app, keep_prefix: true }] });
+  expect(webMode('App').disabled).toBe(true);
+  expect(webMode('App').value).toBe('prefix');
+  expect(links()[0]).toBe('/_fwd/a1/9001/');
+  expect(api.setForwardPrefix).not.toHaveBeenCalled();
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Delete App"]')!.click());
+  await render(value);
+  expect(links()[0]).toBe('/_fwd/a1/9001/');
 });
 
 it('rejects duplicate ports and retains the draft on Agent rejection', async () => {
@@ -188,9 +248,14 @@ it('adds a configured base path from Advanced and resets its checkbox on success
   await render();
   expect(host.querySelector('details summary')?.textContent).toBe('Advanced');
   input('Port', '8888');
+  chooseMode('spa');
   await act(async () => host.querySelector<HTMLInputElement>('details input[type="checkbox"]')!.click());
+  expect(webMode().disabled).toBe(true);
+  expect(webMode().value).toBe('prefix');
   await submit();
   expect(api.addForward).toHaveBeenCalledWith('a1', { port: 8888, name: 'Port 8888', keep_prefix: true });
+  expect(localStorage.getItem('filebox:spa-ports:a1')).toBeNull();
+  expect(webMode().disabled).toBe(false);
   expect(host.querySelector<HTMLInputElement>('details input[type="checkbox"]')?.checked).toBe(false);
 });
 

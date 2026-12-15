@@ -6,6 +6,20 @@
     window.__fileboxForwardShim = true;
     const prefix = match[0];
     const port = Number(prefix.split('/').pop());
+    // The optional SPA shell owns the public URL. Give only its direct child
+    // the original app path, without replacing Location or hooking a router.
+    let spa;
+    try {
+      if (window.parent !== window) spa = window.parent?.__fileboxSpa?.(window, prefix);
+      if (spa) {
+        const url = new URL(location.href);
+        url.pathname = spa.path;
+        history.replaceState(history.state, '', url);
+        window.addEventListener('popstate', spa.sync);
+        window.addEventListener('hashchange', spa.sync);
+        spa.sync();
+      }
+    } catch (_) { spa = undefined; }
     const fix = value => {
       try {
         const url = new URL(value, document.baseURI);
@@ -51,7 +65,17 @@
     }
     for (const key of ['pushState', 'replaceState']) {
       patch(history, key, original => function (state, title, url) {
-        return Reflect.apply(original, this, [state, title, url == null ? url : fix(url)]);
+        let target = url == null ? url : fix(url);
+        if (spa && url != null) {
+          const local = new URL(target, document.baseURI);
+          if (local.origin === location.origin && (local.pathname === prefix || local.pathname.startsWith(prefix + '/'))) {
+            local.pathname = local.pathname.slice(prefix.length) || '/';
+            target = local;
+          }
+        }
+        const result = Reflect.apply(original, this, [state, title, target]);
+        if (spa) spa.sync();
+        return result;
       });
     }
     patch(window, 'open', original => function (url, ...rest) {
@@ -60,9 +84,17 @@
     patch(navigator, 'sendBeacon', original => function (url, ...rest) {
       return Reflect.apply(original, this, [fix(url), ...rest]);
     });
-    if (navigator.serviceWorker) patch(navigator.serviceWorker, 'register', () => function () {
-      return Promise.reject(new Error('Service workers are unavailable through filebox forwarding'));
-    });
+    // Workbox checks 'serviceWorker' in navigator. Hide it only inside the
+    // SPA frame. Standard forwards retain their existing registration guard.
+    try {
+      if (spa) {
+        Reflect.deleteProperty(navigator, 'serviceWorker');
+        if (window.Navigator) Reflect.deleteProperty(window.Navigator.prototype, 'serviceWorker');
+      }
+      if (navigator.serviceWorker) patch(navigator.serviceWorker, 'register', () => function () {
+        return Promise.reject(new Error('Service workers are unavailable through filebox forwarding'));
+      });
+    } catch (_) {}
     const attributes = new Set(['src', 'href', 'action', 'formaction', 'poster']);
     const types = ['HTMLScriptElement', 'HTMLLinkElement', 'HTMLImageElement', 'HTMLIFrameElement', 'HTMLAnchorElement', 'HTMLFormElement', 'HTMLSourceElement', 'HTMLVideoElement', 'HTMLAudioElement', 'HTMLButtonElement', 'HTMLInputElement', 'HTMLBaseElement'];
     const prototypes = types.map(key => window[key]?.prototype).filter(Boolean);
@@ -101,12 +133,54 @@
       } catch (_) {}
       return false;
     };
+    // Delegated routers read the link itself, sometimes before a click
+    // (preloading). Keep its authored URL visible to the app while the
+    // browser uses the forwarded attribute for native navigation.
+    const spaLinks = spa && new WeakMap();
+    const elementUrl = (element, key, value) => {
+      if (!spa || key !== 'href') return fix(value);
+      if (element.localName === 'base') return value;
+      if (element.localName !== 'a') return fix(value);
+      spaLinks.delete(element);
+      const raw = String(value);
+      if (raw.startsWith('#')) return raw;
+      const target = fix(raw);
+      if (target !== raw) spaLinks.set(element, { raw, target });
+      return target;
+    };
+    if (spa && window.HTMLAnchorElement) {
+      const anchor = HTMLAnchorElement.prototype;
+      const get = anchor.getAttribute;
+      const authored = element => {
+        const link = spaLinks.get(element);
+        if (link && Reflect.apply(get, element, ['href']) === link.target) return link.raw;
+      };
+      patch(anchor, 'getAttribute', original => function (name) {
+        if (String(name).toLowerCase() === 'href') {
+          const raw = authored(this);
+          if (raw !== undefined) return raw;
+        }
+        return Reflect.apply(original, this, [name]);
+      });
+      for (const key of ['href', 'pathname']) {
+        const descriptor = Object.getOwnPropertyDescriptor(anchor, key);
+        if (!descriptor?.get || !descriptor.configurable) continue;
+        Object.defineProperty(anchor, key, { ...descriptor, get() {
+          const raw = authored(this);
+          if (raw !== undefined) return new URL(raw, document.baseURI)[key];
+          return Reflect.apply(descriptor.get, this, []);
+        } });
+      }
+      patch(anchor, 'toString', original => function () {
+        return authored(this) === undefined ? Reflect.apply(original, this, []) : this.href;
+      });
+    }
     if (window.Element) patch(Element.prototype, 'setAttribute', original => function (name, value) {
       const lower = String(name).toLowerCase();
       if (lower === 'href' && manifest(this, value)) return;
       const href = lower === 'rel' && this.localName === 'link' && manifestRel(value) ? this.getAttribute('href') : null;
       if (href) Reflect.apply(nativeRemoveAttribute, this, ['href']);
-      try { if (attributes.has(lower) && supported(this)) value = fix(value); } catch (_) {}
+      try { if (attributes.has(lower) && supported(this)) value = elementUrl(this, lower, value); } catch (_) {}
       const result = Reflect.apply(original, this, [name, value]);
       if (this.localName === 'link') manifest(this, href || undefined);
       return result;
@@ -122,7 +196,10 @@
       } });
     } catch (_) {}
     if (window.Element) patch(Element.prototype, 'removeAttribute', original => function (name) {
-      if (String(name).toLowerCase() === 'href') manifestJobs.delete(this);
+      if (String(name).toLowerCase() === 'href') {
+        manifestJobs.delete(this);
+        spaLinks?.delete(this);
+      }
       return Reflect.apply(original, this, [name]);
     });
     for (const prototype of prototypes) {
@@ -134,7 +211,7 @@
           if (!descriptor?.set) continue;
           Object.defineProperty(prototype, key, { ...descriptor, set(value) {
             if (key === 'href' && manifest(this, value)) return;
-            try { value = fix(value); } catch (_) {}
+            try { value = elementUrl(this, key, value); } catch (_) {}
             return Reflect.apply(descriptor.set, this, [value]);
           } });
         } catch (_) {}
@@ -142,7 +219,12 @@
     }
     let homeLink = null;
     const fixAttribute = (element, name) => {
-      try { if (element?.hasAttribute(name)) element.setAttribute(name, fix(element.getAttribute(name))); } catch (_) {}
+      try {
+        if (!element?.hasAttribute(name)) return;
+        const value = element.getAttribute(name);
+        // Let the patched setter see the original href, just as for dynamic links.
+        element.setAttribute(name, spa && element.localName === 'a' ? value : fix(value));
+      } catch (_) {}
     };
     document.addEventListener?.('click', event => {
       try {
@@ -199,7 +281,7 @@
       if (descriptor?.get && descriptor?.set) {
         const secure = location.protocol === 'https:';
         Object.defineProperty(document, 'cookie', { configurable: true, get() {
-          return Reflect.apply(descriptor.get, this, []).split(';').map(part => {
+          return Reflect.apply(descriptor.get, spa ? window.parent.document : this, []).split(';').map(part => {
             const separator = part.indexOf('=');
             if (separator < 0) return part;
             let name = part.slice(0, separator).trim();
@@ -241,7 +323,7 @@
     } catch (_) {}
     const mountBackButton = () => {
       try {
-        if (window !== window.top) return;
+        if (window !== window.top && !spa) return;
         if (!document.createElement || !document.documentElement) return;
         if (document.documentElement.querySelector?.('filebox-fwd-back')) return;
         const STORE_KEY = '__filebox_fwd_back_pos';
@@ -269,6 +351,7 @@
           Reflect.apply(nativeAttribute, navLink, ['rel', 'noreferrer']);
           Reflect.apply(nativeAttribute, navLink, ['referrerpolicy', 'no-referrer']);
         }
+        if (spa) navLink.target = '_top';
         navLink.style.display = 'none';
         homeLink = navLink;
         const btn = document.createElement('button');
