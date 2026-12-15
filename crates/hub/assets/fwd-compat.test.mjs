@@ -27,6 +27,143 @@ function setup(html = '', protocol = 'https:') {
   return { dom, window, document: window.document, calls };
 }
 
+const shell = fs.readFileSync(new URL('./fwd-spa.js', import.meta.url), 'utf8');
+test('SPA mode gives the direct child root-relative history while preserving public URLs and request scope', async () => {
+  const mount = 'https://hub.test' + prefix;
+  for (const path of ['/', '/sessions/42?tab=chat#last']) {
+    const dom = new JSDOM('<iframe></iframe><a hidden></a>', { url: mount + '/__filebox_spa' + path, runScripts: 'outside-only' });
+    const { window } = dom;
+    try {
+      window.eval(shell);
+      const frame = window.document.querySelector('iframe');
+      const app = frame.contentWindow;
+      assert.equal(frame.src, mount + '/' + window.location.search + window.location.hash);
+      assert.equal(window.__fileboxSpa(window, prefix), undefined);
+      assert.equal(window.__fileboxSpa(app, '/_fwd/other/9001'), undefined);
+      Object.defineProperty(app.Navigator.prototype, 'serviceWorker', { configurable: true, value: {} });
+      app.Request = Request;
+      app.fetch = async url => url;
+      app.eval(source);
+      assert.equal('serviceWorker' in app.navigator, false);
+      const anchor = app.document.createElement('a');
+      anchor.href = '#/route';
+      assert.equal(anchor.getAttribute('href'), '#/route');
+      assert.equal(app.location.href, 'https://hub.test' + path);
+      assert.equal(window.location.href, mount + '/__filebox_spa' + path);
+      assert.equal(await app.fetch('/api/data'), mount + '/api/data');
+      assert.equal(await app.fetch('https://other.test/app'), 'https://other.test/app');
+      app.history.pushState({ id: 1 }, '', '/items/7?view=full#tab');
+      assert.equal(app.location.pathname, '/items/7');
+      assert.equal(app.history.state.id, 1);
+      assert.equal(window.location.href, mount + '/__filebox_spa/items/7?view=full#tab');
+      app.history.replaceState({}, '', prefix + '/next');
+      assert.equal(app.location.pathname, '/next');
+      assert.equal(window.location.href, mount + '/__filebox_spa/next');
+      const popped = new Promise(resolve => app.addEventListener('popstate', resolve, { once: true }));
+      app.history.back();
+      await popped;
+      assert.equal(window.location.href, mount + '/__filebox_spa' + path);
+      assert.throws(() => app.history.pushState({}, '', 'https://other.test/'), { name: 'SecurityError' });
+    } finally { dom.window.close(); }
+  }
+});
+
+test('SPA delegated clicks and preloads see original URLs while native navigation stays forwarded', () => {
+  const mount = 'https://hub.test' + prefix;
+  const dom = new JSDOM('<iframe></iframe><a hidden></a>', { url: mount + '/__filebox_spa/dir/page', runScripts: 'outside-only' });
+  try {
+    dom.window.eval(shell);
+    const app = dom.window.document.querySelector('iframe').contentWindow;
+    const doc = app.document;
+    const nativeHref = link => app.Element.prototype.getAttribute.call(link, 'href');
+    app.eval(source);
+    const container = doc.createElement('div');
+    doc.appendChild(container);
+    container.innerHTML = '<a href="/items/42?q=1#details"><span>Go</span></a>';
+    const link = container.firstChild;
+    const read = () => [link.getAttribute('href'), link.href, link.pathname, link.search, link.hash, String(link)];
+    const expected = ['/items/42?q=1#details', 'https://hub.test/items/42?q=1#details', '/items/42', '?q=1', '#details', 'https://hub.test/items/42?q=1#details'];
+    let delegated;
+    app.addEventListener('click', event => {
+      event.preventDefault();
+      delegated = read();
+    });
+    for (const assign of [() => {}, () => { link.href = expected[0]; }, () => link.setAttribute('href', expected[0])]) {
+      assign();
+      assert.deepEqual(read(), expected);
+      delegated = null;
+      link.firstChild.dispatchEvent(new app.MouseEvent('click', { bubbles: true, cancelable: true }));
+      assert.deepEqual(delegated, expected);
+      assert.equal(nativeHref(link), mount + expected[0]);
+    }
+    link.href = 'relative';
+    assert.equal(link.href, 'https://hub.test/dir/relative');
+    assert.equal(nativeHref(link), mount + '/dir/relative');
+    const base = doc.createElement('base');
+    base.href = '/';
+    container.prepend(base);
+    assert.equal(doc.baseURI, 'https://hub.test/');
+    link.target = '_blank';
+    link.href = 'report';
+    assert.equal(link.href, 'https://hub.test/report');
+    assert.equal(nativeHref(link), mount + '/report');
+    link.download = 'report.csv';
+    link.href = '/report.csv';
+    assert.equal(nativeHref(link), mount + '/report.csv');
+    link.removeAttribute('href');
+    assert.equal(link.getAttribute('href'), null);
+    assert.equal(link.href, '');
+    for (const url of ['#/route', 'https://other.test/x', prefix + '/already', '/_fwd/other/9002/x']) {
+      link.href = '/old';
+      link.href = url;
+      assert.equal(link.getAttribute('href'), url);
+      assert.equal(nativeHref(link), url.startsWith('/') ? 'https://hub.test' + url : url);
+    }
+  } finally { dom.window.close(); }
+});
+
+test('SPA shell offers the original URL when embedding fails', () => {
+  const dom = new JSDOM('<iframe></iframe><a hidden></a>', { url: 'https://hub.test' + prefix + '/__filebox_spa/?q=1', runScripts: 'outside-only' });
+  try {
+    const { window } = dom;
+    window.eval(shell);
+    const frame = window.document.querySelector('iframe');
+    frame.dispatchEvent(new window.Event('load'));
+    assert.equal(frame.hidden, true);
+    const link = window.document.querySelector('a');
+    assert.equal(link.hidden, false);
+    assert.equal(link.href, 'https://hub.test' + prefix + '/?q=1');
+  } finally { dom.window.close(); }
+});
+
+test('standard forwards still reject registration while ordinary Hub pages are untouched', async () => {
+  for (const path of [prefix + '/', '/']) {
+    const dom = new JSDOM('', { url: 'https://hub.test' + path, runScripts: 'outside-only' });
+    const { window } = dom;
+    try {
+      const container = { register: async () => 'registered' };
+      Object.defineProperty(window.Navigator.prototype, 'serviceWorker', { configurable: true, get: () => container });
+      window.eval(source);
+      assert.equal('serviceWorker' in window.navigator, true);
+      if (path === '/') {
+        assert.equal(await window.navigator.serviceWorker.register('/sw.js'), 'registered');
+      } else {
+        await assert.rejects(window.navigator.serviceWorker.register('/sw.js'), /unavailable/);
+      }
+    } finally { dom.window.close(); }
+  }
+});
+
+test('non-configurable service workers still reject registration', async () => {
+  const dom = new JSDOM('', { url: `https://hub.test${prefix}/`, runScripts: 'outside-only' });
+  const { window } = dom;
+  try {
+    Object.defineProperty(window.navigator, 'serviceWorker', { value: { register: async () => 'registered' } });
+    window.eval(source);
+    await assert.rejects(window.navigator.serviceWorker.register('/sw.js'), /unavailable/);
+  } finally { dom.window.close(); }
+});
+
 test('static/dynamic manifests, case and rel tokens, explicit crossorigin and mutation observer', async () => {
   const { dom, document } = setup('<link rel="MANIFEST alternate" href="/manifest"><link rel=manifest crossorigin=anonymous>');
   try {

@@ -30,8 +30,8 @@ Web 端口转发**默认拒绝所有端口**。在界面中添加或打开端口
 ## 2. 添加并打开转发应用
 
 1. 在侧栏选择目标 Agent，进入 **Ports**。
-2. 填写本机 **Port** 与便于识别的 **Name** 并添加。
-3. 点击 **Open** 在新标签页打开 `/_fwd/<agent>/<port>/`，或一键复制转发地址。
+2. 填写本机 **Port** 和可选的 **Name**。在 **Web mode** 选择默认的 **Standard** 或 **Compatibility (SPA)**，然后点击 **Add port**。
+3. 已有端口可以在 **Open** 旁切换模式。**Open** 和 **Copy link** 都使用当前选择的地址。
 4. Agent 离线时做的修改会自动合并，待重连后自动同步生效。
 
 ### 应用自带固定路径前缀（`keep_prefix`）
@@ -43,6 +43,21 @@ Web 端口转发**默认拒绝所有端口**。在界面中添加或打开端口
 1. 添加端口时展开 **Advanced**（或在已有条目上切换），开启 **App uses this base path**。
 2. 将界面展示的 `/_fwd/<agent>/<port>/` 前缀复制到该应用的 base path 配置中。
 3. 开启 `keep_prefix` 后，Hub 会在转发到上游的 HTTP 与 WebSocket 路径中保留该前缀。
+
+### 单页应用兼容模式（SPA mode）
+
+如果网页已加载但显示 `Not Found`，可能是前端路由把转发前缀当成了应用路径。对于默认部署在 `/` 的单页应用（例如 HAPI），选择 **Compatibility (SPA)** 后重新点击 **Open**。选择按 Agent 和端口保存在当前浏览器中。如果选择器显示 **App base path**，需要先关闭 **App uses this base path** 才能切换。该基础路径设置会影响使用这个端口的所有人。
+
+兼容模式把应用首页放在同源 iframe 中。应用能读取自己的路径，浏览器地址栏则保留 `/_fwd/<agent>/<port>/__filebox_spa/` 前缀。**复制链接**会包含兼容模式前缀，已有书签需重新复制。刷新深链接时，Hub 会重新加载应用首页并恢复前端路由。**复制基础路径**仍返回原始转发前缀。
+
+以下为 Chrome 中用最小示例验证过的路由组合，测试覆盖站内链接点击、前进、后退和深链接刷新。
+
+| 路由方式 | 已验证的路由库 |
+| --- | --- |
+| 路径 (`/items/42?tab=a`) | Angular Router、React Router、Vue Router、TanStack Router、Solid Router、Preact Router、Wouter、Navigo、page.js |
+| 哈希 (`/#/items/42?tab=a`) | Angular Router、React Router、Vue Router、svelte-spa-router |
+
+依赖服务端按路径渲染、需要顶层窗口或禁止嵌入的应用请用普通模式。Filebox 会保留上游的嵌入限制。两种模式都禁止转发应用注册 Service Worker，需要离线访问或后台推送时请使用应用自己的独立地址。
 
 ### 本机 Host 校验兼容
 

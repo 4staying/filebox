@@ -211,6 +211,12 @@ pub(super) fn transform(body: Body, headers: &mut HeaderMap, method: &Method, st
     if *method == Method::HEAD || status.is_informational() || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED | StatusCode::PARTIAL_CONTENT) { return body; }
     let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     let html = mime == "text/html" && document(method, request);
+    // The SPA child changes its document URL before the HTML parser loads
+    // assets, so it cannot rely on the normal forwarded Referer fallback.
+    let spa_frame = html && request.get("sec-fetch-dest").is_none_or(|v| v == "iframe")
+        && request.get(header::REFERER).and_then(|v| v.to_str().ok()).and_then(|s| url::Url::parse(s).ok())
+            .is_some_and(|r| r.path().starts_with(&format!("{prefix}/__filebox_spa/"))
+                && signer.as_ref().is_some_and(|s| r.origin() == s.base.origin()));
     let worker = request.get("sec-fetch-dest").is_some_and(|v| matches!(v.as_bytes(), b"worker" | b"sharedworker"))
         && matches!(mime.as_str(), "application/javascript" | "text/javascript" | "application/x-javascript" | "application/ecmascript" | "text/ecmascript");
     if !html && !worker {
@@ -254,7 +260,7 @@ pub(super) fn transform(body: Body, headers: &mut HeaderMap, method: &Method, st
         } else {
             let output = Arc::new(Mutex::new(Vec::with_capacity(STREAM_BUF_CAPACITY)));
             let sink = output.clone();
-            let mut rewriter = rewrite::html_rewriter((prefix, host, port, signer), move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
+            let mut rewriter = rewrite::html_rewriter((prefix, host, port, signer), spa_frame, move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
             let mut pending = Vec::new();
             let mut injected = false;
             while let Some(bytes) = input.next().await {

@@ -48,7 +48,7 @@ fn static_html_signs_manifest_links_respecting_relative_paths_and_base_without_s
     let signer = Signer::new("https://hub.test/_fwd/agent/9001/dir/page".parse().unwrap(), prefix.into(), session);
     let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = output.clone();
-    let mut rewriter = crate::fwd::rewrite::html_rewriter((prefix.into(), "hub.test".into(), 9001, Some(signer)), move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
+    let mut rewriter = crate::fwd::rewrite::html_rewriter((prefix.into(), "hub.test".into(), 9001, Some(signer)), false, move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
     rewriter.write(b"<base href='/app/'><link rel='alternate MANIFEST' href='manifest?x=1&amp;y=2'><link rel=manifest href='https://external.test/m'><link rel=stylesheet href='/style.css'>").unwrap();
     rewriter.end().unwrap();
     let html = String::from_utf8(output.lock().unwrap().clone()).unwrap();
@@ -56,4 +56,22 @@ fn static_html_signs_manifest_links_respecting_relative_paths_and_base_without_s
     assert!(html.contains("/_fwd/agent/9001/app/manifest?x=1&amp;y=2&amp;__filebox_manifest="));
     assert!(html.contains("href='https://external.test/m'"));
     assert!(html.contains("href='/style.css'"));
+}
+
+#[test]
+fn spa_assets_use_the_forward_even_when_the_child_url_is_at_the_origin_root() {
+    let (session, _) = store().create_session("admin", false);
+    let prefix = "/_fwd/agent/9001";
+    let signer = Signer::new("https://hub.test/_fwd/agent/9001/".parse().unwrap(), prefix.into(), session);
+    let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = output.clone();
+    let mut rewriter = crate::fwd::rewrite::html_rewriter((prefix.into(), "hub.test".into(), 9001, Some(signer)), true, move |bytes| sink.lock().unwrap().extend_from_slice(bytes));
+    rewriter.write(br#"<base href="/app/"><script src="index.js?a=1&amp;b=2"></script><link rel="stylesheet" href="/style.css"><img src="https://other.test/logo"><link rel="manifest" href="manifest.json">"#).unwrap();
+    rewriter.end().unwrap();
+    let html = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+    assert!(html.contains(r#"<base href="/app/">"#));
+    assert!(html.contains(r#"src="/_fwd/agent/9001/app/index.js?a=1&amp;b=2""#));
+    assert!(html.contains(r#"href="/_fwd/agent/9001/style.css""#));
+    assert!(html.contains(r#"src="https://other.test/logo""#));
+    assert!(html.contains("/_fwd/agent/9001/app/manifest.json?__filebox_manifest="));
 }

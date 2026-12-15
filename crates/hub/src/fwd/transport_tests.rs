@@ -208,3 +208,30 @@ async fn keep_prefix_preserves_upstream_path_query_and_patch_coalesces_offline()
     let missing = client.patch(format!("{}/api/agents/agent/forwards", harness.hub)).header(header::COOKIE, &harness.cookie).header("x-csrf-token", &harness.csrf).json(&serde_json::json!({"port":0,"keep_prefix":true})).send().await.unwrap();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn spa_shell_requires_a_trusted_authenticated_document_and_leaves_api_paths_alone() {
+    let harness = harness().await;
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let url = format!("{}/_fwd/agent/{}/__filebox_spa/sessions/42?q=1", harness.hub, harness.port);
+    let get = |dest| client.get(&url).header("sec-fetch-dest", dest);
+    assert_eq!(get("document").send().await.unwrap().status(), StatusCode::SEE_OTHER);
+    let authed = |dest| get(dest).header(header::COOKIE, &harness.cookie);
+    let response = authed("document").send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+    let policy = response.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_owned();
+    let html = response.text().await.unwrap();
+    let script = html.split_once("<script>").unwrap().1.split_once("</script>").unwrap().0;
+    let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(script.as_bytes()));
+    assert!(policy.contains(&format!("'sha256-{hash}'")));
+    assert!(policy.contains("frame-ancestors 'none'"));
+    assert!(html.contains("<iframe"));
+    assert_eq!(harness.hits.load(Ordering::SeqCst), 0);
+    assert_eq!(authed("empty").send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(harness.hits.load(Ordering::SeqCst), 1);
+    harness.state.inner.write().await.agents.get_mut("agent").unwrap().forwards[0].keep_prefix = true;
+    assert_eq!(authed("document").send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    harness.state.inner.write().await.agents.get_mut("agent").unwrap().forwards[0].trusted = false;
+    assert_eq!(authed("document").send().await.unwrap().status(), StatusCode::FORBIDDEN);
+}

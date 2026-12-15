@@ -30,8 +30,8 @@ See [Agent config · Trusted Web ports](/ops/agent#trusted-web-ports) for full d
 ## 2. Add and open a forwarded app
 
 1. Select an Agent in the sidebar and open **Ports**.
-2. Enter the local **Port** and a short display **Name**, then add it.
-3. Click **Open** to launch the app in a new tab at `/_fwd/<agent>/<port>/`, or copy the link directly.
+2. Enter the local **Port** and an optional **Name**. Under **Web mode**, choose **Standard** (default) or **Compatibility (SPA)**, then click **Add port**.
+3. For existing ports, use the selector beside **Open**. Both **Open** and **Copy link** use the selected mode.
 4. Changes made while an Agent is offline coalesce and sync automatically once it reconnects.
 
 ### Apps that use a fixed base path (`keep_prefix`)
@@ -43,6 +43,21 @@ If an app is already configured to serve under a specific base path:
 1. Expand **Advanced** when adding a port (or toggle an existing row) and enable **App uses this base path**.
 2. Copy the shown `/_fwd/<agent>/<port>/` prefix into the app's own base-path configuration.
 3. With `keep_prefix` enabled, the Hub preserves `/_fwd/<agent>/<port>/` in upstream HTTP and WebSocket paths.
+
+### Single-page apps (SPA mode)
+
+If the page loads but shows `Not Found`, the client router may be treating the forwarding prefix as part of the app's route. For an app served at `/`, such as a default HAPI installation, select **Compatibility (SPA)** and click **Open** again. Your browser saves the selection per Agent and port. If the selector shows **App base path**, turn off **App uses this base path** to switch modes. That base path setting affects everyone using the port.
+
+SPA mode loads the app's home page in a same-origin iframe. The app sees its own path while the address bar keeps the `/_fwd/<agent>/<port>/__filebox_spa/` prefix. **Copy link** includes this prefix, so update any existing bookmarks. Refreshing a deep link loads the home page and restores the client route. **Copy base path** still copies the original forwarding prefix.
+
+Minimal examples in Chrome passed link clicks, back and forward navigation, and deep-link refreshes with the following routers.
+
+| Routing style | Tested libraries |
+| --- | --- |
+| Path (`/items/42?tab=a`) | Angular Router, React Router, Vue Router, TanStack Router, Solid Router, Preact Router, Wouter, Navigo, page.js |
+| Hash (`/#/items/42?tab=a`) | Angular Router, React Router, Vue Router, svelte-spa-router |
+
+Use standard mode for apps that render different pages on the server, require a top-level window, or block embedding. Filebox preserves the app's framing restrictions. Both modes block service worker registration. Use the app's own origin for offline access or background push notifications.
 
 ### Loopback Host checks
 

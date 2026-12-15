@@ -118,6 +118,20 @@ fn authority_bounce() -> Response {
     response
 }
 
+fn spa_shell() -> Response {
+    const SCRIPT: &str = include_str!("../../assets/fwd-spa.js");
+    let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(SCRIPT.as_bytes()));
+    let mut response = axum::response::Html(format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Filebox</title></head><body><iframe title="Forwarded app" style="position:fixed;inset:0;width:100%;height:100%;border:0"></iframe><a hidden rel="noreferrer">Unable to embed this app. Open in standard mode</a><script>{SCRIPT}</script></body></html>"#
+    )).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&format!(
+        "default-src 'none'; script-src 'sha256-{hash}'; style-src 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+    )).unwrap());
+    response
+}
+
 pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Response {
     let document = super::body::document(request.method(), request.headers());
     let sid = session_cookie(request.headers(), &state.cookie_suffix);
@@ -181,6 +195,11 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
     let prefix = format!("/_fwd/{agent}/{port}");
     let Some((keep_prefix, trusted)) = forward_lookup.flatten() else { return failure(StatusCode::NOT_FOUND, document); };
     if !trusted { return failure(StatusCode::FORBIDDEN, document); }
+    if !keep_prefix && document && !websocket && request.method() == Method::GET
+        && rest.is_some_and(|path| path.starts_with("__filebox_spa/"))
+        && request.headers().get("sec-fetch-dest").is_none_or(|v| v == "document") {
+        return spa_shell();
+    }
     let scope = state.tunnels.scope(state.clone(), session.principal_id.clone(), session.expires_at, agent.into(), port);
     let base = own.join(request.uri().path_and_query().unwrap().as_str()).unwrap();
     let signer = super::manifest::Signer::new(base, prefix.clone(), session);

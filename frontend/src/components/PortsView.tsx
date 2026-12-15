@@ -15,6 +15,32 @@ export function PortsView({ agent, onRefresh }: Props) {
   return <PortsViewContent key={agent.id} agent={agent} onRefresh={onRefresh} />;
 }
 
+function WebModeSelect({ label, spa, keepPrefix, disabled, onChange }: {
+  label: string;
+  spa: boolean;
+  keepPrefix?: boolean;
+  disabled: boolean;
+  onChange: (spa: boolean) => void;
+}) {
+  const active = spa && !keepPrefix;
+  return <select
+    aria-label={label}
+    title={keepPrefix ? 'Turn off “App uses this base path” to choose a web mode.' : 'Web mode for this browser'}
+    disabled={disabled || keepPrefix}
+    value={keepPrefix ? 'prefix' : spa ? 'spa' : 'standard'}
+    onChange={event => onChange(event.target.value === 'spa')}
+    style={{
+      ...styles.input, marginTop: 0, width: 'auto', maxWidth: '100%', padding: '0 4px',
+      color: active ? c.accent : c.text, background: active ? c.accentBg : c.bg,
+      cursor: disabled || keepPrefix ? 'default' : 'pointer',
+    }}
+  >
+    <option value="standard">Standard</option>
+    <option value="spa">Compatibility (SPA)</option>
+    {keepPrefix && <option value="prefix">App base path</option>}
+  </select>;
+}
+
 function PortsViewContent({ agent, onRefresh }: Props) {
   const isMobile = useIsMobile();
   const isStandalone = useIsStandalone();
@@ -22,6 +48,23 @@ function PortsViewContent({ agent, onRefresh }: Props) {
   const [port, setPort] = useState('');
   const [name, setName] = useState('');
   const [keepPrefix, setKeepPrefix] = useState(false);
+  const [draftSpa, setDraftSpa] = useState(false);
+  const spaKey = `filebox:spa-ports:${agent.id}`;
+  const [spaPorts, setSpaPorts] = useState<Set<number>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(spaKey) ?? '[]');
+      if (Array.isArray(saved)) return new Set(saved.filter(Number.isInteger));
+    } catch { /* Storage can be disabled. */ }
+    return new Set();
+  });
+  function setSpa(port: number, enabled: boolean) {
+    if (spaPorts.has(port) === enabled) return;
+    const next = new Set(spaPorts);
+    if (enabled) next.add(port);
+    else next.delete(port);
+    setSpaPorts(next);
+    try { localStorage.setItem(spaKey, JSON.stringify([...next])); } catch { /* Use the in-memory preference. */ }
+  }
   const [busy, setBusy] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const [observedConfigError, setObservedConfigError] = useState(agent.last_config_error);
@@ -62,7 +105,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
     setErrors((previous) => ({ ...previous, [scope]: null }));
     try {
       await operation();
-      if (scope === 'add') { setPort(''); setName(''); setKeepPrefix(false); }
+      if (scope === 'add') { setPort(''); setName(''); setKeepPrefix(false); setDraftSpa(false); }
     } catch (cause) {
       const details = cause as api.ApiError;
       const message = details?.message || api.friendlyMessage(cause);
@@ -85,7 +128,11 @@ function PortsViewContent({ agent, onRefresh }: Props) {
       setError('This port is already listed.');
       return;
     }
-    void change(() => api.addForward(agent.id, { port: value, name: name.trim() || `Port ${value}`, ...(keepPrefix ? { keep_prefix: true } : {}) }));
+    void change(async () => {
+      const result = await api.addForward(agent.id, { port: value, name: name.trim() || `Port ${value}`, ...(keepPrefix ? { keep_prefix: true } : {}) });
+      if (result.state !== 'superseded') setSpa(value, draftSpa && !keepPrefix);
+      return result;
+    });
   }
 
   return <section style={{ ...styles.view, padding: isMobile ? 16 : 24 }} aria-label="Ports">
@@ -112,17 +159,23 @@ function PortsViewContent({ agent, onRefresh }: Props) {
           <input aria-label="Name (optional)" value={name} onChange={(event) => { setName(event.target.value); clearAddError(); }}
             style={isMobile ? { ...styles.input, fontSize: 16 } : styles.input} disabled={busy === 'add'} placeholder="Local app" />
         </label>
+        <label style={{ ...styles.label, display: 'grid', gap: 5 }}>Web mode
+          <WebModeSelect label="Web mode" spa={draftSpa} keepPrefix={keepPrefix} disabled={busy === 'add'} onChange={setDraftSpa} />
+        </label>
         <button type="submit" disabled={!!busy} style={{ ...styles.button, color: c.onAccent, background: c.accent, borderColor: c.accent, opacity: busy ? 0.6 : 1 }}>
           {busy === 'add' ? 'Saving…' : 'Add port'}
         </button>
-        <details style={{ flex: '1 0 100%', fontSize: 11, color: c.textSecondary }}>
-          <summary style={{ cursor: 'pointer' }}>Advanced</summary>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
-            <input type="checkbox" checked={keepPrefix} disabled={busy === 'add'} onChange={(event) => setKeepPrefix(event.target.checked)} />App uses this base path
-          </label>
-          <p style={{ margin: '6px 0', lineHeight: 1.5 }}>Keep the forwarding prefix for apps configured with this base URL.</p>
-          <code style={{ display: 'block', fontFamily: font.mono, overflowWrap: 'anywhere' }}>{`/_fwd/${encodeURIComponent(agent.id)}/${/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535 ? Number(port) : '<port>'}/`}</code>
-        </details>
+        <div style={{ flex: '1 0 100%', display: 'flex', flexWrap: 'wrap', gap: '6px 14px', fontSize: 11, color: c.textSecondary }}>
+          <details style={{ minWidth: 0 }}>
+            <summary style={{ cursor: 'pointer' }}>Advanced</summary>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
+              <input type="checkbox" checked={keepPrefix} disabled={busy === 'add'} onChange={(event) => setKeepPrefix(event.target.checked)} />App uses this base path
+            </label>
+            <p style={{ margin: '6px 0', lineHeight: 1.5 }}>Keep the forwarding prefix for apps configured with this base URL.</p>
+            <code style={{ display: 'block', fontFamily: font.mono, overflowWrap: 'anywhere' }}>{`/_fwd/${encodeURIComponent(agent.id)}/${/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535 ? Number(port) : '<port>'}/`}</code>
+          </details>
+          {!keepPrefix && <span>Try Compatibility (SPA) if a page shows “Not Found”. Web mode is saved in this browser.</span>}
+        </div>
         {error && errorNotice(error, 'add')}
       </form>
       <div style={styles.list}>
@@ -130,14 +183,18 @@ function PortsViewContent({ agent, onRefresh }: Props) {
           <p style={styles.emptyTitle}>No ports yet</p>
           <p style={styles.emptyBody}>Add a local web service above.</p>
         </div> : forwards.map((forward, index) => {
-          const path = api.forwardPath(agent.id, forward.port);
+          const base = api.forwardPath(agent.id, forward.port);
+          const spa = !forward.keep_prefix && spaPorts.has(forward.port);
+          const path = spa ? base + '__filebox_spa/' : base;
           const rowError = errors[forward.port];
           const canOpen = forward.trusted === true && agent.status !== 'offline' && !pending;
-          return <div key={forward.port} style={{ ...styles.row, ...(index === forwards.length - 1 ? { borderBottom: 'none' } : {}) }}>
+          return <div key={forward.port} style={{ ...styles.row, padding: isMobile ? 10 : '12px 14px', ...(index === forwards.length - 1 ? { borderBottom: 'none' } : {}) }}>
             <div style={styles.identity}><span style={styles.name}>{forward.name}</span><span style={styles.port}>:{forward.port}</span>
               {forward.trusted !== true && <span style={{ fontSize: 11, color: c.textMuted }}>Not trusted by agent</span>}
             </div>
-            <div style={styles.actions}>
+            <div style={{ ...styles.actions, gap: isMobile ? 4 : 6 }}>
+              <WebModeSelect label={`Web mode for ${forward.name}`} spa={spa} keepPrefix={forward.keep_prefix}
+                disabled={!!busy} onChange={enabled => setSpa(forward.port, enabled)} />
               {canOpen ? (
                 <a
                   href={path}
@@ -152,18 +209,24 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                 setErrors((previous) => ({ ...previous, [forward.port]: ok ? null : 'Could not copy the link.' }));
               }}>{copiedPath === path ? <IconCheck /> : <IconClipboard />}</button>
               <button type="button" aria-label={`Delete ${forward.name}`} title="Delete port" disabled={!!busy}
-                style={{ ...styles.iconButton, opacity: busy ? 0.6 : 1 }} onClick={() => void change(() => api.deleteForward(agent.id, forward.port), String(forward.port))}><IconTrash /></button>
+                style={{ ...styles.iconButton, opacity: busy ? 0.6 : 1 }} onClick={() => void change(async () => {
+                  const result = await api.deleteForward(agent.id, forward.port);
+                  if (result.state !== 'superseded') setSpa(forward.port, false);
+                  return result;
+                }, String(forward.port))}><IconTrash /></button>
             </div>
             <div style={{ flex: '1 0 100%', minWidth: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 11, color: c.textSecondary }}>
               <label title="Keeps the forwarding prefix for apps configured with this base URL." style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <input type="checkbox" aria-label={`App uses this base path for ${forward.name}`} checked={!!forward.keep_prefix} disabled={!!busy}
                   onChange={(event) => void change(() => api.setForwardPrefix(agent.id, forward.port, event.target.checked), String(forward.port))} />App uses this base path
               </label>
-              <code style={{ fontFamily: font.mono, overflowWrap: 'anywhere' }}>{path}</code>
-              <button type="button" aria-label={`Copy base path for ${forward.name}`} title="Copy base path" style={styles.iconButton} onClick={async () => {
-                const ok = await copyToClipboard(path, `prefix:${path}`);
-                setErrors((previous) => ({ ...previous, [forward.port]: ok ? null : 'Could not copy the base path.' }));
-              }}>{copiedPath === `prefix:${path}` ? <IconCheck /> : <IconClipboard />}</button>
+              <div style={{ display: 'flex', alignItems: 'center', minWidth: 0, gap: 4 }}>
+                <code style={{ fontFamily: font.mono, overflowWrap: 'anywhere' }}>{base}</code>
+                <button type="button" aria-label={`Copy base path for ${forward.name}`} title="Copy base path" style={styles.iconButton} onClick={async () => {
+                  const ok = await copyToClipboard(base, `prefix:${base}`);
+                  setErrors((previous) => ({ ...previous, [forward.port]: ok ? null : 'Could not copy the base path.' }));
+                }}>{copiedPath === `prefix:${base}` ? <IconCheck /> : <IconClipboard />}</button>
+              </div>
             </div>
             {busy === String(forward.port) && <span role="status" style={{ fontSize: 11, color: c.textSecondary }}>Saving…</span>}
             {rowError && errorNotice(rowError, String(forward.port))}
@@ -185,11 +248,11 @@ const styles = {
   button: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', height: 30, boxSizing: 'border-box', padding: '0 10px', borderWidth: 1, borderStyle: 'solid', borderColor: c.border, borderRadius: radius.sm, background: c.bg, color: c.textSecondary, fontFamily: font.sans, fontSize: 12, textDecoration: 'none', cursor: 'pointer', whiteSpace: 'nowrap' },
   iconButton: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, padding: 0, border: 0, borderRadius: radius.sm, background: 'transparent', color: c.textSecondary, cursor: 'pointer' },
   list: { display: 'flex', flexDirection: 'column', border: `1px solid ${c.border}`, borderRadius: radius.md, background: c.bg, overflow: 'hidden', flexShrink: 0 },
-  row: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '12px 14px', borderBottom: `1px solid ${c.borderSubtle}` },
+  row: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, borderBottom: `1px solid ${c.borderSubtle}` },
   identity: { display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: 8, minWidth: 0, flex: '1 1 120px' },
   name: { fontSize: 13, fontWeight: 500, overflowWrap: 'anywhere' },
   port: { fontSize: 11, fontFamily: font.mono, color: c.textMuted },
-  actions: { display: 'flex', alignItems: 'center', gap: 6 },
+  actions: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', maxWidth: '100%' },
   empty: { textAlign: 'center', padding: '28px 16px' },
   emptyTitle: { margin: 0, fontSize: 13.5, fontWeight: 600, color: c.text },
   emptyBody: { margin: '6px auto 0', maxWidth: 360, fontSize: 12.5, lineHeight: 1.45, color: c.textMuted },
