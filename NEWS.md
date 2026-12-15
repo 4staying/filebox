@@ -2,6 +2,14 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v3.6.6
+
+### Fixed
+- Ask Nginx and OpenResty to disable response buffering for forwarded server-sent events (SSE). This fixes live messages that only appeared after refreshing the page when a proxy buffered the stream.
+
+### Upgrade notes
+- Upgrade the Hub and its bundled frontend. No Agent update is required. If your proxy ignores `X-Accel-Buffering`, set `proxy_buffering off` in the location that handles `/_fwd/`.
+
 ## v3.6.5
 
 ### Added

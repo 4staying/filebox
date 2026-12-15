@@ -59,6 +59,12 @@ Web 端口转发**默认拒绝所有端口**。在界面中添加或打开端口
 
 依赖服务端按路径渲染、需要顶层窗口或禁止嵌入的应用请用普通模式。Filebox 会保留上游的嵌入限制。两种模式都禁止转发应用注册 Service Worker，需要离线访问或后台推送时请使用应用自己的独立地址。
 
+### 只有刷新后才看到新消息
+
+若普通请求成功，但浏览器网络面板中的 `EventSource` 请求一直为 0 字节并反复重连，请检查反向代理的响应缓冲。正常的 SSE 连接会保持打开，且能在 **EventStream** 中持续看到事件。分享截图时请遮住查询参数中的令牌。
+
+在 Nginx 或 OpenResty 转发 `/_fwd/` 的现有 `location` 中设置 `proxy_http_version 1.1;`、`proxy_buffering off;` 和 `proxy_cache off;`，保留原有的 Host 和 WebSocket 设置。若经过多层代理，请逐层检查。参见 [Nginx 示例](/zh/guide/install-hub#nginx-示例)。
+
 ### 本机 Host 校验兼容
 
 Hub 会向上游服务呈现回环 `Host` / `Origin` / `Referer`，因此开启了严格 localhost 校验的应用（如 Jupyter 或本地 Web API）可直接正常工作。若 Hub 部署在非 443 端口的反向代理后，请在反代配置中保留 `Host $http_host`（见 [Hub 配置与 HTTPS](/zh/ops/hub)）。

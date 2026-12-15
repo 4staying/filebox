@@ -59,6 +59,12 @@ Minimal examples in Chrome passed link clicks, back and forward navigation, and 
 
 Use standard mode for apps that render different pages on the server, require a top-level window, or block embedding. Filebox preserves the app's framing restrictions. Both modes block service worker registration. Use the app's own origin for offline access or background push notifications.
 
+### Messages appear only after a refresh
+
+If ordinary requests succeed but the browser's Network panel shows repeated zero-byte `EventSource` requests, check response buffering at the reverse proxy. A healthy SSE connection stays open and delivers events in the **EventStream** tab. Hide query tokens before sharing screenshots.
+
+In the existing Nginx or OpenResty `location` that handles `/_fwd/`, set `proxy_http_version 1.1;`, `proxy_buffering off;` and `proxy_cache off;`. Keep the existing Host and WebSocket settings. Check each proxy in the chain. See the [Hub installation guide](/guide/install-hub).
+
 ### Loopback Host checks
 
 The Hub presents loopback `Host` / `Origin` / `Referer` headers to the local service so apps with strict localhost checks (such as Jupyter or local API servers) work reliably. When deployed behind a reverse proxy on a non-443 HTTPS port, preserve `Host $http_host` (see [Hub config & HTTPS](/ops/hub)).
