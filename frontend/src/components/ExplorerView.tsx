@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -10,11 +9,19 @@ import {
 import { FixedSizeList, type ListChildComponentProps } from 'react-window';
 import * as api from '../api/client';
 import type { FsEntry, RootInfo } from '../api/client';
-import { isRetryableError, retryAsync, throwIfAgentError } from '../api/retry';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
 import { c, font, radius } from '../theme';
-import { getEntryIcon, IconFolder } from './fileListShared';
+import { formatDate, formatSize, getEntryIcon, IconFolder } from './fileListShared';
+import {
+  isSameOrDescendant, nodeKey, normalizePinPath, parentPath, splitNodeKey,
+  type DirectoryState, type ExplorerIndex, type ExplorerRow, type ExplorerSortKey,
+} from './explorerTree';
+import { directoryErrorMessage, PAGE_LIMIT } from './useExplorerLoader';
+import { useExplorerExpansion } from './useExplorerExpansion';
+import { useExplorerViewport } from './useExplorerViewport';
+import { useExplorerNavigation } from './useExplorerNavigation';
+import { ExplorerTrail, OpenFolder, type ExplorerLayout } from './ExplorerTrail';
 import { IconPin } from './icons';
 import { FileDownloadLink } from './FileDownloadLink';
 
@@ -41,162 +48,8 @@ interface Props {
   onRootsChange?: () => void | Promise<void>;
 }
 
-interface DirectoryState {
-  items: FsEntry[];
-  nextCursor: string | null;
-  loading: boolean;
-  loadPhase: 'queued' | 'loading' | 'slow' | null;
-  loadMode: 'replace' | 'append' | null;
-  loaded: boolean;
-  error: string | null;
-  errorRetryable: boolean;
-  errorAppend: boolean;
-  lastUsed: number;
-}
-
-interface LoadTask {
-  key: string;
-  root: string;
-  path: string;
-  cursor?: string;
-  append: boolean;
-  seq: number;
-}
-
-type ExplorerRow =
-  | {
-      kind: 'node';
-      id: string;
-      root: string;
-      path: string;
-      fullPath: string;
-      label: string;
-      depth: number;
-      isRoot: boolean;
-      isDirectory: boolean;
-      denied: boolean;
-      expanded: boolean;
-      loading: boolean;
-      entry?: FsEntry;
-    }
-  | {
-      kind: 'message';
-      id: string;
-      root: string;
-      parentPath: string;
-      depth: number;
-      message: string;
-      retryable: boolean;
-      append: boolean;
-    }
-  | {
-      kind: 'loading';
-      id: string;
-      root: string;
-      parentPath: string;
-      depth: number;
-      message: string;
-    }
-  | {
-      kind: 'load-more';
-      id: string;
-      root: string;
-      parentPath: string;
-      depth: number;
-      loading: boolean;
-    };
-
-type ExplorerSortKey = 'name' | 'modified';
-
-const PAGE_LIMIT = 200;
-const MAX_EXPANDED_DIRECTORIES = 32;
-const MAX_CACHED_DIRECTORIES = 64;
-const MAX_CACHED_ENTRIES = 20_000;
-const MAX_CONCURRENT_LOADS = 2;
-const SLOW_DIRECTORY_LOAD_MS = 8_000;
-const DIRECTORY_LOAD_TIMEOUT_MS = 35_000;
 const EXPLORER_SORT_KEY_STORAGE = 'filebox.explorerSortKey';
 const EXPLORER_SORT_ASC_STORAGE = 'filebox.explorerSortAsc';
-const FILE_NAME_COLLATOR = new Intl.Collator(undefined, {
-  sensitivity: 'base',
-  numeric: true,
-});
-const SORTED_ENTRIES_CACHE = new WeakMap<
-  FsEntry[],
-  Map<string, FsEntry[]>
->();
-const APPENDED_ENTRIES = new WeakMap<
-  FsEntry[],
-  { previous: FsEntry[]; appended: FsEntry[] }
->();
-const MODIFIED_TIME_CACHE = new WeakMap<FsEntry, number>();
-
-function directoryErrorMessage(error: unknown): string {
-  const friendly = api.friendlyMessage(error);
-  if (friendly !== 'An unexpected error occurred.') return friendly;
-  if (error instanceof Error && error.message) {
-    if (/failed to fetch|load failed|networkerror|network request failed/i.test(error.message)) {
-      return 'Network connection was interrupted. Check the connection and retry.';
-    }
-    return error.message;
-  }
-  if (typeof error === 'string' && error.trim()) return error;
-  if (
-    typeof error === 'object'
-    && error !== null
-    && 'message' in error
-    && typeof error.message === 'string'
-    && error.message.trim()
-  ) {
-    return error.message;
-  }
-  return 'Failed to load folder.';
-}
-
-const EMPTY_DIRECTORY: DirectoryState = {
-  items: [],
-  nextCursor: null,
-  loading: false,
-  loadPhase: null,
-  loadMode: null,
-  loaded: false,
-  error: null,
-  errorRetryable: false,
-  errorAppend: false,
-  lastUsed: 0,
-};
-
-export function nodeKey(root: string, path: string): string {
-  return `${root}\u0000${path}`;
-}
-
-export function splitNodeKey(key: string): { root: string; path: string } {
-  const split = key.indexOf('\u0000');
-  return { root: key.slice(0, split), path: key.slice(split + 1) };
-}
-
-export function childPath(parent: string, name: string): string {
-  return parent === '/' ? `/${name}` : `${parent}/${name}`;
-}
-
-export function parentPath(path: string): string {
-  if (path === '/') return '/';
-  const parts = path.split('/').filter(Boolean);
-  parts.pop();
-  return parts.length === 0 ? '/' : `/${parts.join('/')}`;
-}
-
-export function displayPath(rootPath: string, relativePath: string): string {
-  const base = rootPath.replace(/\/+$/, '');
-  return relativePath === '/' ? base || '/' : `${base}${relativePath}`;
-}
-
-export function normalizePinPath(path: string): string {
-  let normalized = path.length > 1 ? path.replace(/\/+$/, '') : path;
-  if (!normalized.startsWith('/')) normalized = `/${normalized}`;
-  return normalized || '/';
-}
-
 function isPendingAgentUpdate(value: unknown): boolean {
   return (
     typeof value === 'object'
@@ -206,149 +59,13 @@ function isPendingAgentUpdate(value: unknown): boolean {
   );
 }
 
-export function compareExplorerEntries(
-  a: FsEntry,
-  b: FsEntry,
-  sortBy: ExplorerSortKey,
-  sortAsc: boolean,
-): number {
-  const aDirectory = a.entry_type === 'directory';
-  const bDirectory = b.entry_type === 'directory';
-  if (aDirectory !== bDirectory) return aDirectory ? -1 : 1;
-
-  let comparison = 0;
-  if (sortBy === 'modified') {
-    const aTime = modifiedTime(a);
-    const bTime = modifiedTime(b);
-    const aHasTime = Number.isFinite(aTime);
-    const bHasTime = Number.isFinite(bTime);
-    if (aHasTime !== bHasTime) return aHasTime ? -1 : 1;
-    if (aHasTime && bHasTime) comparison = aTime - bTime;
-  } else {
-    comparison = FILE_NAME_COLLATOR.compare(a.name, b.name);
-  }
-
-  if (comparison !== 0) return sortAsc ? comparison : -comparison;
-  return FILE_NAME_COLLATOR.compare(a.name, b.name);
+export function ExplorerView(props: Props) {
+  // Requests, cache, pins and viewport belong to a single agent. Changing
+  // views preserves this instance. Changing agents discards it atomically.
+  return <AgentExplorer key={props.agentId} {...props} />;
 }
 
-function modifiedTime(entry: FsEntry): number {
-  const cached = MODIFIED_TIME_CACHE.get(entry);
-  if (cached !== undefined) return cached;
-  const parsed = entry.modified ? Date.parse(entry.modified) : Number.NaN;
-  MODIFIED_TIME_CACHE.set(entry, parsed);
-  return parsed;
-}
-
-export function mergeSortedEntries(
-  left: FsEntry[],
-  right: FsEntry[],
-  sortBy: ExplorerSortKey,
-  sortAsc: boolean,
-): FsEntry[] {
-  const merged: FsEntry[] = [];
-  let leftIndex = 0;
-  let rightIndex = 0;
-  while (leftIndex < left.length && rightIndex < right.length) {
-    if (
-      compareExplorerEntries(
-        left[leftIndex],
-        right[rightIndex],
-        sortBy,
-        sortAsc,
-      ) <= 0
-    ) {
-      merged.push(left[leftIndex]);
-      leftIndex += 1;
-    } else {
-      merged.push(right[rightIndex]);
-      rightIndex += 1;
-    }
-  }
-  if (leftIndex < left.length) merged.push(...left.slice(leftIndex));
-  if (rightIndex < right.length) merged.push(...right.slice(rightIndex));
-  return merged;
-}
-
-export function sortedExplorerEntries(
-  items: FsEntry[],
-  sortBy: ExplorerSortKey,
-  sortAsc: boolean,
-): FsEntry[] {
-  const cacheKey = `${sortBy}:${sortAsc ? 'asc' : 'desc'}`;
-  const cached = SORTED_ENTRIES_CACHE.get(items)?.get(cacheKey);
-  if (cached) return cached;
-
-  const append = APPENDED_ENTRIES.get(items);
-  const sorted = append
-    ? mergeSortedEntries(
-        sortedExplorerEntries(append.previous, sortBy, sortAsc),
-        sortedExplorerEntries(append.appended, sortBy, sortAsc),
-        sortBy,
-        sortAsc,
-      )
-    : [...items].sort(
-        (a, b) => compareExplorerEntries(a, b, sortBy, sortAsc),
-      );
-  if (append) APPENDED_ENTRIES.delete(items);
-  const itemCache = SORTED_ENTRIES_CACHE.get(items) ?? new Map<string, FsEntry[]>();
-  itemCache.set(cacheKey, sorted);
-  SORTED_ENTRIES_CACHE.set(items, itemCache);
-  return sorted;
-}
-
-export function appendExplorerEntries(existing: FsEntry[], appended: FsEntry[]): FsEntry[] {
-  const combined = [...existing, ...appended];
-  APPENDED_ENTRIES.set(combined, { previous: existing, appended });
-  return combined;
-}
-
-export function isSameOrDescendant(
-  candidateKey: string,
-  root: string,
-  path: string,
-): boolean {
-  const candidate = splitNodeKey(candidateKey);
-  if (candidate.root !== root) return false;
-  if (candidate.path === path) return true;
-  return path === '/'
-    ? candidate.path.startsWith('/')
-    : candidate.path.startsWith(`${path}/`);
-}
-
-export function totalCachedEntries(nodes: Map<string, DirectoryState>): number {
-  let total = 0;
-  nodes.forEach((state) => {
-    total += state.items.length;
-  });
-  return total;
-}
-
-export function trimCollapsedCache(
-  nodes: Map<string, DirectoryState>,
-  expanded: Set<string>,
-): Map<string, DirectoryState> {
-  let totalEntries = totalCachedEntries(nodes);
-  while (
-    nodes.size > MAX_CACHED_DIRECTORIES
-    || totalEntries > MAX_CACHED_ENTRIES
-  ) {
-    let candidate: { key: string; state: DirectoryState } | null = null;
-    nodes.forEach((state, key) => {
-      if (expanded.has(key)) return;
-      if (!candidate || state.lastUsed < candidate.state.lastUsed) {
-        candidate = { key, state };
-      }
-    });
-    if (!candidate) break;
-    const evicted = candidate as { key: string; state: DirectoryState };
-    nodes.delete(evicted.key);
-    totalEntries -= evicted.state.items.length;
-  }
-  return nodes;
-}
-
-export function ExplorerView({
+function AgentExplorer({
   agentId,
   roots,
   active,
@@ -374,16 +91,10 @@ export function ExplorerView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [rootsSignature],
   );
-  const [nodes, setNodes] = useState<Map<string, DirectoryState>>(new Map());
-  const nodesRef = useRef(nodes);
   const firstRootKey = enabledRoots[0] ? nodeKey(enabledRoots[0].name, '/') : null;
-  // Start fully collapsed: opening Explorer must not auto-expand the first
-  // root (the user decides what to open). Selection still defaults to the
-  // first root so keyboard navigation works immediately.
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const expandedRef = useRef(expanded);
-  const [selectedId, setSelectedId] = useState<string | null>(firstRootKey);
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [selection, setSelectedId] = useState<string | null>(firstRootKey);
+  const selectedRoot = selection && splitNodeKey(selection).root;
+  const selectedId = enabledRoots.some(root => root.name === selectedRoot) ? selection : firstRootKey;
   const [notice, setNotice] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<ExplorerSortKey>(() => {
     try {
@@ -404,55 +115,10 @@ export function ExplorerView({
   const [pinBusyIds, setPinBusyIds] = useState<Set<string>>(new Set());
   const pinBusyRef = useRef<Set<string>>(new Set());
   const pinQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
-  const [viewportHeight, setViewportHeight] = useState(0);
-  const viewportRef = useRef<HTMLDivElement>(null);
-  const listRef = useRef<FixedSizeList>(null);
   const mountedRef = useRef(true);
-  const usageTickRef = useRef(0);
-  const requestSeqRef = useRef(0);
-  const scheduledRef = useRef<Map<string, number>>(new Map());
-  const queueRef = useRef<LoadTask[]>([]);
-  const activeRef = useRef<Map<string, { controller: AbortController; seq: number }>>(new Map());
-  const reservedEntriesRef = useRef<Map<number, number>>(new Map());
-  const refreshSeqsRef = useRef<Set<number>>(new Set());
-  const refreshFailedRef = useRef(false);
-  const refreshCancelledRef = useRef(false);
   const noticeTimerRef = useRef<number | null>(null);
-  const pumpRef = useRef<() => void>(() => {});
-  // Scroll position of the virtual list, preserved across hide/show (the
-  // panel is display:none'd when another view is active, which zeroes the
-  // viewport and would otherwise reset the tree's scroll on return).
-  const scrollOffsetRef = useRef(0);
-  const viewportHiddenRef = useRef(true);
-  // A reveal that completed while the panel was hidden defers its scroll here
-  // (stored as the target row's id, resolved to an index at restore time so
-  // late-arriving loads that shift rows can't scroll to a stale index); the
-  // show-transition effect performs it once the viewport is measurable.
-  const pendingRevealScrollRef = useRef<string | null>(null);
-  // Files → Explorer sync: the directory currently being revealed (expanded +
-  // selected + scrolled into view), and the key of the last finished reveal.
-  // The done-key guards the attempt loop so it only acts while a reveal is
-  // outstanding and never re-fires for a target that already resolved.
-  const revealTargetRef = useRef<{ root: string; path: string } | null>(null);
-  const revealDoneKeyRef = useRef<string | null>(null);
-  // Whether the last settled reveal hit the exact target (vs a fallback
-  // ancestor) — reused when a re-click of the same folder settles against an
-  // already-done reveal, so the notice stays honest about the position.
-  const revealDoneExactRef = useRef<boolean | null>(null);
-  // When the user manually collapses a branch the reveal was walking toward,
-  // the reveal stands down for that exact directory (telemetry refreshes hand
-  // App a fresh `currentDir` object with the same key — without this flag they
-  // would re-arm the reveal and re-expand what the user just collapsed). A
-  // genuine navigation (key change) clears the flag and re-arms. `lastDirKey`
-  // distinguishes genuine navigation from identity-only churn.
-  const revealCancelledKeyRef = useRef<string | null>(null);
-  const lastDirKeyRef = useRef<string | null>(null);
-  // Pending "locate a folder" notice (search jump in Explorer mode). Armed by
-  // the locateRequest nonce, fired exactly once by the next reveal settle —
-  // or immediately when the target is already revealed. Cleared on settle so
-  // unrelated later reveals stay silent.
-  const locatePendingRef = useRef(false);
-  const locateNonceRef = useRef<number | null>(null);
+  const currentKey = currentDir ? nodeKey(currentDir.root, currentDir.path) : null;
+  const locateNonce = locateRequest?.nonce ?? null;
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
   useEffect(() => {
     try {
@@ -491,661 +157,64 @@ export function ExplorerView({
     }
   }, []);
 
-  // Fires the pending locate notice exactly once, when a reveal settles:
-  // "exact" = the target folder's own row was found (or was already
-  // revealed); otherwise the tree landed on the nearest available ancestor
-  // (folder gone, expansion cap, or a failed load). The message stays honest
-  // about which case happened.
-  const settleReveal = useCallback((exact: boolean) => {
-    if (!locatePendingRef.current) return;
-    locatePendingRef.current = false;
-    showNotice(
-      exact ? 'Located the folder.' : 'Located the nearest available folder.',
-      2_500,
-    );
-  }, [showNotice]);
-
-  // One canonical way to end a reveal: mark it done (the attempt loop stands
-  // down), clear the pending target and any cancelled-branch flag, optionally
-  // select a row, optionally scroll to it (deferring while the panel is
-  // hidden), and fire the pending locate notice. `exact` says whether the
-  // settle hit the target folder itself vs a fallback ancestor — the notice
-  // wording depends on it.
-  const finishReveal = useCallback((
-    targetKey: string,
-    exact: boolean,
-    selectId: string | null,
-    scrollToRow: number | null,
-  ) => {
-    revealDoneKeyRef.current = targetKey;
-    revealDoneExactRef.current = exact;
-    revealTargetRef.current = null;
-    revealCancelledKeyRef.current = null;
-    if (selectId !== null) setSelectedId(selectId);
-    settleReveal(exact);
-    if (scrollToRow !== null) {
-      if (viewportHeight > 0) {
-        // Drop any stale deferred scroll from a hidden completion — the
-        // immediate scroll wins. scrollToItem fires onScroll, which
-        // re-stashes the resulting offset, so a later hide/show restores
-        // this position.
-        pendingRevealScrollRef.current = null;
-        listRef.current?.scrollToItem(scrollToRow, 'smart');
-      } else {
-        // Panel hidden: defer the scroll to the show-transition effect.
-        pendingRevealScrollRef.current = targetKey;
-      }
-    }
-  }, [settleReveal, viewportHeight]);
-
-  const finishRefreshTask = useCallback((
-    seq: number,
-    result: 'success' | 'failed' | 'cancelled',
-  ) => {
-    if (!refreshSeqsRef.current.delete(seq)) return;
-    if (result === 'failed') refreshFailedRef.current = true;
-    if (result === 'cancelled') refreshCancelledRef.current = true;
-    if (refreshSeqsRef.current.size > 0 || !mountedRef.current) return;
-
-    if (refreshCancelledRef.current) {
-      showNotice('Refresh cancelled. Retry when ready.', 2_500);
-    } else if (refreshFailedRef.current) {
-      showNotice('Refresh finished with errors. Use Retry on the affected folder.', 4_000);
-    } else {
-      showNotice('Refresh complete.', 1_800);
-    }
-  }, [showNotice]);
-
-  const updateNodes = useCallback((
-    updater: (previous: Map<string, DirectoryState>) => Map<string, DirectoryState>,
-  ) => {
-    setNodes((previous) => {
-      const next = updater(previous);
-      nodesRef.current = next;
-      return next;
-    });
-  }, []);
-
-  const startTask = useCallback((task: LoadTask) => {
-    const controller = new AbortController();
-    let result: 'success' | 'failed' | 'cancelled' = 'success';
-    let timedOut = false;
-    activeRef.current.set(task.key, { controller, seq: task.seq });
-    updateNodes((previous) => {
-      const next = new Map(previous);
-      const existing = previous.get(task.key) ?? EMPTY_DIRECTORY;
-      next.set(task.key, {
-        ...existing,
-        loadPhase: 'loading',
-        loadMode: task.append ? 'append' : 'replace',
-      });
-      return next;
-    });
-
-    const slowTimer = window.setTimeout(() => {
-      if (
-        !mountedRef.current
-        || scheduledRef.current.get(task.key) !== task.seq
-      ) return;
-      updateNodes((previous) => {
-        const next = new Map(previous);
-        const existing = previous.get(task.key);
-        if (existing?.loading) {
-          next.set(task.key, { ...existing, loadPhase: 'slow' });
-        }
-        return next;
-      });
-    }, SLOW_DIRECTORY_LOAD_MS);
-    const timeoutTimer = window.setTimeout(() => {
-      if (scheduledRef.current.get(task.key) !== task.seq) return;
-      timedOut = true;
-      controller.abort();
-    }, DIRECTORY_LOAD_TIMEOUT_MS);
-
-    const setFailure = (message: string, retryable = false) => {
-      updateNodes((previous) => {
-        const next = new Map(previous);
-        const existing = previous.get(task.key) ?? EMPTY_DIRECTORY;
-        next.set(task.key, {
-          ...existing,
-          loading: false,
-          loadPhase: null,
-          loadMode: null,
-          loaded: true,
-          error: message,
-          errorRetryable: retryable,
-          errorAppend: task.append,
-          lastUsed: ++usageTickRef.current,
-        });
-        return next;
-      });
-    };
-
-    void retryAsync(
-      async () => throwIfAgentError(await api.fsList(
-        agentId,
-        task.root,
-        task.path,
-        PAGE_LIMIT,
-        task.cursor,
-        false,
-        controller.signal,
-      )),
-      {
-        maxAttempts: 3,
-        agentId,
-        signal: controller.signal,
-      },
-    ).then((data) => {
-      if (timedOut) {
-        result = 'failed';
-        setFailure('Folder loading timed out. Check the connection and retry.', true);
-        return;
-      }
-      if (
-        !mountedRef.current
-        || controller.signal.aborted
-        || scheduledRef.current.get(task.key) !== task.seq
-      ) {
-        result = 'cancelled';
-        return;
-      }
-      updateNodes((previous) => {
-        const next = new Map(previous);
-        const existing = previous.get(task.key) ?? EMPTY_DIRECTORY;
-        next.set(task.key, {
-          items: task.append
-            ? appendExplorerEntries(existing.items, data.items)
-            : data.items,
-          nextCursor: data.next_cursor ?? null,
-          loading: false,
-          loadPhase: null,
-          loadMode: null,
-          loaded: true,
-          error: null,
-          errorRetryable: false,
-          errorAppend: false,
-          lastUsed: ++usageTickRef.current,
-        });
-        return trimCollapsedCache(next, expandedRef.current);
-      });
-    }).catch((error: unknown) => {
-      if (timedOut && mountedRef.current) {
-        result = 'failed';
-        setFailure('Folder loading timed out. Check the connection and retry.', true);
-        return;
-      }
-      if (
-        !mountedRef.current
-        || controller.signal.aborted
-        || (error as { name?: string })?.name === 'AbortError'
-        || scheduledRef.current.get(task.key) !== task.seq
-      ) {
-        result = 'cancelled';
-        return;
-      }
-      result = 'failed';
-      setFailure(directoryErrorMessage(error), isRetryableError(error));
-    }).finally(() => {
-      window.clearTimeout(slowTimer);
-      window.clearTimeout(timeoutTimer);
-      reservedEntriesRef.current.delete(task.seq);
-      const active = activeRef.current.get(task.key);
-      if (active?.seq === task.seq) {
-        activeRef.current.delete(task.key);
-      }
-      if (scheduledRef.current.get(task.key) === task.seq) {
-        scheduledRef.current.delete(task.key);
-      }
-      finishRefreshTask(task.seq, result);
-      pumpRef.current();
-    });
-  }, [agentId, finishRefreshTask, updateNodes]);
-
-  const pumpQueue = useCallback(() => {
-    while (
-      activeRef.current.size < MAX_CONCURRENT_LOADS
-      && queueRef.current.length > 0
-    ) {
-      const task = queueRef.current[0];
-      if (scheduledRef.current.get(task.key) !== task.seq) {
-        queueRef.current.shift();
-        reservedEntriesRef.current.delete(task.seq);
-        continue;
-      }
-      // A cancelled request for the same directory may still be unwinding.
-      // Keep the replacement queued until that exact slot has been released.
-      if (activeRef.current.has(task.key)) return;
-      queueRef.current.shift();
-      startTask(task);
-    }
-  }, [startTask]);
-  useEffect(() => {
-    pumpRef.current = pumpQueue;
-  }, [pumpQueue]);
-
-  const scheduleLoad = useCallback((
-    root: string,
-    path: string,
-    append = false,
-  ): number | null => {
-    const key = nodeKey(root, path);
-    if (scheduledRef.current.has(key)) return null;
-    const existing = nodesRef.current.get(key) ?? EMPTY_DIRECTORY;
-    const reserved = Array.from(reservedEntriesRef.current.values())
-      .reduce((sum, count) => sum + count, 0);
-    const reserveForTask = append || existing.items.length === 0
-      ? PAGE_LIMIT
-      : 0;
-    if (
-      totalCachedEntries(nodesRef.current)
-      + reserved
-      + reserveForTask
-      > MAX_CACHED_ENTRIES
-    ) {
-      showNotice(
-        `Explorer keeps at most ${MAX_CACHED_ENTRIES.toLocaleString()} cached items. `
-        + 'Collapse folders before loading more.',
-      );
-      return null;
-    }
-
-    const seq = ++requestSeqRef.current;
-    scheduledRef.current.set(key, seq);
-    reservedEntriesRef.current.set(seq, reserveForTask);
-    updateNodes((previous) => {
-      const next = new Map(previous);
-      next.set(key, {
-        ...(previous.get(key) ?? EMPTY_DIRECTORY),
-        loading: true,
-        loadPhase: 'queued',
-        loadMode: append ? 'append' : 'replace',
-        error: null,
-        errorRetryable: false,
-        errorAppend: false,
-        lastUsed: ++usageTickRef.current,
-      });
-      return next;
-    });
-    queueRef.current.push({
-      key,
-      root,
-      path,
-      cursor: append ? existing.nextCursor ?? undefined : undefined,
-      append,
-      seq,
-    });
-    pumpRef.current();
-    return seq;
-  }, [showNotice, updateNodes]);
-
-  const cancelLoads = useCallback((keys: Set<string>) => {
-    if (keys.size === 0) return;
-    queueRef.current = queueRef.current.filter((task) => {
-      if (!keys.has(task.key)) return true;
-      reservedEntriesRef.current.delete(task.seq);
-      if (scheduledRef.current.get(task.key) === task.seq) {
-        scheduledRef.current.delete(task.key);
-      }
-      finishRefreshTask(task.seq, 'cancelled');
-      return false;
-    });
-    keys.forEach((key) => {
-      const active = activeRef.current.get(key);
-      if (active) {
-        if (scheduledRef.current.get(key) === active.seq) {
-          scheduledRef.current.delete(key);
-        }
-        active.controller.abort();
-      }
-    });
-    updateNodes((previous) => {
-      const next = new Map(previous);
-      keys.forEach((key) => {
-        const state = next.get(key);
-        if (state?.loading) {
-          next.set(key, {
-            ...state,
-            loading: false,
-            loadPhase: null,
-            loadMode: null,
-          });
-        }
-      });
-      return next;
-    });
-    pumpRef.current();
-  }, [finishRefreshTask, updateNodes]);
-
-  const collapseDirectory = useCallback((root: string, path: string) => {
-    const collapsedKeys = new Set<string>();
-    expandedRef.current.forEach((key) => {
-      if (isSameOrDescendant(key, root, path)) collapsedKeys.add(key);
-    });
-    const nextExpanded = new Set(expandedRef.current);
-    collapsedKeys.forEach((key) => nextExpanded.delete(key));
-    expandedRef.current = nextExpanded;
-    setExpanded(nextExpanded);
-    setSelectedId(nodeKey(root, path));
-    cancelLoads(collapsedKeys);
-    updateNodes((previous) => (
-      trimCollapsedCache(new Map(previous), nextExpanded)
-    ));
-  }, [cancelLoads, updateNodes]);
-
-  const expandDirectory = useCallback((root: string, path: string) => {
-    const key = nodeKey(root, path);
-    if (expandedRef.current.has(key)) return;
-    if (expandedRef.current.size >= MAX_EXPANDED_DIRECTORIES) {
-      showNotice(
-        `Explorer can keep ${MAX_EXPANDED_DIRECTORIES} folders expanded at once. `
-        + 'Collapse a folder to continue.',
-      );
-      return;
-    }
-    const nextExpanded = new Set(expandedRef.current);
-    nextExpanded.add(key);
-    expandedRef.current = nextExpanded;
-    setExpanded(nextExpanded);
-    const state = nodesRef.current.get(key);
-    if (!state?.loaded && !state?.loading) {
-      scheduleLoad(root, path);
-    } else if (state) {
-      updateNodes((previous) => {
-        const next = new Map(previous);
-        next.set(key, { ...state, lastUsed: ++usageTickRef.current });
-        return next;
-      });
-    }
-  }, [scheduleLoad, showNotice, updateNodes]);
+  const { expanded, nodes, rows, visible, actions } =
+    useExplorerExpansion(agentId, enabledRoots, active, showNotice, sortBy, sortAsc);
+  const selectedNode = useMemo(() => rows.find(selectedId), [rows, selectedId]);
+  const { viewportRef, listRef, height, layout, trailId, onScroll } =
+    useExplorerViewport(rows, selectedId, rowHeight, visible);
+  const { navigateHere, stop, cancel, finding } = useExplorerNavigation({
+    currentKey, nonce: locateNonce, ready: active && height > 0, rows, nodes, actions,
+    listRef, select: setSelectedId, onNavigateDir, showNotice,
+  });
 
   const toggleDirectory = useCallback((root: string, path: string) => {
-    // A manual expand/collapse takes over from any pending Files→Explorer
-    // reveal targeting this branch, so the reveal never re-expands a folder
-    // the user just collapsed (or fights a collapse-all).
-    const target = revealTargetRef.current;
-    if (target && isSameOrDescendant(
-      nodeKey(target.root, target.path),
-      root,
-      path,
-    )) {
-      revealTargetRef.current = null;
-      revealDoneKeyRef.current = null;
-      revealCancelledKeyRef.current = nodeKey(target.root, target.path);
-    }
-    const key = nodeKey(root, path);
-    if (expandedRef.current.has(key)) {
-      collapseDirectory(root, path);
-    } else {
-      expandDirectory(root, path);
-    }
-  }, [collapseDirectory, expandDirectory]);
-
-  const rows = useMemo<ExplorerRow[]>(() => {
-    const flattened: ExplorerRow[] = [];
-    const appendChildren = (root: RootInfo, path: string, depth: number) => {
-      const key = nodeKey(root.name, path);
-      const state = nodes.get(key) ?? EMPTY_DIRECTORY;
-      if (state.loading && state.loadMode === 'replace') {
-        const message = state.loadPhase === 'queued'
-          ? 'Waiting to load…'
-          : state.loadPhase === 'slow'
-            ? 'Still loading this folder…'
-            : 'Loading folder…';
-        flattened.push({
-          kind: 'loading',
-          id: `loading:${key}`,
-          root: root.name,
-          parentPath: path,
-          depth,
-          message,
-        });
-      }
-      const sortedItems = sortedExplorerEntries(state.items, sortBy, sortAsc);
-      sortedItems.forEach((entry) => {
-        const pathForEntry = childPath(path, entry.name);
-        const id = nodeKey(root.name, pathForEntry);
-        const directory = entry.entry_type === 'directory';
-        flattened.push({
-          kind: 'node',
-          id,
-          root: root.name,
-          path: pathForEntry,
-          fullPath: displayPath(root.path_display, pathForEntry),
-          label: entry.name,
-          depth,
-          isRoot: false,
-          isDirectory: directory,
-          denied: entry.denied,
-          expanded: directory && expanded.has(id),
-          loading: directory && !!nodes.get(id)?.loading,
-          entry,
-        });
-        if (directory && expanded.has(id)) {
-          appendChildren(root, pathForEntry, depth + 1);
-        }
-      });
-      if (state.error) {
-        flattened.push({
-          kind: 'message',
-          id: `error:${key}`,
-          root: root.name,
-          parentPath: path,
-          depth,
-          message: state.error,
-          retryable: state.errorRetryable,
-          append: state.errorAppend,
-        });
-      }
-      if (state.nextCursor && !(state.error && state.errorAppend)) {
-        flattened.push({
-          kind: 'load-more',
-          id: `more:${key}:${state.nextCursor}`,
-          root: root.name,
-          parentPath: path,
-          depth,
-          loading: state.loading && state.loadMode === 'append',
-        });
-      }
-    };
-
-    enabledRoots.forEach((root) => {
-      const id = nodeKey(root.name, '/');
-      flattened.push({
-        kind: 'node',
-        id,
-        root: root.name,
-        path: '/',
-        fullPath: root.path_display,
-        label: root.name,
-        depth: 0,
-        isRoot: true,
-        isDirectory: true,
-        denied: false,
-        expanded: expanded.has(id),
-        loading: !!nodes.get(id)?.loading,
-      });
-      if (expanded.has(id)) appendChildren(root, '/', 1);
-    });
-    return flattened;
-  }, [enabledRoots, expanded, nodes, sortAsc, sortBy]);
-
-  const nodeRows = useMemo(
-    () => rows.flatMap((row, index) => (row.kind === 'node' ? [{ row, index }] : [])),
-    [rows],
-  );
-  const selectedNode = useMemo(
-    () => nodeRows.find(({ row }) => row.id === selectedId) ?? null,
-    [nodeRows, selectedId],
-  );
-
-  // Files → Explorer sync: walk the tree toward the reveal target. Expands
-  // every ancestor that isn't expanded (scheduling loads as needed), then once
-  // the target's own row exists — i.e. all ancestors finished loading —
-  // selects it and scrolls it into view. Re-runs on every rows change until
-  // the target resolves; the done-key makes it a no-op afterwards. Ancestors
-  // are added monotonically, so it terminates even if a level fails to load
-  // (the deepest reachable node is selected instead). A locateRequest bump
-  // also arms the pending locate notice, which every settle point (exact or
-  // fallback) fires exactly once.
-  //
-  // The reveal target is derived from the shared browse position (currentDir)
-  // right here rather than in a separate effect, so an agent switch (which
-  // wipes the target in the layout effect above) re-arms the reveal in the
-  // same commit instead of one render late.
-  useEffect(() => {
-    if (!currentDir) {
-      revealTargetRef.current = null;
-      revealDoneKeyRef.current = null;
-      revealCancelledKeyRef.current = null;
-      lastDirKeyRef.current = null;
-      // No tree to reveal — drop any armed locate notice so it can't fire
-      // against an unrelated later reveal.
-      locatePendingRef.current = false;
-      return;
-    }
-    // Consume a locate request (search jump in Explorer mode): arm the
-    // pending notice exactly once per nonce, even for an already-revealed
-    // target, without re-arming on unrelated later renders.
-    const nonce = locateRequest?.nonce ?? null;
-    if (nonce !== null && locateNonceRef.current !== nonce) {
-      locateNonceRef.current = nonce;
-      locatePendingRef.current = true;
-    }
-    const targetKey = nodeKey(currentDir.root, currentDir.path);
-    if (lastDirKeyRef.current !== targetKey) {
-      // Genuine navigation (or first run) — allow re-arming a cancelled reveal.
-      lastDirKeyRef.current = targetKey;
-      revealCancelledKeyRef.current = null;
-    }
-    if (revealCancelledKeyRef.current === targetKey) {
-      // The user manually collapsed this directory's branch — stand down
-      // (and drop any armed locate notice: claiming "located" would lie).
-      locatePendingRef.current = false;
-      return;
-    }
-    if (revealDoneKeyRef.current !== targetKey) {
-      revealTargetRef.current = { root: currentDir.root, path: currentDir.path };
-      revealDoneKeyRef.current = null;
-      revealDoneExactRef.current = null;
-    }
-
-    const target = revealTargetRef.current;
-    if (!target) {
-      // Already settled for this key (re-click of the same folder, or a
-      // position restore) — the tree is already positioned there.
-      finishReveal(targetKey, revealDoneExactRef.current === true, null, null);
-      return;
-    }
-
-    const root = enabledRoots.find((r) => r.name === target.root);
-    if (!root) {
-      // Target root is disabled/removed — nothing to reveal.
-      finishReveal(targetKey, false, null, null);
-      return;
-    }
-
-    const parts = target.path.split('/').filter(Boolean);
-    const chain: string[] = ['/'];
-    let acc = '';
-    for (const part of parts) {
-      acc = acc ? `${acc}/${part}` : `/${part}`;
-      chain.push(acc);
-    }
-
-    for (let i = 0; i < chain.length; i++) {
-      const path = chain[i];
-      const key = nodeKey(target.root, path);
-      if (expandedRef.current.has(key)) continue;
-      if (expandedRef.current.size >= MAX_EXPANDED_DIRECTORIES) {
-        // Expansion cap reached: select the deepest reachable ancestor and
-        // stop — don't fight the cap (and don't surface the cap notice for
-        // an automated reveal).
-        finishReveal(targetKey, false, nodeKey(target.root, chain[Math.max(0, i - 1)]), null);
-        return;
-      }
-      const state = nodesRef.current.get(key);
-      if (state?.loaded && state.error) {
-        // This ancestor failed to load — can't go deeper. Select it and stop.
-        finishReveal(targetKey, false, key, null);
-        return;
-      }
-      const next = new Set(expandedRef.current);
-      next.add(key);
-      expandedRef.current = next;
-      setExpanded(next);
-      if (!state?.loaded && !state?.loading) {
-        scheduleLoad(target.root, path);
-      }
-    }
-
-    // The target's own row only exists once its parent's listing loaded.
-    const targetIndex = nodeRows.findIndex(({ row }) => row.id === targetKey);
-    if (targetIndex === -1) {
-      // Target row absent. If the parent's listing finished (successfully or
-      // not), the target folder is genuinely gone — settle on the deepest
-      // existing ancestor instead of waiting forever. While the parent is
-      // still loading its row exists but the target may simply not have
-      // arrived yet, so keep retrying on the next rows change.
-      const parentPath = chain.length > 1 ? chain[chain.length - 2] : '/';
-      const parentState = nodesRef.current.get(nodeKey(target.root, parentPath));
-      if (!parentState?.loaded) return;
-      finishReveal(targetKey, false, nodeKey(target.root, parentPath), null);
-      return;
-    }
-
-    const rowIndex = nodeRows[targetIndex].index;
-    finishReveal(targetKey, true, targetKey, rowIndex);
-  }, [currentDir, enabledRoots, nodeRows, scheduleLoad, finishReveal, locateRequest]);
+    if (!expanded.has(nodeKey(root, path))) return actions.expand(root, path);
+    if (currentKey && isSameOrDescendant(currentKey, root, path)) stop();
+    actions.collapse(root, path);
+    setSelectedId(nodeKey(root, path));
+    return false;
+  }, [actions, currentKey, expanded, stop]);
 
   const selectNodeAt = useCallback((index: number) => {
-    const candidate = rows[index];
+    const candidate = rows.at(index);
     if (!candidate || candidate.kind !== 'node') return;
     setSelectedId(candidate.id);
     listRef.current?.scrollToItem(index, 'smart');
-  }, [rows]);
+  }, [listRef, rows]);
 
   const activateNode = useCallback((row: Extract<ExplorerRow, { kind: 'node' }>) => {
     setSelectedId(row.id);
     if (row.denied) return;
     if (row.isDirectory) {
-      const wasExpanded = row.expanded;
-      toggleDirectory(row.root, row.path);
+      const opened = toggleDirectory(row.root, row.path);
       // Directory sync: expanding a folder makes it the shared current
       // directory (the Files view follows). Collapsing does not move the
       // position — the user is just tucking the branch away.
-      if (!wasExpanded) onNavigateDir(row.root, row.path);
+      if (opened) navigateHere(row.root, row.path);
     } else if (row.entry) {
       // Opening a file also moves the shared position to its parent
       // directory, so switching to Files shows the file in the list (and the
       // preview ←/→ keyboard navigation works there).
-      onNavigateDir(row.root, parentPath(row.path));
+      navigateHere(row.root, parentPath(row.path));
       onFileSelect(row.root, row.path, row.entry);
     }
-  }, [onFileSelect, onNavigateDir, toggleDirectory]);
+  }, [onFileSelect, navigateHere, toggleDirectory]);
 
   const handleTreeKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
     if (target.closest('button') && !event.key.startsWith('Arrow')) return;
-    const selectedPosition = selectedNode
-      ? nodeRows.findIndex(({ row }) => row.id === selectedNode.row.id)
-      : -1;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const delta = event.key === 'ArrowDown' ? 1 : -1;
-      const nextPosition = Math.max(
-        0,
-        Math.min(nodeRows.length - 1, selectedPosition === -1 ? 0 : selectedPosition + delta),
-      );
-      const next = nodeRows[nextPosition];
+      const next = rows.adjacent(selectedNode?.index, delta);
       if (next) {
         selectNodeAt(next.index);
         // Selection sync: highlighting a directory in the tree moves the
         // shared browse position too, so the Files view follows the
         // highlighted folder (mirrors expand/open sync above). Files don't
         // move the position — they're only opened via Enter.
-        if (next.row.isDirectory) {
-          onNavigateDir(next.row.root, next.row.path);
+        if (next.row.isDirectory && !next.row.denied) {
+          navigateHere(next.row.root, next.row.path);
         }
       }
       return;
@@ -1160,16 +229,14 @@ export function ExplorerView({
     if (event.key === 'ArrowRight' && row.isDirectory) {
       event.preventDefault();
       if (!row.expanded) {
-        expandDirectory(row.root, row.path);
-        // Directory sync: keyboard expansion moves the shared position too.
-        onNavigateDir(row.root, row.path);
+        if (!row.denied && actions.expand(row.root, row.path)) navigateHere(row.root, row.path);
       } else {
-        const child = rows[selectedNode.index + 1];
+        const child = rows.at(selectedNode.index + 1);
         if (child?.kind === 'node' && child.depth === row.depth + 1) {
           selectNodeAt(selectedNode.index + 1);
           // Selection sync: moving into the first child highlights it, and
           // highlighting a directory moves the shared position.
-          if (child.isDirectory) onNavigateDir(child.root, child.path);
+          if (child.isDirectory && !child.denied) navigateHere(child.root, child.path);
         }
       }
       return;
@@ -1177,28 +244,25 @@ export function ExplorerView({
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
       if (row.isDirectory && row.expanded) {
-        collapseDirectory(row.root, row.path);
+        toggleDirectory(row.root, row.path);
         return;
       }
       if (!row.isRoot) {
         const parentId = nodeKey(row.root, parentPath(row.path));
-        const parentIndex = rows.findIndex(
-          (candidate) => candidate.kind === 'node' && candidate.id === parentId,
-        );
-        if (parentIndex !== -1) {
-          selectNodeAt(parentIndex);
+        const parent = rows.find(parentId);
+        if (parent) {
+          selectNodeAt(parent.index);
           // Selection sync: the parent is a directory by construction, so
           // highlighting it moves the shared position to it.
-          onNavigateDir(row.root, parentPath(row.path));
+          navigateHere(row.root, parentPath(row.path));
         }
       }
     }
   }, [
     activateNode,
-    collapseDirectory,
-    expandDirectory,
-    nodeRows,
-    onNavigateDir,
+    toggleDirectory,
+    actions,
+    navigateHere,
     rows,
     selectNodeAt,
     selectedNode,
@@ -1210,11 +274,6 @@ export function ExplorerView({
       showNotice('Unable to copy the path. Check browser clipboard permission and retry.', 4_000);
     }
   }, [copyToClipboard, showNotice]);
-
-  const handleCancelLoad = useCallback((root: string, path: string) => {
-    cancelLoads(new Set([nodeKey(root, path)]));
-    showNotice('Folder loading cancelled. You can expand or retry it again.', 2_500);
-  }, [cancelLoads, showNotice]);
 
   const handlePin = useCallback(async (
     row: Extract<ExplorerRow, { kind: 'node' }>,
@@ -1276,206 +335,65 @@ export function ExplorerView({
     const directory = selected
       ? (selected.isDirectory ? selected.path : parentPath(selected.path))
       : '/';
-    const targets = [directory];
-    const parent = parentPath(directory);
-    if (parent !== directory) targets.push(parent);
-    const sequences: number[] = [];
-    targets.slice(0, 2).forEach((path) => {
-      const seq = scheduleLoad(root, path);
-      if (seq !== null) sequences.push(seq);
-    });
-    if (sequences.length > 0) {
-      refreshFailedRef.current = false;
-      refreshCancelledRef.current = false;
-      sequences.forEach((seq) => refreshSeqsRef.current.add(seq));
-      showNotice(
-        `Refreshing ${sequences.length === 1 ? 'the selected folder' : 'the selected folder and its parent'}…`,
-      );
-      return;
-    }
-    const alreadyRefreshing = targets.some((path) => (
-      scheduledRef.current.has(nodeKey(root, path))
-    ));
-    if (alreadyRefreshing) {
-      showNotice('The selected branch is already refreshing.', 1_500);
-    }
-  }, [enabledRoots, scheduleLoad, selectedNode, showNotice]);
+    actions.refresh(root, directory);
+  }, [actions, enabledRoots, selectedNode]);
 
-  const collapseAll = useCallback(() => {
-    const allScheduled = new Set(scheduledRef.current.keys());
-    expandedRef.current = new Set();
-    setExpanded(new Set());
-    cancelLoads(allScheduled);
-    updateNodes((previous) => trimCollapsedCache(new Map(previous), new Set()));
-    const firstRoot = enabledRoots[0];
-    setSelectedId(firstRoot ? nodeKey(firstRoot.name, '/') : null);
-    // Collapse-all is a deliberate user reset — don't let a pending reveal
-    // re-expand everything.
-    revealTargetRef.current = null;
-    revealDoneKeyRef.current = null;
-    pendingRevealScrollRef.current = null;
-    revealCancelledKeyRef.current = currentDir
-      ? nodeKey(currentDir.root, currentDir.path)
-      : null;
+  const jumpToFolder = (root: string, path: string) => {
+    const target = rows.find(nodeKey(root, path));
+    if (!target) return;
+    setSelectedId(target.row.id);
+    listRef.current?.scrollToItem(target.index, 'start');
+    navigateHere(root, path);
+    viewportRef.current?.focus({ preventScroll: true });
+  };
+
+  const collapseTrail = (root: string, path: string) => {
+    const target = rows.find(nodeKey(root, path));
+    if (!target?.row.expanded) return;
+    toggleDirectory(root, path);
+    listRef.current?.scrollToItem(target.index, 'smart');
+    viewportRef.current?.focus({ preventScroll: true });
+  };
+
+  const collapseOthers = (root: string, path: string) => {
+    actions.collapseOthers(root, path);
+    const selected = selectedNode?.row;
+    const keepFile = selected && !selected.isDirectory && selected.root === root && parentPath(selected.path) === path;
+    if (!keepFile) setSelectedId(nodeKey(root, path));
+    navigateHere(root, path);
+    viewportRef.current?.focus({ preventScroll: true });
+  };
+
+  const collapseAll = () => {
+    stop();
+    actions.collapseAll();
+    setSelectedId(firstRootKey);
+    listRef.current?.scrollTo(0);
     showNotice(null);
-  }, [cancelLoads, currentDir, enabledRoots, showNotice, updateNodes]);
+  };
 
   useEffect(() => {
     mountedRef.current = true;
-    const scheduled = scheduledRef.current;
-    const reservedEntries = reservedEntriesRef.current;
-    const active = activeRef.current;
-    const pinBusy = pinBusyRef.current;
-    const pinQueues = pinQueuesRef.current;
     return () => {
       mountedRef.current = false;
-      queueRef.current = [];
-      scheduled.clear();
-      reservedEntries.clear();
-      pinBusy.clear();
-      pinQueues.clear();
-      if (noticeTimerRef.current !== null) {
-        window.clearTimeout(noticeTimerRef.current);
-      }
-      active.forEach(({ controller }) => controller.abort());
-      active.clear();
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
     };
   }, []);
-
-  // Agent switch: the `key={explorerStructureKey}` remount that used to reset
-  // the tree on agent changes is gone (Explorer stays mounted across view
-  // switches so expansion/scroll survive), so the reset happens in place.
-  // Everything belonging to the previous agent must be discarded before the
-  // new agent's tree renders. useLayoutEffect so the stale tree never paints
-  // (a passive effect would flash the old agent's cached nodes for a frame).
-  const prevAgentIdRef = useRef(agentId);
-  useLayoutEffect(() => {
-    if (prevAgentIdRef.current === agentId) return;
-    prevAgentIdRef.current = agentId;
-    queueRef.current = [];
-    activeRef.current.forEach(({ controller }) => controller.abort());
-    activeRef.current.clear();
-    scheduledRef.current.clear();
-    reservedEntriesRef.current.clear();
-    refreshSeqsRef.current.clear();
-    refreshFailedRef.current = false;
-    refreshCancelledRef.current = false;
-    const rootKey = firstRootKey;
-    // Fully collapsed on agent switch too — same policy as first mount.
-    const initial = new Set<string>();
-    nodesRef.current = new Map();
-    expandedRef.current = initial;
-    setNodes(new Map());
-    setExpanded(initial);
-    setSelectedId(rootKey);
-    setNotice(null);
-    scrollOffsetRef.current = 0;
-    pendingRevealScrollRef.current = null;
-    revealTargetRef.current = null;
-    revealDoneKeyRef.current = null;
-    revealCancelledKeyRef.current = null;
-    lastDirKeyRef.current = null;
-  }, [agentId, firstRootKey]);
-
-  // Root config changes (root added/removed/renamed/disabled) previously
-  // remounted the whole tree via `key`. In place, only the affected state has
-  // to go: cancel loads and drop expanded/nodes/selection for roots that are
-  // no longer enabled — everything else keeps its position.
-  useEffect(() => {
-    const enabled = new Set(enabledRoots.map((r) => r.name));
-    const stale = new Set<string>();
-    expandedRef.current.forEach((key) => {
-      if (!enabled.has(splitNodeKey(key).root)) stale.add(key);
-    });
-    nodesRef.current.forEach((_, key) => {
-      if (!enabled.has(splitNodeKey(key).root)) stale.add(key);
-    });
-    if (stale.size > 0) {
-      cancelLoads(stale);
-      const nextExpanded = new Set(expandedRef.current);
-      stale.forEach((key) => nextExpanded.delete(key));
-      expandedRef.current = nextExpanded;
-      setExpanded(nextExpanded);
-      const nextNodes = new Map<string, DirectoryState>();
-      nodesRef.current.forEach((state, key) => {
-        if (!stale.has(key)) nextNodes.set(key, state);
-      });
-      nodesRef.current = nextNodes;
-      setNodes(nextNodes);
-    }
-    if (selectedId && !enabled.has(splitNodeKey(selectedId).root)) {
-      setSelectedId(firstRootKey);
-    }
-  }, [cancelLoads, enabledRoots, firstRootKey, rootsSignature, selectedId]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      if (!active) {
-        cancelLoads(new Set(scheduledRef.current.keys()));
-        return;
-      }
-      expandedRef.current.forEach((key) => {
-        const state = nodesRef.current.get(key);
-        if (state?.loaded || state?.loading) return;
-        const { root, path } = splitNodeKey(key);
-        scheduleLoad(root, path);
-      });
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [active, cancelLoads, scheduleLoad]);
-
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    const measure = () => setViewportHeight(viewport.clientHeight);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(viewport);
-    return () => observer.disconnect();
-  }, []);
-
-  // Hide/show transition (another view active → Explorer active again): the
-  // panel's display:none zeroes the viewport, and react-window clamps the
-  // scroll offset to 0 while hidden. Restore what the user was looking at —
-  // unless a Files→Explorer reveal is waiting to scroll to the current
-  // directory, which takes priority (see the reveal effect above).
-  useEffect(() => {
-    if (viewportHeight > 0) {
-      if (viewportHiddenRef.current) {
-        viewportHiddenRef.current = false;
-        if (pendingRevealScrollRef.current !== null) {
-          const pendingId = pendingRevealScrollRef.current;
-          pendingRevealScrollRef.current = null;
-          // Resolve the id at restore time: rows may have shifted while the
-          // panel was hidden. scrollToItem fires onScroll, which re-stashes
-          // the resulting offset — no need to reset scrollOffsetRef here.
-          const pendingIndex = nodeRows.findIndex(({ row }) => row.id === pendingId);
-          if (pendingIndex !== -1) {
-            listRef.current?.scrollToItem(nodeRows[pendingIndex].index, 'smart');
-          }
-        } else if (scrollOffsetRef.current > 0) {
-          listRef.current?.scrollTo(scrollOffsetRef.current);
-        }
-      }
-    } else {
-      viewportHiddenRef.current = true;
-    }
-  }, [nodeRows, viewportHeight]);
 
   const rowData = useMemo<ExplorerRowData>(() => ({
     agentId,
     rows,
+    nodes,
+    layout,
     selectedId,
-    hoveredId,
-    setHoveredId,
     isMobile,
     copiedPath,
     pinnedIds,
     pinBusyIds,
     onActivate: activateNode,
-    onRetry: (root, path, append) => scheduleLoad(root, path, append),
-    onCancel: handleCancelLoad,
-    onLoadMore: (root, path) => scheduleLoad(root, path, true),
+    onRetry: actions.retry,
+    onCancel: cancel,
+    onLoadMore: actions.append,
     onCopy: handleCopy,
     onPin: handlePin,
     onAddToCollection,
@@ -1483,45 +401,74 @@ export function ExplorerView({
     activateNode,
     agentId,
     copiedPath,
-    handleCancelLoad,
+    cancel,
     handleCopy,
     handlePin,
-    hoveredId,
     isMobile,
     onAddToCollection,
     pinnedIds,
     pinBusyIds,
+    nodes,
+    layout,
     rows,
-    scheduleLoad,
+    actions,
     selectedId,
   ]);
 
+  const refreshing = [...nodes.values()].find(state => state.refreshing);
+  const progress = refreshing?.progress;
+  const status = finding ? `Finding folder… ${nodes.get(finding)?.items.length} checked`
+    : refreshing ? (progress ? `Refreshing… ${progress.loaded} / ${progress.limit}` : 'Refreshing…')
+    : notice;
+
   return (
     <div style={styles.container}>
-      <div style={styles.toolbar}>
+      <div style={{ ...styles.toolbar, ...(layout === 'tiny' ? styles.narrowToolbar : {}) }}>
         <div style={styles.titleBlock}>
-          <span style={styles.title}>Explorer</span>
+          {status && (
+            <div style={styles.notice} role="status">
+              <span style={styles.noticeText} title={status}>{status}</span>
+              {finding || refreshing ? (
+                <button type="button" style={styles.inlineButton} onClick={() => {
+                  if (!finding) return actions.cancelRefresh();
+                  const parent = splitNodeKey(finding);
+                  cancel(parent.root, parent.path);
+                }}>Cancel</button>
+              ) : (
+                <button type="button" onClick={() => showNotice(null)} style={styles.noticeDismiss}
+                  aria-label="Dismiss Explorer message">×</button>
+              )}
+            </div>
+          )}
+          {!status && layout !== 'tiny' && <span style={styles.title}>Explorer</span>}
+          {!status && (layout === 'wide' || layout === 'medium') && (
+            <span style={styles.openCount} title="Older branches fold automatically when space is needed">
+              {expanded.size} open
+            </span>
+          )}
         </div>
-        <span style={styles.sortLabel}>sort by:</span>
-        <select
-          value={sortBy}
-          onChange={(event) => setSortBy(event.target.value as ExplorerSortKey)}
-          style={styles.sortSelect}
-          aria-label="Sort Explorer by"
-          title="Sort Explorer by"
-        >
-          <option value="name">Name</option>
-          <option value="modified">Modified</option>
-        </select>
-        <button
-          type="button"
-          onClick={() => setSortAsc((current) => !current)}
-          style={styles.toolbarButton}
-          title={sortAsc ? 'Sort descending' : 'Sort ascending'}
-          aria-label={sortAsc ? 'Sort descending' : 'Sort ascending'}
-        >
-          <SortDirectionIcon ascending={sortAsc} />
-        </button>
+        {layout === 'wide' && <span style={styles.sortLabel}>Sort by</span>}
+        <div style={{ display: status && layout !== 'wide' ? 'none' : 'contents' }}>
+          <select
+            value={sortBy}
+            onChange={(event) => setSortBy(event.target.value as ExplorerSortKey)}
+            style={{ ...styles.sortSelect, ...(layout === 'tiny' ? { minWidth: 0, flexShrink: 1 } : {}) }}
+            aria-label="Sort Explorer by"
+            title="Sort Explorer by"
+          >
+            <option value="name">Name</option>
+            <option value="modified">Modified</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => setSortAsc((current) => !current)}
+            style={styles.toolbarButton}
+            title={sortAsc ? 'Sort descending' : 'Sort ascending'}
+            aria-label={sortAsc ? 'Sort descending' : 'Sort ascending'}
+          >
+            <SortDirectionIcon ascending={sortAsc} />
+          </button>
+        </div>
         <button
           type="button"
           onClick={refreshCurrentBranch}
@@ -1534,26 +481,27 @@ export function ExplorerView({
         <button
           type="button"
           onClick={collapseAll}
-          style={styles.toolbarButton}
+          style={{
+            ...styles.toolbarButton,
+            ...(layout === 'wide' || layout === 'medium' ? styles.collapseButton : {}),
+            opacity: expanded.size ? 1 : 0.5,
+          }}
           title="Collapse all folders"
           disabled={expanded.size === 0}
         >
           <CollapseIcon />
+          {(layout === 'wide' || layout === 'medium') && 'Collapse all'}
         </button>
       </div>
-      {notice && (
-        <div style={styles.notice} role="status">
-          <span>{notice}</span>
-          <button
-            type="button"
-            onClick={() => showNotice(null)}
-            style={styles.noticeDismiss}
-            aria-label="Dismiss Explorer message"
-          >
-            ×
-          </button>
-        </div>
-      )}
+      <ExplorerTrail
+        id={trailId}
+        openCount={expanded.size}
+        rootCount={enabledRoots.length}
+        layout={layout}
+        onJump={jumpToFolder}
+        onCollapse={collapseTrail}
+        onKeep={collapseOthers}
+      />
       <div
         ref={viewportRef}
         style={styles.viewport}
@@ -1562,7 +510,7 @@ export function ExplorerView({
         aria-label="File Explorer"
         aria-activedescendant={selectedNode ? `explorer-row-${selectedNode.index}` : undefined}
         onFocus={() => {
-          if (!selectedId && nodeRows[0]) selectNodeAt(nodeRows[0].index);
+          if (!selectedId && rows.length) selectNodeAt(0);
         }}
         onKeyDown={handleTreeKeyDown}
       >
@@ -1572,25 +520,17 @@ export function ExplorerView({
             <span style={styles.emptyHint}>Add a root in Settings.</span>
           </div>
         ) : (
-          // Kept mounted even while hidden (viewport measures 0): unmounting
-          // on hide made react-window reset the tree's scroll position, so
-          // switching back to Explorer always jumped to the top. The offset
-          // is stashed here and restored by the show-transition effect.
           <FixedSizeList
             ref={listRef}
-            height={Math.max(0, viewportHeight)}
+            height={height}
+            style={styles.list}
             itemCount={rows.length}
             itemSize={rowHeight}
             itemData={rowData}
-            itemKey={(index, data) => data.rows[index].id}
+            itemKey={(index, data) => data.rows.at(index)!.id}
             width="100%"
             overscanCount={8}
-            onScroll={({ scrollOffset }) => {
-              // While the panel is hidden (viewport measures 0), react-window
-              // may clamp the offset to 0 — ignore those events so they can't
-              // clobber the position we restore on show.
-              if (viewportHeight > 0) scrollOffsetRef.current = scrollOffset;
-            }}
+            onScroll={onScroll}
           >
             {ExplorerVirtualRow}
           </FixedSizeList>
@@ -1602,10 +542,10 @@ export function ExplorerView({
 
 interface ExplorerRowData {
   agentId: string;
-  rows: ExplorerRow[];
+  rows: ExplorerIndex;
+  nodes: Map<string, DirectoryState>;
+  layout: ExplorerLayout;
   selectedId: string | null;
-  hoveredId: string | null;
-  setHoveredId: (id: string | null) => void;
   isMobile: boolean;
   copiedPath: string | null;
   pinnedIds: Set<string>;
@@ -1624,17 +564,37 @@ function ExplorerVirtualRow({
   style,
   data,
 }: ListChildComponentProps<ExplorerRowData>) {
-  const row = data.rows[index];
+  const [hovered, setHovered] = useState(false);
+  const row = data.rows.at(index)!;
+  const wide = data.layout === 'wide';
+  const indent = wide ? 20 : 16;
+  const depth = Math.min(row.depth, wide ? 14 : data.layout === 'medium' ? 10 : data.layout === 'compact' ? 6 : 3);
+  const paddingLeft = 6 + depth * indent;
+  const guides = depth > 0 && (
+    <span aria-hidden style={{
+      position: 'absolute', inset: '0 auto 0 16px', pointerEvents: 'none',
+      width: depth * indent,
+      background: `repeating-linear-gradient(to right, ${c.border} 0 1px, transparent 1px ${indent}px)`,
+    }}>
+      <span style={{
+        position: 'absolute', top: 0, bottom: 0, right: 0, width: indent - 1,
+        borderLeft: `1px solid ${c.textFaint}`,
+      }}>
+        <span style={{ position: 'absolute', top: '50%', left: 0, width: indent - 9, borderTop: `1px solid ${c.textFaint}` }} />
+      </span>
+    </span>
+  );
   if (row.kind === 'loading') {
     return (
       <div
         style={{
           ...style,
           ...styles.messageRow,
-          paddingLeft: 12 + row.depth * 14,
+          paddingLeft: paddingLeft + 22,
         }}
         role="status"
       >
+        {guides}
         <span style={styles.inlineSpinner} />
         <span style={styles.loadingText}>{row.message}</span>
         <button
@@ -1653,10 +613,11 @@ function ExplorerVirtualRow({
         style={{
           ...style,
           ...styles.messageRow,
-          paddingLeft: 12 + row.depth * 14,
+          paddingLeft: paddingLeft + 22,
         }}
         role="alert"
       >
+        {guides}
         <span style={styles.errorText} title={row.message}>{row.message}</span>
         {row.retryable && (
           <button
@@ -1676,9 +637,10 @@ function ExplorerVirtualRow({
         style={{
           ...style,
           ...styles.messageRow,
-          paddingLeft: 12 + row.depth * 14,
+          paddingLeft: paddingLeft + 22,
         }}
       >
+        {guides}
         {row.loading ? (
           <>
             <span style={styles.inlineSpinner} />
@@ -1705,7 +667,7 @@ function ExplorerVirtualRow({
   }
 
   const selected = data.selectedId === row.id;
-  const hovered = data.hoveredId === row.id;
+  const directory = row.expanded ? data.nodes.get(row.id) : null;
   const showActions = !row.denied && (data.isMobile || selected || hovered);
   const canPin = row.isDirectory && !row.denied;
   const pinned = data.pinnedIds.has(row.id);
@@ -1727,15 +689,17 @@ function ExplorerVirtualRow({
       style={{
         ...style,
         ...styles.nodeRow,
-        paddingLeft: 6 + row.depth * 14,
+        paddingLeft,
+        ...(row.isRoot ? styles.rootRow : row.expanded ? styles.openRow : {}),
         ...(selected ? styles.nodeSelected : hovered ? styles.nodeHovered : {}),
         ...(row.denied ? styles.nodeDenied : {}),
       }}
       onClick={() => data.onActivate(row)}
-      onMouseEnter={() => data.setHoveredId(row.id)}
-      onMouseLeave={() => data.setHoveredId(null)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
       title={row.fullPath}
     >
+      {guides}
       {row.isDirectory ? (
         <button
           type="button"
@@ -1743,7 +707,7 @@ function ExplorerVirtualRow({
             event.stopPropagation();
             if (!row.denied) data.onActivate(row);
           }}
-          style={styles.chevronButton}
+          style={{ ...styles.chevronButton, color: row.expanded ? c.accent : c.textSecondary }}
           aria-label={row.expanded ? `Collapse ${row.label}` : `Expand ${row.label}`}
           disabled={row.denied}
         >
@@ -1753,15 +717,30 @@ function ExplorerVirtualRow({
         <span style={styles.chevronSpacer} />
       )}
       <span style={styles.entryIcon}>
-        {row.isRoot ? <IconFolder /> : row.entry ? getEntryIcon(row.entry) : <IconFolder />}
+        {row.expanded ? <OpenFolder /> : row.entry ? getEntryIcon(row.entry) : <IconFolder />}
       </span>
-      <span style={{ ...styles.nodeLabel, ...(row.isRoot ? styles.rootLabel : {}) }}>
+      <span style={{
+        ...styles.nodeLabel,
+        fontWeight: row.isRoot || row.expanded ? 600 : row.isDirectory ? 500 : 400,
+        color: selected || row.expanded ? c.accentHover : c.text,
+      }}>
         {row.label}
       </span>
+      {directory?.loaded && !directory.error && !directory.loading && (
+        <span style={styles.count} title={`${directory.items.length} items loaded`}>
+          {directory.items.length}{directory.nextCursor ? '+' : ''}
+        </span>
+      )}
       {row.denied && <span style={styles.deniedBadge}>denied</span>}
-      {showActions && (
-        <span style={styles.actions}>
-          {canDownload && (
+      {wide && !row.denied && (
+        <span style={styles.details}>
+          <span>{row.entry?.size != null && !row.isDirectory ? formatSize(row.entry.size) : ''}</span>
+          <span>{row.entry?.modified && Number.isFinite(Date.parse(row.entry.modified)) ? formatDate(row.entry.modified) : ''}</span>
+        </span>
+      )}
+      {(wide || showActions) && (
+        <span style={{ ...styles.actions, ...(wide ? styles.actionSlot : {}) }}>
+          {showActions && canDownload && (
             <FileDownloadLink
               agentId={data.agentId}
               root={row.root}
@@ -1773,7 +752,7 @@ function ExplorerVirtualRow({
               <DownloadIcon />
             </FileDownloadLink>
           )}
-          {canPin && (
+          {showActions && canPin && (
             <button
               type="button"
               onClick={(event) => {
@@ -1797,7 +776,7 @@ function ExplorerVirtualRow({
               {pinBusy ? <span style={styles.inlineSpinner} /> : <IconPin />}
             </button>
           )}
-          {canCollect && (
+          {showActions && canCollect && (
             <button
               type="button"
               onClick={(event) => {
@@ -1811,18 +790,20 @@ function ExplorerVirtualRow({
               <AddIcon />
             </button>
           )}
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              void data.onCopy(row.fullPath, row.id);
-            }}
-            style={styles.actionButton}
-            title={data.copiedPath === row.id ? 'Copied!' : 'Copy full path'}
-            aria-label={`Copy full path for ${row.label}`}
-          >
-            {data.copiedPath === row.id ? <CheckIcon /> : <CopyIcon />}
-          </button>
+          {showActions && (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                void data.onCopy(row.fullPath, row.id);
+              }}
+              style={styles.actionButton}
+              title={data.copiedPath === row.id ? 'Copied!' : 'Copy full path'}
+              aria-label={`Copy full path for ${row.label}`}
+            >
+              {data.copiedPath === row.id ? <CheckIcon /> : <CopyIcon />}
+            </button>
+          )}
         </span>
       )}
     </div>
@@ -1879,7 +860,7 @@ function SortDirectionIcon({ ascending }: { ascending: boolean }) {
 function CollapseIcon() {
   return (
     <svg style={styles.svg} viewBox="0 0 16 16" fill="none" aria-hidden>
-      <path d="M3 5h10M5 8h6M7 11h2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      <path d="m4 2 4 3 4-3M3 8h10m-9 6 4-3 4 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
   );
 }
@@ -1939,11 +920,23 @@ const styles: Record<string, CSSProperties> = {
     borderBottom: `1px solid ${c.border}`,
     boxSizing: 'border-box',
   },
+  narrowToolbar: {
+    padding: '0 4px', gap: 3,
+  },
   titleBlock: {
     display: 'flex',
     alignItems: 'center',
     flex: 1,
     minWidth: 0,
+  },
+  openCount: {
+    marginLeft: 10, color: c.textSecondary, fontSize: 11, whiteSpace: 'nowrap',
+    background: c.bgMuted, borderRadius: radius.pill, padding: '2px 7px',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  collapseButton: {
+    width: 'auto', padding: '0 8px', gap: 4, fontSize: 11.5, fontFamily: font.sans,
+    whiteSpace: 'nowrap', flexShrink: 0,
   },
   title: {
     fontSize: 13,
@@ -1951,10 +944,10 @@ const styles: Record<string, CSSProperties> = {
     color: c.text,
   },
   sortSelect: {
-    width: 86,
+    width: 90,
     height: 28,
     flexShrink: 0,
-    padding: '0 22px 0 7px',
+    padding: '0 2px 0 7px',
     border: `1px solid ${c.border}`,
     borderRadius: radius.sm,
     background: c.bg,
@@ -1971,6 +964,7 @@ const styles: Record<string, CSSProperties> = {
   },
   toolbarButton: {
     width: 30,
+    flexShrink: 0,
     height: 28,
     padding: 0,
     display: 'flex',
@@ -1983,17 +977,15 @@ const styles: Record<string, CSSProperties> = {
     cursor: 'pointer',
   },
   notice: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 8,
-    padding: '6px 8px 6px 12px',
-    borderBottom: `1px solid ${c.border}`,
-    background: c.warningBg,
-    color: c.textSecondary,
-    fontSize: 11.5,
-    lineHeight: 1.35,
+    display: 'flex', alignItems: 'center', minWidth: 0, gap: 4, color: c.textSecondary,
+    fontSize: 11.5, lineHeight: 1.35, fontVariantNumeric: 'tabular-nums',
+  },
+  noticeText: {
+    overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box',
+    WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
   },
   noticeDismiss: {
+    flexShrink: 0,
     marginLeft: 'auto',
     width: 24,
     height: 24,
@@ -2003,6 +995,7 @@ const styles: Record<string, CSSProperties> = {
     cursor: 'pointer',
     fontSize: 16,
   },
+  list: { overflowAnchor: 'none' },
   viewport: {
     flex: 1,
     minHeight: 0,
@@ -2033,11 +1026,17 @@ const styles: Record<string, CSSProperties> = {
     cursor: 'pointer',
     userSelect: 'none',
   },
+  rootRow: {
+    background: c.bgSubtle, boxShadow: `inset 0 -1px ${c.border}`,
+  },
+  openRow: {
+    background: c.bgSubtle,
+  },
   nodeHovered: {
     background: c.bgMuted,
   },
   nodeSelected: {
-    background: c.accentBg,
+    background: c.accentBg, boxShadow: `inset 3px 0 ${c.accent}`,
   },
   nodeDenied: {
     opacity: 0.45,
@@ -2077,8 +1076,17 @@ const styles: Record<string, CSSProperties> = {
     fontSize: 12.5,
     color: c.text,
   },
-  rootLabel: {
-    fontWeight: 600,
+  count: {
+    marginLeft: 4, color: c.textSecondary, flexShrink: 0, padding: '1px 5px',
+    fontSize: 10.5, fontVariantNumeric: 'tabular-nums', borderRadius: radius.sm, background: c.bgMuted,
+  },
+  details: {
+    marginLeft: 'auto', display: 'grid', gridTemplateColumns: '80px 115px',
+    textAlign: 'right', flexShrink: 0, fontVariantNumeric: 'tabular-nums',
+    color: c.textSecondary, fontSize: 11, paddingLeft: 12,
+  },
+  actionSlot: {
+    width: 80, marginLeft: 6, justifyContent: 'flex-end',
   },
   deniedBadge: {
     flexShrink: 0,
