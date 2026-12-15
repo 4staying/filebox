@@ -2,6 +2,17 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v3.6.5
+
+### Added
+- In Ports, choose **Compatibility (SPA)** for forwarded web apps that show “Not Found” under the forwarding path. The browser remembers the choice for each Agent and port. Standard mode remains the default. (#164)
+
+### Fixed
+- Stabilize scrolling in the Explorer tree and keep the current folder in sync when switching between Explorer and Files. (#163)
+
+### Upgrade notes
+- Upgrade the Hub and its bundled frontend together. Agents running v3.6.0 can keep their current version.
+
 ## v3.6.0
 
 ### Security

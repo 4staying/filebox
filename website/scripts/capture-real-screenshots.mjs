@@ -445,7 +445,7 @@ async function main() {
   const { readdir, stat } = await import('node:fs/promises')
   const files = (await readdir(outDir)).filter((f) => f.endsWith('.png') || f.endsWith('.webp')).sort()
   const lines = ['# Real Hub+Agent screenshots / 真实 Hub + Agent 截图', '',
-    `Source / 来源: ${baseUrl} (v3.6.0, FILEBOX_DEV_MODE local).`,
+    `Source / 来源: ${baseUrl} (v3.6.5, FILEBOX_DEV_MODE local).`,
     '', '| File / 文件 | Bytes / 字节 |', '|------|------|']
   for (const f of files) {
     const st = await stat(path.join(outDir, f))
