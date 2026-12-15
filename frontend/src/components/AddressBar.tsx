@@ -54,9 +54,6 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
     return () => document.removeEventListener('mousedown', handler);
   }, [editing]);
 
-  // Stable entries reference — only changes when actual entry names change
-  const entriesByName = useMemo(() => entries, [entries.map((e) => e.name).join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
-
   // Parse typed path into parent dir + partial segment
   const { parent, partial } = useMemo(() => {
     const t = typed.startsWith('/') ? typed : '/' + typed;
@@ -72,17 +69,21 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
     let cancelled = false;
 
     const fetchAndFilter = async () => {
-      let dirs: api.FsEntry[] = [];
+      let dirs: api.FsEntry[];
 
       if (parent === currentPath) {
         // Use already-loaded entries from the current directory
-        dirs = entriesByName.filter((e) => e.entry_type === 'directory' && !e.denied);
+        dirs = entries.filter((e) => e.entry_type === 'directory' && !e.denied);
       } else {
         // Check cache first
-        const cacheKey = `${selectedRoot}:${parent}`;
+        const cacheKey = JSON.stringify([agentId, selectedRoot, parent]);
         if (cache.current.has(cacheKey)) {
           dirs = cache.current.get(cacheKey)!;
         } else {
+          // Enter and Tab must never use the previous parent's results
+          // while this lookup is in flight (or if it fails).
+          setSuggestions([]);
+          setSelectedIdx(-1);
           try {
             const data = await api.fsList(agentId, selectedRoot, parent, 200);
             if (cancelled || data.error) return;
@@ -96,18 +97,17 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
 
       if (cancelled) return;
 
-      if (!partial) {
-        setSuggestions(dirs);
-      } else {
-        const lower = partial.toLowerCase();
-        setSuggestions(dirs.filter((d) => d.name.toLowerCase().startsWith(lower)));
-      }
-      setSelectedIdx(0);
+      const lower = partial.toLowerCase();
+      const matches = partial ? dirs.filter(d => d.name.toLowerCase().startsWith(lower)) : dirs;
+      setSuggestions(matches);
+      // A trailing slash denotes the folder itself. Tab can still complete
+      // the first child, but Enter requires an explicit child selection.
+      setSelectedIdx(partial ? Math.max(0, matches.findIndex(d => d.name === partial)) : -1);
     };
 
     fetchAndFilter();
     return () => { cancelled = true; };
-  }, [editing, parent, partial, selectedRoot, currentPath, entriesByName, agentId]);
+  }, [editing, parent, partial, selectedRoot, currentPath, entries, agentId]);
 
   // Clear cache when agent or roots change
   useEffect(() => {
@@ -149,7 +149,7 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
     if (e.key === 'Tab') {
       e.preventDefault();
       if (suggestions.length > 0) {
-        const s = suggestions[selectedIdx];
+        const s = suggestions[Math.max(0, selectedIdx)];
         const t = typed.startsWith('/') ? typed : '/' + typed;
         const idx = t.lastIndexOf('/');
         const prefix = idx <= 0 ? '/' : t.slice(0, idx) + '/';
@@ -160,7 +160,7 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
     }
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (suggestions.length > 0 && selectedIdx < suggestions.length) {
+      if (selectedIdx >= 0 && selectedIdx < suggestions.length) {
         // Navigate into the selected suggestion
         const t = typed.startsWith('/') ? typed : '/' + typed;
         const idx = t.lastIndexOf('/');

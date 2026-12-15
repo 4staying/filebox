@@ -118,6 +118,31 @@ describe('AddressBar', () => {
     expect(input().value).toBe('/new/New/');
   });
 
+  it.each([true, false])('ignores previous folder suggestions on fast Enter (Tab=%s)', async tab => {
+    const pending = deferred<Awaited<ReturnType<typeof fsList>>>();
+    vi.mocked(fsList).mockReturnValueOnce(pending.promise);
+    mount([entry('Old')]);
+    type('/C-pages/folder_224');
+    if (tab) await key('Tab');
+    expect(input().value).toBe('/C-pages/folder_224');
+    await key('Enter');
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('r', '/C-pages/folder_224');
+  });
+
+  it('keeps Enter at the root unless a child was explicitly selected', async () => {
+    mount([entry('Old')]);
+    type('/');
+    await key('Enter');
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('r', '/');
+  });
+
+  it('prefers the exact typed path over a longer prefix match', async () => {
+    mount([entry('Docs-old'), entry('Docs')]);
+    type('/Docs');
+    await key('Enter');
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('r', '/Docs');
+  });
+
   it('keeps a manually typed path usable after suggestion lookup fails', async () => {
     vi.mocked(fsList).mockRejectedValue(new Error('offline'));
     mount();
