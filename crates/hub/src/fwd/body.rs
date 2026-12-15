@@ -56,9 +56,6 @@ fn negotiate_browser_encoding(request: &HeaderMap) -> Option<BrowserEncoding> {
 }
 
 fn is_compressible_mime(mime: &str) -> bool {
-    if mime == "text/event-stream" {
-        return false;
-    }
     mime.starts_with("text/")
         || matches!(
             mime,
@@ -210,6 +207,13 @@ pub(super) fn document(method: &Method, headers: &HeaderMap) -> bool {
 pub(super) fn transform(body: Body, headers: &mut HeaderMap, method: &Method, status: StatusCode, request: &HeaderMap, (prefix, host, port, signer): (String, String, u16, Option<super::manifest::Signer>)) -> Body {
     if *method == Method::HEAD || status.is_informational() || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED | StatusCode::PARTIAL_CONTENT) { return body; }
     let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if mime == "text/event-stream" {
+        // A reverse proxy can otherwise hold the first events until its
+        // buffer fills, longer than the client's connection watchdog.
+        headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store, no-transform"));
+        return body;
+    }
     let html = mime == "text/html" && document(method, request);
     // The SPA child changes its document URL before the HTML parser loads
     // assets, so it cannot rely on the normal forwarded Referer fallback.

@@ -97,6 +97,16 @@ async fn harness() -> Harness {
             while let Some(Ok(message)) = socket.recv().await { if socket.send(message).await.is_err() { break; } }
         }) }))
         .route("/_fwd/{agent}/{port}/app", axum::routing::any(|uri: axum::http::Uri| async move { uri.to_string() }))
+        .route("/api/events", get(|uri: axum::http::Uri, headers: HeaderMap| async move {
+            let stream = async_stream::stream! {
+                let cursor = headers["last-event-id"].to_str().unwrap();
+                yield Ok::<_, std::io::Error>(format!("data: {uri} from {cursor}\n\n"));
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                yield Ok("id: 43\ndata: next\n\n".to_string());
+                std::future::pending::<()>().await;
+            };
+            ([("content-type", "text/event-stream; charset=UTF-8"), ("x-accel-buffering", "yes")], axum::body::Body::from_stream(stream))
+        }))
         .route("/events", get(|| async {
             let stream = async_stream::stream! {
                 yield Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"data: first\n\n"));
@@ -447,11 +457,36 @@ async fn websocket_upgrade_crosses_data_tunnel() {
 }
 
 #[tokio::test]
+async fn forwarded_event_stream_disables_proxy_buffering_and_preserves_resume_cursor() {
+    let harness = harness().await;
+    let client = reqwest::Client::new();
+    let base = format!("{}/_fwd/agent/{}", harness.hub, harness.port);
+    let path = "/api/events?token=fixture&sessionId=a%2Fb";
+    let mut response = client.get(format!("{base}{path}")).header(header::COOKIE, &harness.cookie)
+        .header(header::ACCEPT, "text/event-stream").header("last-event-id", "42")
+        .header(header::ACCEPT_ENCODING, "gzip, br, zstd").send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-accel-buffering"], "no");
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store, no-transform");
+    let mut data = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !data.ends_with(b"data: next\n\n") {
+            data.extend_from_slice(&response.chunk().await.unwrap().unwrap());
+        }
+    }).await.unwrap();
+    assert_eq!(data, format!("data: {path} from 42\n\nid: 43\ndata: next\n\n").as_bytes());
+    let ordinary = client.get(format!("{base}/authority")).header(header::COOKIE, &harness.cookie)
+        .header(header::ACCEPT, "text/event-stream").send().await.unwrap();
+    assert!(!ordinary.headers().contains_key("x-accel-buffering"));
+}
+
+#[tokio::test]
 async fn sse_flushes_through_full_router_without_compression_or_eof() {
     let harness = harness().await;
     let mut response = reqwest::Client::new().get(format!("{}/_fwd/agent/{}/events", harness.hub, harness.port))
         .header(header::COOKIE, &harness.cookie).header(header::ACCEPT_ENCODING, "gzip, br, zstd").send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-accel-buffering"], "no");
     assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
     assert!(response.headers().get(header::CONTENT_LENGTH).is_none());
     let first = tokio::time::timeout(Duration::from_secs(2), response.chunk()).await.unwrap().unwrap().unwrap();

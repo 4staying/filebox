@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-agent"
-version = "3.6.5"
+version = "3.6.6"
 dependencies = [
  "chrono",
  "dirs",
@@ -620,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-hub"
-version = "3.6.5"
+version = "3.6.6"
 dependencies = [
  "ammonia",
  "async-compression",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-protocol"
-version = "3.6.5"
+version = "3.6.6"
 dependencies = [
  "base64",
  "serde",
@@ -676,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-updater"
-version = "3.6.5"
+version = "3.6.6"
 dependencies = [
  "flate2",
  "hex",
