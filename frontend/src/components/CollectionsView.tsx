@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { currentSession } from '../state/sessionScope';
+import { rootIdentity, rootMappings } from '../state/rootIdentity';
+import { useLatestRequest } from '../hooks/useLatestRequest';
+import { isAccessDenied, statPath } from '../api/filesystem';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentInfo, CollectionInfo, CollectionItem, FsEntry } from '../api/client';
 import * as api from '../api/client';
 import { statToFsEntry } from '../api/client';
@@ -7,19 +11,20 @@ import { PreviewWorkspace } from './PreviewWorkspace';
 import { WorkspaceSplit } from './WorkspaceSplit';
 import { FileEntryList, type FileEntryListRowModel } from './FileEntryList';
 import { fileListStyles, sortFileListRows, type FileListSortKey } from './fileListShared';
-import type { usePreviewTabs } from '../hooks/usePreviewTabs';
+import type { PreviewControls } from '../state/previewTabs';
 import { useIsMobile } from '../state/useIsMobile';
 
 interface Props {
   agent: AgentInfo;
-  previewTabs: ReturnType<typeof usePreviewTabs>;
+  previewTabs: PreviewControls;
+  onFileSelect: (root: string, path: string, entry: FsEntry) => void;
   splitRatio: number;
   onSplitRatioChange: (ratio: number) => void;
   onOpenInFiles: (root: string, path: string) => void;
   onRefresh: () => void;
-  /** Mobile: hide file list while preview is fullscreen in App. */
+  /** Mobile: hide file list while MobilePreview is fullscreen. */
   hideList?: boolean;
-  /** Mobile: preview is rendered by App, not inline here. */
+  /** Mobile: WorkspaceContent renders the preview separately. */
   hidePreview?: boolean;
 }
 
@@ -43,19 +48,29 @@ interface CachedMeta {
   ts: number;
 }
 
-const metaStore = new Map<string, CachedMeta>();
+const MAX_META_ENTRIES = 4096;
+const sessionCaches = new WeakMap<AbortSignal, Map<string, CachedMeta>>();
 
-function metaKey(agentId: string, root: string, path: string): string {
-  return `${agentId}::${root}::${path}`;
+function metadataCache() {
+  const session = currentSession();
+  let store = sessionCaches.get(session);
+  if (!store) {
+    store = new Map();
+    sessionCaches.set(session, store);
+  }
+  return store;
+}
+
+function cacheMeta(key: string, meta: ItemMeta) {
+  const store = metadataCache();
+  store.delete(key);
+  store.set(key, { meta, ts: Date.now() });
+  if (store.size > MAX_META_ENTRIES) store.delete(store.keys().next().value!);
 }
 
 function getMeta(key: string): ItemMeta | null {
-  return metaStore.get(key)?.meta ?? null;
-}
-
-function isMetaFresh(key: string): boolean {
-  const hit = metaStore.get(key);
-  return !!hit && Date.now() - hit.ts < META_TTL_MS;
+  const hit = metadataCache().get(key);
+  return hit && Date.now() - hit.ts < META_TTL_MS ? hit.meta : null;
 }
 
 function basenameFromPath(path: string): string {
@@ -67,6 +82,7 @@ function basenameFromPath(path: string): string {
 export function CollectionsView({
   agent,
   previewTabs,
+  onFileSelect,
   splitRatio,
   onSplitRatioChange,
   onOpenInFiles,
@@ -114,9 +130,7 @@ export function CollectionsView({
     if (!selectedName) return '';
     const col = collections.find((c) => c.name === selectedName);
     if (!col) return '';
-    return col.items
-      .map((item) => `${item.root}::${item.path}::${item.label ?? ''}`)
-      .join('|');
+    return JSON.stringify(col.items.map(item => [item.root, item.path, item.label]));
   }, [collections, selectedName]);
 
   const selectedItems = useMemo(() => {
@@ -126,13 +140,22 @@ export function CollectionsView({
   // eslint-disable-next-line react-hooks/exhaustive-deps -- selectedItemsKey tracks item content
   }, [selectedName, selectedItemsKey]);
 
+  const mappings = rootMappings(agent.roots);
+  const metaKey = useMemo(() => {
+    const roots = agent.roots;
+    const id = agent.id;
+    return (item: CollectionItem) => JSON.stringify([rootIdentity(id, roots, item.root), item.path]);
+  // Only remapping a root changes its identity. Health telemetry must not restart probes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent.id, mappings]);
+
   const activeTab = previewTabs.activeTab;
   const showInlinePreview = !hidePreview && !!activeTab && activeTab.agentId === agent.id;
 
   const rawListRows: FileEntryListRowModel[] = useMemo(() => {
     if (!selected) return [];
     return selected.items.map((item) => {
-      const key = metaKey(agent.id, item.root, item.path);
+      const key = metaKey(item);
       const meta = getMeta(key);
       const name = item.label?.trim() || basenameFromPath(item.path);
       const status = meta?.status ?? 'unknown';
@@ -150,12 +173,29 @@ export function CollectionsView({
         data: item,
       };
     });
-  }, [selected, metaVersion, agent.id]);
+  }, [selected, metaVersion, metaKey]);
+
+  // Even an idle, continuously mounted list must release blocked rows at TTL.
+  useEffect(() => {
+    let expires = Infinity;
+    for (const row of rawListRows) {
+      if (!row.unavailable && !row.entry.denied) continue;
+      const hit = metadataCache().get(metaKey(row.data as CollectionItem));
+      expires = Math.min(expires, hit ? hit.ts + META_TTL_MS : 0);
+    }
+    if (!Number.isFinite(expires)) return;
+    const timer = setTimeout(() => setMetaVersion(v => v + 1), Math.max(0, expires - Date.now()));
+    return () => clearTimeout(timer);
+  }, [rawListRows, metaKey]);
 
   const listRows = useMemo(
     () => sortFileListRows(rawListRows, sortBy, sortAsc),
     [rawListRows, sortBy, sortAsc],
   );
+
+  // Keep ownership only for in-flight probes. An explicit stat supersedes
+  // an older background read even if that click discovers a missing file.
+  const probes = useRef(new Map<string, symbol>());
 
   // Probe file metadata for status badges, size, and modified columns.
   // Only entries missing from the module cache or past TTL are probed, and
@@ -165,10 +205,11 @@ export function CollectionsView({
     if (selectedItems.length === 0 || agent.status !== 'online') return;
     let cancelled = false;
     const abort = new AbortController();
+    const session = currentSession();
 
     const toProbe = selectedItems.filter((item) => {
-      const key = metaKey(agent.id, item.root, item.path);
-      return !isMetaFresh(key);
+      const key = metaKey(item);
+      return !getMeta(key);
     });
     if (toProbe.length === 0) return;
 
@@ -182,26 +223,36 @@ export function CollectionsView({
           while (!cancelled) {
             const item = toProbe[next++];
             if (!item) return;
-            const key = metaKey(agent.id, item.root, item.path);
+            const key = metaKey(item);
+            if (getMeta(key)) continue;
+            const probe = Symbol();
+            probes.current.set(key, probe);
             try {
-              const res = await api.fsStat(agent.id, item.root, item.path, abort.signal);
+              const stat = await statPath(agent.id, item.root, item.path, abort.signal);
               let status: ItemStatus = 'ok';
               let size: number | null = null;
               let modified: string | null = null;
-              if (res.error || !res.stat) {
+              if (!stat) {
                 status = 'missing';
-              } else if (res.stat.denied) {
+              } else if (stat.denied) {
                 status = 'denied';
-              } else if (res.stat.entry_type !== 'file') {
+              } else if (stat.entry_type !== 'file') {
                 status = 'missing';
               } else {
-                size = res.stat.size;
-                modified = res.stat.modified;
+                size = stat.size;
+                modified = stat.modified;
               }
-              metaStore.set(key, { meta: { status, size, modified }, ts: Date.now() });
-              if (!cancelled) setMetaVersion((v) => v + 1);
-            } catch {
-              /* offline / aborted — leave unknown */
+              if (cancelled || session.aborted) return;
+              if (probes.current.get(key) !== probe || getMeta(key)) continue;
+              cacheMeta(key, { status, size, modified });
+              setMetaVersion((v) => v + 1);
+            } catch (error) {
+              if (!cancelled && !session.aborted && probes.current.get(key) === probe && isAccessDenied(error)) {
+                cacheMeta(key, { status: 'denied', size: null, modified: null });
+                setMetaVersion(v => v + 1);
+              }
+            } finally {
+              if (probes.current.get(key) === probe) probes.current.delete(key);
             }
           }
         },
@@ -213,24 +264,37 @@ export function CollectionsView({
       cancelled = true;
       abort.abort();
     };
-  }, [agent.id, agent.status, selectedItems, selectedItemsKey]);
+  }, [agent.id, agent.status, selectedItems, selectedItemsKey, metaKey]);
+
+  // A cached click must supersede an older slow stat too. Cancel on changes
+  // of collection, preview selection or layout, as well as on unmount.
+  const selection = useLatestRequest();
+  const target = useRef<string | null>(null);
+  useLayoutEffect(() => selection.cancel, [
+    selection, agent.id, selectedName, previewTabs.activeTabId, isMobile,
+  ]);
+  useLayoutEffect(() => {
+    if (target.current && !selectedItems.some(item => metaKey(item) === target.current)) {
+      selection.cancel();
+    }
+  }, [selectedItems, selection, metaKey]);
 
   const openItem = useCallback(
     async (item: CollectionItem) => {
       setError(null);
-      const key = metaKey(agent.id, item.root, item.path);
+      const key = metaKey(item);
       const cached = getMeta(key);
-      if (cached?.status === 'missing') {
-        setError('File not found');
+      if (cached?.status === 'missing' || cached?.status === 'denied') {
+        selection.cancel();
+        setError(cached.status === 'denied' ? 'Access denied' : 'File not found');
         return;
       }
-      if (cached?.status === 'denied') {
-        setError('Access denied');
-        return;
-      }
+      const session = currentSession();
+      const signal = selection.begin();
+      target.current = key;
       try {
         let entry: FsEntry;
-        if (cached && isMetaFresh(key) && cached.status === 'ok') {
+        if (cached?.status === 'ok') {
           // Fresh cached stat — open without another round trip.
           entry = {
             name: basenameFromPath(item.path),
@@ -240,37 +304,33 @@ export function CollectionsView({
             denied: false,
           };
         } else {
-          const res = await api.fsStat(agent.id, item.root, item.path);
-          if (res.error || !res.stat) {
-            setError('File not found');
+          probes.current.delete(key);
+          const stat = await statPath(agent.id, item.root, item.path, signal);
+          if (signal.aborted || session.aborted) return;
+          if (!stat || stat.denied || stat.entry_type !== 'file') {
+            cacheMeta(key, { status: stat?.denied ? 'denied' : 'missing', size: null, modified: null });
+            setMetaVersion(v => v + 1);
+            setError(!stat ? 'File not found' : stat.denied ? 'Access denied' : 'Not a file');
             return;
           }
-          if (res.stat.denied) {
-            setError('Access denied');
-            return;
-          }
-          if (res.stat.entry_type !== 'file') {
-            setError('Not a file');
-            return;
-          }
-          entry = statToFsEntry(res.stat, item.path);
+          cacheMeta(key, { status: 'ok', size: stat.size, modified: stat.modified });
+          setMetaVersion(v => v + 1);
+          entry = statToFsEntry(stat, item.path);
         }
-        const input = {
-          agentId: agent.id,
-          root: item.root,
-          path: item.path,
-          entry,
-        };
-        if (isMobile) {
-          previewTabs.replaceAll(input);
-        } else {
-          previewTabs.openOrActivate(input);
-        }
-      } catch (e: any) {
-        setError(api.friendlyMessage(e));
+        onFileSelect(item.root, item.path, entry);
+      } catch (error) {
+        if (signal.aborted || session.aborted) return;
+        if (isAccessDenied(error)) {
+          cacheMeta(key, { status: 'denied', size: null, modified: null });
+          setMetaVersion(v => v + 1);
+          setError('Access denied');
+        } else setError(api.friendlyMessage(error));
+      } finally {
+        if (!signal.aborted) target.current = null;
+        selection.finish(signal);
       }
     },
-    [agent.id, isMobile, previewTabs],
+    [agent.id, onFileSelect, selection, metaKey],
   );
 
   const removeItem = useCallback(
@@ -494,22 +554,7 @@ export function CollectionsView({
             />
           )}
           preview={(
-            <PreviewWorkspace
-              agentId={agent.id}
-              tabs={previewTabs.tabs}
-              activeTab={activeTab}
-              activeTabId={previewTabs.activeTabId}
-              onActivate={previewTabs.activate}
-              onClose={previewTabs.close}
-              onCloseAll={previewTabs.closeAll}
-              onCloseLeft={previewTabs.closeLeft}
-              onCloseRight={previewTabs.closeRight}
-              onRefresh={previewTabs.refresh}
-              onTogglePin={previewTabs.togglePin}
-              roots={agent.roots}
-              officeCapable={!!agent.capabilities?.office_pdf_preview}
-              onRevealInBrowser={onOpenInFiles}
-            />
+            <PreviewWorkspace agent={agent} previewTabs={previewTabs} onRevealInBrowser={onOpenInFiles} />
           )}
         />
       )}

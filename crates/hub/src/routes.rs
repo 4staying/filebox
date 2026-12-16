@@ -25,6 +25,7 @@ pub fn create_router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/api/agents/{agent_id}/forwards", get(forwards::list).post(forwards::add).patch(forwards::patch).delete(forwards::remove))
         .route("/api/events", get(events::sse_handler))
+        .route("/api/session/refresh", post(session::session_refresh_handler))
         .route("/api/session/logout", post(session_logout_handler))
         .route("/api/audit/logins", get(login_audit_handler))
         .route("/api/agents", get(agents_list_handler))
@@ -75,16 +76,20 @@ pub fn create_router(state: AppState) -> Router {
         // Temp-folder uploads: body limit overridden per-route (the global
         // router limit is 1 MB; uploads may be up to the hub's 64 MiB cap).
         .route(
-            "/api/agents/{agent_id}/temp-upload",
+            "/api/agents/{agent_id}/temp-upload/{target_id}",
             post(crate::temp_proxy::temp_upload_handler)
                 .layer(axum::extract::DefaultBodyLimit::max(
                     crate::temp_proxy::TEMP_UPLOAD_MAX_BODY_BYTES,
                 )),
         )
         .route(
-            "/api/agents/{agent_id}/temp-cleanup",
+            "/api/agents/{agent_id}/temp-cleanup/{target_id}",
             post(crate::temp_proxy::temp_cleanup_handler),
         )
+        // Old clients must reload before writing. A versioned path also
+        // prevents a downgraded Hub from ignoring the precondition.
+        .route("/api/agents/{agent_id}/temp-upload", post(crate::temp_proxy::target_required))
+        .route("/api/agents/{agent_id}/temp-cleanup", post(crate::temp_proxy::target_required))
         .route("/api/cancel", post(cancel_handler));
     let protected = protected.layer(axum::middleware::from_fn_with_state(
         state.clone(),

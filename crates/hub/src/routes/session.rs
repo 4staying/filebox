@@ -201,6 +201,27 @@ pub(super) async fn session_exchange_handler(
     resp
 }
 
+// Ordered with login/logout by the client. Keep rotation and response
+// construction together, without an intervening slow operation.
+pub(super) async fn session_refresh_handler(
+    State(state): State<AppState>,
+    Extension(session): Extension<AuthenticatedSession>,
+) -> Response {
+    let mut inner = state.inner.write().await;
+    let Some((_, refresh)) = inner.sessions.refresh_session_after_auth(&session.id) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"session_expired"}))).into_response();
+    };
+    let mut resp = Json(serde_json::json!({"ok":true})).into_response();
+    if let Some(refresh) = refresh {
+        let suffix = state.cookie_suffix.as_str();
+        resp.headers_mut().append(header::SET_COOKIE,
+            session_cookie_header(&refresh.session_id, refresh.max_age, state.secure_cookies, suffix));
+        resp.headers_mut().append(header::SET_COOKIE,
+            csrf_cookie_header(&refresh.csrf_token, refresh.max_age, state.secure_cookies, suffix));
+    }
+    resp
+}
+
 pub(super) async fn session_logout_handler(
     State(state): State<AppState>,
     Extension(session): Extension<AuthenticatedSession>,

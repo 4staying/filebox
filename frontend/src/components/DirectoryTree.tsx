@@ -1,6 +1,7 @@
+import { listDirectory } from '../api/filesystem';
 import { useState, useEffect, useCallback, useRef, useLayoutEffect, memo } from 'react';
 import * as api from '../api/client';
-import { retryAsync, throwIfAgentError } from '../api/retry';
+import { retryAsync } from '../api/retry';
 import { c, radius, font, shadow } from '../theme';
 
 interface Props {
@@ -70,9 +71,6 @@ export function DirectoryTree({
   expandedRef.current = expanded;
   // mountedRef lets in-flight requests no-op after unmount.
   const mountedRef = useRef(true);
-  // inflightRef tracks which paths currently have a load in progress, so two
-  // concurrent loads for the SAME path don't duplicate the request.
-  const inflightRef = useRef<Set<string>>(new Set());
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
   const scrollRef = useRef<HTMLDivElement>(null);
   const activeRowRef = useRef<HTMLDivElement | null>(null);
@@ -85,8 +83,7 @@ export function DirectoryTree({
   const loadChildren = useCallback(async (path: string, append = false) => {
     // For non-append loads, skip if a load for this path is already in flight.
     // Append (load-more) is gated by the disabled button, so it can't double up.
-    if (!append && inflightRef.current.has(path)) return;
-    inflightRef.current.add(path);
+    if (controllersRef.current.has(path)) return;
     const controller = new AbortController();
     controllersRef.current.set(path, controller);
 
@@ -101,9 +98,7 @@ export function DirectoryTree({
 
     try {
       const data = await retryAsync(
-        async () => throwIfAgentError(
-          await api.fsList(agentId, rootName, path, PAGE_LIMIT, cursor, true, controller.signal),
-        ),
+        (_, signal) => listDirectory(agentId, rootName, path, PAGE_LIMIT, cursor, true, signal),
         {
           maxAttempts: 3,
           maxDurationMs: 30_000,
@@ -111,19 +106,7 @@ export function DirectoryTree({
           signal: controller.signal,
         },
       );
-      if (!mountedRef.current) return;
-
-      if (data.error) {
-        setNodes((prev) => {
-          const next = new Map(prev);
-          next.set(path, {
-            ...(prev.get(path) ?? DEFAULT_STATE),
-            loading: false, loaded: true, error: data.error ?? null,
-          });
-          return next;
-        });
-        return;
-      }
+      if (!mountedRef.current || controller.signal.aborted) return;
 
       const dirs = data.items.filter((e) => e.entry_type === 'directory' && !e.denied);
       setNodes((prev) => {
@@ -139,7 +122,7 @@ export function DirectoryTree({
         return next;
       });
     } catch (e: unknown) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || controller.signal.aborted) return;
       if ((e as { name?: string })?.name === 'AbortError') return;
       const message = e instanceof Error ? e.message : 'Failed to load';
       setNodes((prev) => {
@@ -151,7 +134,6 @@ export function DirectoryTree({
         return next;
       });
     } finally {
-      inflightRef.current.delete(path);
       if (controllersRef.current.get(path) === controller) {
         controllersRef.current.delete(path);
       }

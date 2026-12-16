@@ -7,6 +7,7 @@ import { forwardNext } from './forwardNext';
 
 vi.mock('../api/client', () => ({
   ensureCookieSuffix: vi.fn(),
+  bindSessionCookie: vi.fn(), sessionCookieChanged: vi.fn(),
   getAgents: vi.fn(),
   getCsrfToken: vi.fn(),
   setCsrfToken: vi.fn(),

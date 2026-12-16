@@ -1,5 +1,4 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
-import { WorkspaceSearch } from './WorkspaceSearch';
 import { IconClose, IconSearch } from './icons';
 import type { SearchPanelProps } from './searchPanel';
 import { c, radius, shadow, font } from '../theme';
@@ -27,10 +26,7 @@ const SHEET_TRANSITION = 'transform 0.28s cubic-bezier(0.32, 0.72, 0, 1)';
  */
 export function SearchBottomSheet({
   open,
-  agent,
-  initialRoot,
-  onOpenFile,
-  onPreviewFile,
+  children,
   onClose,
 }: SearchPanelProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -196,12 +192,7 @@ export function SearchBottomSheet({
         </div>
 
         <div style={styles.body}>
-          <WorkspaceSearch
-            agent={agent}
-            initialRoot={initialRoot}
-            onOpenFile={onOpenFile}
-            onPreviewFile={onPreviewFile}
-          />
+          {children}
         </div>
       </div>
     </>

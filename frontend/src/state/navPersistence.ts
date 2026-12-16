@@ -2,7 +2,7 @@
 // restore (seeded maps + the vanished-folder validation walk). Kept free of
 // React so the storage contract — keys, shapes, and the (agent,root)
 // composite key — lives in one place.
-import { fsStat } from '../api/client';
+import { statPath } from '../api/filesystem';
 
 /** Refresh-persistence keys: the browse position, the selected agent, and
  *  the Files/Explorer mode survive a page refresh. */
@@ -76,9 +76,10 @@ export async function findNearestExistingDir(
   for (;;) {
     if (signal?.aborted) return null;
     try {
-      const res = await fsStat(agentId, root, candidate, signal);
+      const stat = await statPath(agentId, root, candidate, signal);
       if (signal?.aborted) return null;
-      if (res.stat && res.stat.entry_type === 'directory') return candidate;
+      if (stat?.denied) return null;
+      if (stat?.entry_type === 'directory') return candidate;
     } catch {
       return null;
     }

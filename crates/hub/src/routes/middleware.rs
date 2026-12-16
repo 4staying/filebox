@@ -92,7 +92,6 @@ pub(super) async fn require_session(
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let is_logout = req.uri().path() == "/api/session/logout";
     let path = req.uri().path().to_string();
     let query = req.uri().query().map(|q| q.to_string());
     if req
@@ -147,7 +146,7 @@ pub(super) async fn require_session(
             )
                 .into_response();
         };
-        let needs_refresh = !is_logout && inner.sessions.needs_refresh_after_auth(&sid);
+        let needs_refresh = path == "/api/agents" && inner.sessions.needs_refresh_after_auth(&sid);
         (session, needs_refresh, inner.get_access_tokens.clone())
     };
 
@@ -185,38 +184,17 @@ pub(super) async fn require_session(
         }
     }
 
-    // 3) Refresh / rotate only after auth (CSRF or access token) succeeded.
-    // Fast path: when the live session is not past half-life, skip the global
-    // `state.inner.write()` lock completely so concurrent file streams and
-    // Agent WS messages never stall behind HTTP auth checks.
-    let (session, cookie_refresh) = if is_logout {
+    // Ordinary handlers can run for minutes. Never let a response from a
+    // previous login replace cookies after it finishes. Only the explicit
+    // refresh endpoint participates in cookie rotation.
+    let session = {
         if csrf_ok {
-            (existing, None)
-        } else {
-            let inner = state.inner.read().await;
-            match inner.sessions.get_session(&sid).cloned() {
-                Some(s) => (s, None),
-                None => {
-                    return (
-                        StatusCode::UNAUTHORIZED,
-                        Json(serde_json::json!({
-                            "error": "session_expired",
-                            "message": "Session expired or invalid. Please login again.",
-                            "retryable": false,
-                        })),
-                    )
-                        .into_response();
-                }
-            }
-        }
-    } else if !needs_refresh {
-        if csrf_ok {
-            (existing, None)
+            existing
         } else {
             // Re-verify under a shared read lock after awaiting token claim.
             let inner = state.inner.read().await;
             match inner.sessions.get_session(&sid).cloned() {
-                Some(s) => (s, None),
+                Some(s) => s,
                 None => {
                     return (
                         StatusCode::UNAUTHORIZED,
@@ -228,22 +206,6 @@ pub(super) async fn require_session(
                     )
                         .into_response();
                 }
-            }
-        }
-    } else {
-        let mut inner = state.inner.write().await;
-        match inner.sessions.refresh_session_after_auth(&sid) {
-            Some(pair) => pair,
-            None => {
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    Json(serde_json::json!({
-                        "error": "session_expired",
-                        "message": "Session expired or invalid. Please login again.",
-                        "retryable": false,
-                    })),
-                )
-                    .into_response();
             }
         }
     };
@@ -254,25 +216,8 @@ pub(super) async fn require_session(
     });
 
     let mut resp = next.run(req).await;
-    if let Some(refresh) = cookie_refresh {
-        resp.headers_mut().append(
-            header::SET_COOKIE,
-            session_cookie_header(
-                &refresh.session_id,
-                refresh.max_age,
-                state.secure_cookies,
-                state.cookie_suffix.as_str(),
-            ),
-        );
-        resp.headers_mut().append(
-            header::SET_COOKIE,
-            csrf_cookie_header(
-                &refresh.csrf_token,
-                refresh.max_age,
-                state.secure_cookies,
-                state.cookie_suffix.as_str(),
-            ),
-        );
+    if needs_refresh && resp.status().is_success() {
+        resp.headers_mut().insert("x-filebox-session-renew", HeaderValue::from_static("1"));
     }
     resp
 }

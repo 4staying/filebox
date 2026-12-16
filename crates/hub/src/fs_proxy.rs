@@ -84,6 +84,7 @@ use crate::state::{
 
 #[derive(Debug, serde::Deserialize)]
 pub struct FsListParams {
+    pub temp_target_id: Option<Uuid>,
     pub agent_id: String,
     pub root: String,
     pub path: String,
@@ -105,6 +106,7 @@ pub struct FsStatParams {
 
 #[derive(Debug, serde::Deserialize)]
 pub struct FileRawParams {
+    pub temp_target_id: Option<Uuid>,
     pub agent_id: String,
     pub root: String,
     pub path: String,
@@ -137,6 +139,15 @@ pub async fn fs_list_handler(
         );
     }
 
+    let temp_target_id = agent.temp_target_id()
+        .filter(|_| agent.visible_temp_root_name() == Some(params.root.as_str()));
+    if params.temp_target_id.is_some() && temp_target_id != params.temp_target_id {
+        return crate::temp_proxy::target_changed();
+    }
+    // Capture a lower bound BEFORE dispatch. Events emitted while the Agent
+    // reads the directory cannot be acknowledged by this snapshot.
+    let watermark = (agent.visible_temp_root_name() == Some(params.root.as_str()))
+        .then(|| inner.current_watermark());
     let req_id = format!("fs_list_{}", Uuid::new_v4());
     let limit = params.limit.unwrap_or(200).min(1000);
 
@@ -184,7 +195,13 @@ pub async fn fs_list_handler(
     cleanup.finish(cancelled).await;
 
     match resp {
-        Ok(Some(value)) => Json(value).into_response(),
+        Ok(Some(mut value)) => {
+            if let (Some(object), Some(version)) = (value.as_object_mut(), watermark) {
+                object.insert("watermark".into(), version);
+                object.insert("temp_target_id".into(), serde_json::json!(temp_target_id));
+            }
+            Json(value).into_response()
+        },
         _ => error_response(
             StatusCode::GATEWAY_TIMEOUT,
             "request_timeout",
@@ -276,11 +293,19 @@ pub async fn fs_stat_handler(
 
 #[derive(Clone)]
 struct RawFileTarget {
+    temp_target_id: Option<Uuid>,
     agent_id: String,
     root: String,
     path: String,
     session_id: Option<String>,
     preview_token: Option<String>,
+}
+
+impl RawFileTarget {
+    fn matches(&self, agent: &crate::agent_registry::AgentConnection) -> bool {
+        self.temp_target_id.is_none() || (agent.temp_target_id() == self.temp_target_id
+            && agent.visible_temp_root_name() == Some(self.root.as_str()))
+    }
 }
 
 /// Everything needed to start a raw response body once the file size is
@@ -526,6 +551,7 @@ pub async fn file_raw_handler(
     serve_raw_file(
         state,
         RawFileTarget {
+            temp_target_id: params.temp_target_id,
             agent_id: params.agent_id,
             root: params.root,
             path: params.path,
@@ -601,6 +627,7 @@ pub async fn preview_resource_handler(
         is_preview_document_request(req.method(), req.headers(), &path);
 
     let target = RawFileTarget {
+        temp_target_id: None,
         agent_id: preview.agent_id.clone(),
         root: preview.root.clone(),
         path,
@@ -835,6 +862,12 @@ async fn serve_raw_file(
         }
     };
 
+    if target.temp_target_id.is_some() {
+        let inner = state.inner.read().await;
+        if !inner.agents.get(&target.agent_id).is_some_and(|a| target.matches(a)) {
+            return crate::temp_proxy::target_changed();
+        }
+    }
     let is_head = req.method() == axum::http::Method::HEAD;
     let range_header = req.headers().get(header::RANGE).cloned();
     // Conditional revalidation only applies to the regular /api/file/raw
@@ -1492,6 +1525,8 @@ async fn request_raw_chunk(
         if agent.status == crate::agent_registry::AgentStatus::Offline {
             return Err("Agent is offline".to_string());
         }
+        // Recheck under the dispatch lock on every stat, retry and stream chunk.
+        if !target.matches(agent) { return Err("temp_target_changed".into()); }
         let connection_id = agent.connection_id;
         let use_binary = agent.capabilities.binary_file_chunks;
         if use_binary {
@@ -1666,6 +1701,8 @@ async fn request_raw_agent(
         if agent.status == crate::agent_registry::AgentStatus::Offline {
             return Err("Agent is offline".to_string());
         }
+        // Recheck under the dispatch lock on every stat, retry and stream chunk.
+        if !target.matches(agent) { return Err("temp_target_changed".into()); }
         let connection_id = agent.connection_id;
         let mut pending = inner.pending_responses.write().await;
         if pending.len() >= MAX_PENDING_RESPONSES {
@@ -2399,6 +2436,7 @@ mod tests {
         register_mock_agent(&state, "a1", tx).await;
 
         let params = FileRawParams {
+            temp_target_id: None,
             agent_id: "a1".to_string(),
             root: "test".to_string(),
             path: "flaky.bin".to_string(),
@@ -2432,6 +2470,7 @@ mod tests {
         register_mock_agent(&state, "a1", tx).await;
 
         let params = FileRawParams {
+            temp_target_id: None,
             agent_id: "a1".to_string(),
             root: "test".to_string(),
             path: "office.csv".to_string(),
@@ -2469,6 +2508,7 @@ mod tests {
         register_mock_agent(&state, "a1", tx).await;
 
         let params = FileRawParams {
+            temp_target_id: None,
             agent_id: "a1".to_string(),
             root: "test".to_string(),
             path: "mystery.bin".to_string(),
@@ -3002,6 +3042,7 @@ mod tests {
         register_mock_agent(&state, "a1", tx).await;
 
         let params = FileRawParams {
+            temp_target_id: None,
             agent_id: "a1".to_string(),
             root: "test".to_string(),
             path: "big.bin".to_string(),
@@ -3040,6 +3081,7 @@ mod tests {
         register_mock_agent(&state, "a1", tx).await;
 
         let params = FileRawParams {
+            temp_target_id: None,
             agent_id: "a1".to_string(),
             root: "test".to_string(),
             path: "r.bin".to_string(),
@@ -3089,6 +3131,7 @@ mod tests {
                     State(state),
                     test_session(),
                     Query(FileRawParams {
+                        temp_target_id: None,
                         agent_id: "a1".to_string(),
                         root: "test".to_string(),
                         path: format!("document-{index}.pdf"),
@@ -3132,6 +3175,7 @@ mod tests {
         register_mock_agent(&state, "a1", tx).await;
 
         let params = FileRawParams {
+            temp_target_id: None,
             agent_id: "a1".to_string(),
             root: "test".to_string(),
             path: "report.html".to_string(),
@@ -3220,6 +3264,7 @@ mod tests {
             "dir/odd\x07name\x7f.png",
         ] {
             let params = FileRawParams {
+                temp_target_id: None,
                 agent_id: "a1".to_string(),
                 root: "test".to_string(),
                 path: path.to_string(),
@@ -3267,6 +3312,7 @@ mod tests {
         register_mock_agent(&state, "a1", tx).await;
 
         let params = FileRawParams {
+            temp_target_id: None,
             agent_id: "a1".to_string(),
             root: "test".to_string(),
             path: "tiny.bin".to_string(),
@@ -3299,6 +3345,7 @@ mod tests {
         register_mock_agent(&state, "a1", tx).await;
 
         let params = FileRawParams {
+            temp_target_id: None,
             agent_id: "a1".to_string(),
             root: "test".to_string(),
             path: "huge.bin".to_string(),
@@ -3359,6 +3406,7 @@ mod tests {
         register_mock_agent(&state, "a1", tx).await;
 
         let params = FileRawParams {
+            temp_target_id: None,
             agent_id: "a1".to_string(),
             root: "test".to_string(),
             path: "weird.bin".to_string(),
@@ -3430,6 +3478,7 @@ mod tests {
         register_mock_agent(&state, "a1", tx).await;
 
         let params = FileRawParams {
+            temp_target_id: None,
             agent_id: "a1".to_string(),
             root: "test".to_string(),
             path: "small.bin".to_string(),
@@ -3478,6 +3527,7 @@ mod tests {
         register_mock_agent(&state, "a1", tx).await;
 
         let params = FileRawParams {
+            temp_target_id: None,
             agent_id: "a1".to_string(),
             root: "test".to_string(),
             path: "big.bin".to_string(),
@@ -3486,6 +3536,7 @@ mod tests {
             State(state.clone()),
             test_session(),
             Query(FileRawParams {
+                temp_target_id: None,
                 agent_id: "a1".to_string(),
                 root: "test".to_string(),
                 path: "big.bin".to_string(),
@@ -3633,6 +3684,7 @@ mod tests {
             State(state.clone()),
             test_session(),
             Query(FileRawParams {
+                temp_target_id: None,
                 agent_id: "a1".to_string(),
                 root: "test".to_string(),
                 path: "data.csv".to_string(),
@@ -3679,6 +3731,7 @@ mod tests {
             State(state.clone()),
             test_session(),
             Query(FileRawParams {
+                temp_target_id: None,
                 agent_id: "a1".to_string(),
                 root: "test".to_string(),
                 path: "short_chunks.bin".to_string(),
@@ -3800,6 +3853,7 @@ mod tests {
             State(state.clone()),
             test_session(),
             Query(FileRawParams {
+                temp_target_id: None,
                 agent_id: "a1".to_string(),
                 root: "test".to_string(),
                 path: "video.mp4".to_string(),

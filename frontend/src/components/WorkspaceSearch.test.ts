@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { SearchHit } from '../api/client';
-import { clampContext, hitMatchesFilter, hitOpenPath, isValidIgnoreName, normalizeFolderPath, parseIgnoreList, parseMaxDepth } from './WorkspaceSearch';
+import { clampContext, hitMatchesFilter, hitOpenPath, isValidIgnoreName, normalizeFolderPath, parseIgnoreList, parseMaxDepth } from './searchOptions';
 
 it.each(['', '.', '..', 'a/b', '*.js', 'a?', '[a]', 'a\\b', 'a\0b', 'a\tb', 'x'.repeat(129)])('rejects invalid exact ignore name %j', name => expect(isValidIgnoreName(name)).toBe(false));
 it.each(['.cache', '目录', 'node_modules', 'x'.repeat(128)])('accepts exact component %s', name => expect(isValidIgnoreName(name)).toBe(true));

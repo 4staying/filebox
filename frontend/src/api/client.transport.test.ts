@@ -176,20 +176,15 @@ describe('request transport through public endpoints', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('replays once with the rotated CSRF token and preserves the mutation payload', async () => {
+  it('never replays a mutation after a different login replaces the cookie', async () => {
     cookies = 'filebox_csrf_aabb0011=old';
     fetchMock.mockImplementationOnce(async () => {
       cookies = 'filebox_csrf_aabb0011=new';
       return json({ error: 'csrf_denied' }, 403);
-    }).mockResolvedValueOnce(json({ ok: true }));
-    await expect(api.cancelRequest('a', 'request')).resolves.toEqual({ ok: true });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    const first = fetchMock.mock.calls[0][1] as RequestInit;
-    const second = fetchMock.mock.calls[1][1] as RequestInit;
-    expect(new Headers(first.headers).get('X-CSRF-Token')).toBe('old');
-    expect(new Headers(second.headers).get('X-CSRF-Token')).toBe('new');
-    expect(second.body).toBe(first.body);
-    expect(JSON.parse(second.body as string)).toEqual({ agent_id: 'a', req_id: 'request' });
+    });
+    await expect(api.cancelRequest('a', 'request')).rejects.toMatchObject({ status: 403 });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ agent_id: 'a', req_id: 'request' });
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -232,4 +227,24 @@ describe('request transport through public endpoints', () => {
       window.removeEventListener('filebox:session-expired', listener);
     }
   });
+});
+
+
+it('serializes explicit cookie renewal with logout after a Hub renewal hint', async () => {
+  let release!: () => void;
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', async (path: string) => {
+    requests.push(path);
+    if (path === '/api/agents') return Response.json([], { headers: { 'x-filebox-session-renew': '1' } });
+    if (path === '/api/session/refresh') await new Promise<void>(resolve => { release = resolve; });
+    return Response.json({ ok: true });
+  });
+  const { serializeSessionChange } = await import('../state/sessionScope');
+  await api.getAgents();
+  const pending = serializeSessionChange(() => api.logout());
+  await Promise.resolve();
+  expect(requests).toEqual(['/api/agents', '/api/session/refresh']);
+  release();
+  await pending;
+  expect(requests.at(-1)).toBe('/api/session/logout');
 });

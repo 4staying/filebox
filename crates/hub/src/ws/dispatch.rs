@@ -117,9 +117,14 @@ pub(super) async fn dispatch(context: &AgentContext, text: &str) {
         | AgentMessage::FsStatResponse { .. }
         | AgentMessage::SysStatsResponse { .. }
         | AgentMessage::WorkspaceSearchResponse { .. }
-        | AgentMessage::OfficeConvertResponse { .. }
-        | AgentMessage::TempUploadResponse { .. }
-        | AgentMessage::TempCleanupResponse { .. } => deliver_response(context, value).await,
+        | AgentMessage::OfficeConvertResponse { .. } => deliver_response(context, value).await,
+        AgentMessage::TempUploadResponse { req_id, error, .. } => {
+            deliver_temp(context, &req_id, value, false, error.is_none()).await;
+        }
+        AgentMessage::TempCleanupResponse { req_id, .. } => {
+            // A failed or cancelled scan may already have removed files.
+            deliver_temp(context, &req_id, value, true, true).await;
+        }
         AgentMessage::Progress { req_id, phase, processed, total, message } => {
             let inner = context.state.inner.write().await;
             if !inner.agents.is_current_connection(&context.agent_id, context.connection_id) {
@@ -141,6 +146,31 @@ pub(super) async fn dispatch(context: &AgentContext, text: &str) {
             tracing::debug!(agent_id = %context.agent_id, "Ignoring post-handshake Auth/Register");
         }
         AgentMessage::FileChunk { .. } => unreachable!("file chunks use the wire-value path"),
+    }
+}
+
+// Publish at the Agent completion boundary. A disconnected HTTP caller
+// may have dropped its waiter while the filesystem operation was running.
+async fn deliver_temp(
+    context: &AgentContext, req_id: &str, value: serde_json::Value, cleanup: bool, changed: bool,
+) {
+    let inner = context.state.inner.write().await;
+    if !inner.agents.is_current_connection(&context.agent_id, context.connection_id) {
+        return;
+    }
+    let pending = responses::take_pending_locked(&inner, context, req_id).await;
+    if changed {
+        let mut data = serde_json::json!({
+            "agent_id": context.agent_id,
+            "operation": if cleanup { "cleanup" } else { "upload" },
+        });
+        if pending.is_some() {
+            data["req_id"] = serde_json::json!(req_id);
+        }
+        AppState::emit_sse_locked(&inner, "temp_updated", data).await;
+    }
+    if let Some(pending) = pending {
+        pending.deliver(value);
     }
 }
 

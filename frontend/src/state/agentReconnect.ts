@@ -5,6 +5,12 @@ type Waiter = {
 
 const waiters = new Map<string, Set<Waiter>>();
 const onlineAgents = new Set<string>();
+const reconnectListeners = new Set<(agentId: string) => void>();
+
+export function onAgentRegistration(listener: (agentId: string) => void) {
+  reconnectListeners.add(listener);
+  return () => { reconnectListeners.delete(listener); };
+}
 
 export function syncAgentOnlineStatus(agents: { id: string; status: string }[]) {
   const nextOnline = new Set<string>();
@@ -30,6 +36,7 @@ export function isAgentOnline(agentId: string): boolean {
 export function markAgentConnected(agentId: string) {
   onlineAgents.add(agentId);
   notifyAgentConnected(agentId);
+  for (const listener of reconnectListeners) listener(agentId);
 }
 
 export function markAgentDisconnected(agentId: string) {

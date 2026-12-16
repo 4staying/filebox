@@ -60,6 +60,8 @@ struct Inner {
 
 #[derive(Hash, PartialEq, Eq, Clone)]
 struct CacheKey {
+    // An old scan can finish after clear() on a same-name root remap.
+    resolved: std::path::PathBuf,
     root: String,
     path: String,
     dirs_only: bool,
@@ -317,6 +319,16 @@ impl DirCache {
         )
     }
 
+    // Temp mutations can share an mtime tick. A post-notification read
+    // must scan even on filesystems with coarse timestamp resolution.
+    pub fn snapshot(
+        roots: &[RootConfig], root: &str, path: &str, limit: usize,
+        cursor: Option<&str>, dirs_only: bool, cancelled: &AtomicBool,
+    ) -> Result<(Vec<FsEntry>, Option<String>), String> {
+        let page = scan_bounded(roots, root, path, limit, cursor, dirs_only, cancelled)?;
+        Ok((page.page, page.next_cursor))
+    }
+
     pub fn list_with_cancel(
         &self,
         roots: &[RootConfig],
@@ -337,6 +349,7 @@ impl DirCache {
         let (abs_path, current_mtime) = resolve_dir_mtime(roots, root_name, path)?;
 
         let key = CacheKey {
+            resolved: abs_path.clone(),
             root: root_name.to_string(),
             path: path.to_string(),
             dirs_only,
@@ -565,6 +578,27 @@ mod tests {
         fn mkdir(&self, rel: &str) {
             fs::create_dir_all(self.root_path.join(rel)).unwrap();
         }
+    }
+
+    #[test]
+    fn an_old_scan_cannot_supply_a_remapped_root_with_the_same_mtime() {
+        let old = Sandbox::new();
+        old.write_file("old.txt", b"old");
+        let new = Sandbox::new();
+        new.write_file("new.txt", b"new");
+        let cache = DirCache::with_cooldown(Duration::from_secs(60));
+        // Simulate the old scan writing its result after the resource update.
+        cache.clear();
+        cache.list(&[old.root()], "test", "", 100, None, false).unwrap();
+        let roots = [new.root()];
+        let (_, mtime) = resolve_dir_mtime(&roots, "test", "").unwrap();
+        {
+            let mut inner = cache.inner.lock().unwrap();
+            inner.entries.values_mut().next().unwrap().dir_mtime = mtime;
+        }
+        let (page, _) = cache.list(&roots, "test", "", 100, None, false).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].name, "new.txt");
     }
 
     #[test]
@@ -968,11 +1002,13 @@ mod tests {
             last_restat: Instant::now(),
         };
         let old_key = CacheKey {
+            resolved: "/old".into(),
             root: "root".to_string(),
             path: "/old".to_string(),
             dirs_only: false,
         };
         let new_key = CacheKey {
+            resolved: "/new".into(),
             root: "root".to_string(),
             path: "/new".to_string(),
             dirs_only: false,

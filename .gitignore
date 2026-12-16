@@ -6,6 +6,7 @@
 node_modules/
 frontend/dist/
 frontend/.vite/
+/output/playwright/workspace-tests/
 
 # IDE
 .idea/

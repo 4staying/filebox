@@ -51,15 +51,19 @@ pub(crate) fn resolve_path(
     // Canonicalize to resolve symlinks and `..`
     let canonical = match joined.canonicalize() {
         Ok(p) => p,
-        Err(_) => {
+        Err(lookup_error) => {
             // If canonicalize fails (file doesn't exist yet), try parent
             if let Some(parent) = joined.parent() {
                 if let Ok(parent_canon) = parent.canonicalize() {
                     let file_name = joined.file_name()
                         .ok_or_else(|| format!("Path not found: {}/{}", root_name, relative_path))?;
                     parent_canon.join(file_name)
-                } else {
+                } else if matches!(lookup_error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
                     return Err(format!("Path not found: {}/{}", root_name, relative_path));
+                } else {
+                    // A failed lookup on a busy or inaccessible mount is not
+                    // evidence that a remembered folder has been removed.
+                    return Err(format!("path_lookup_failed: {lookup_error}"));
                 }
             } else {
                 return Err(format!("Path not found: {}/{}", root_name, relative_path));
@@ -434,6 +438,17 @@ pub fn list_directory(
     Ok(paginate(&items, limit, cursor))
 }
 
+// Keep the existing string envelope and diagnostic text for older clients.
+// New clients can distinguish absence from a failed probe in any OS locale.
+fn stat_error(error: std::io::Error) -> String {
+    let code = match error.kind() {
+        ErrorKind::NotFound | ErrorKind::NotADirectory => "path_not_found",
+        ErrorKind::PermissionDenied => "permission_denied",
+        _ => "path_lookup_failed",
+    };
+    format!("{code}: Failed to stat file: {error}")
+}
+
 pub fn stat_file(
     roots: &[RootConfig],
     root_name: &str,
@@ -450,8 +465,7 @@ pub fn stat_file(
         return Err("Access denied: sensitive file".to_string());
     }
 
-    let metadata = fs::metadata(&abs_path)
-        .map_err(|e| format!("Failed to stat file: {}", e))?;
+    let metadata = fs::metadata(&abs_path).map_err(stat_error)?;
 
     let entry_type = if metadata.is_dir() {
         FsEntryType::Directory
@@ -1107,8 +1121,21 @@ mod tests {
     fn stat_file_returns_error_for_missing_file() {
         let sb = Sandbox::new();
         let roots = vec![sb.root()];
-        let result = stat_file(&roots, "test", "nope.txt");
-        assert!(result.is_err());
+        let error = stat_file(&roots, "test", "nope.txt").unwrap_err();
+        assert!(error.starts_with("path_not_found: "), "{error}");
+    }
+
+    #[test]
+    fn stat_classification_uses_error_kind_even_for_localized_messages() {
+        for (kind, code) in [
+            (ErrorKind::NotFound, "path_not_found"),
+            (ErrorKind::NotADirectory, "path_not_found"),
+            (ErrorKind::PermissionDenied, "permission_denied"),
+            (ErrorKind::TimedOut, "path_lookup_failed"),
+        ] {
+            let error = stat_error(std::io::Error::new(kind, "诊断信息"));
+            assert_eq!(error, format!("{code}: Failed to stat file: 诊断信息"));
+        }
     }
 
     #[test]

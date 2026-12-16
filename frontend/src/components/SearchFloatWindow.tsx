@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { WorkspaceSearch } from './WorkspaceSearch';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { IconClose, IconSearch } from './icons';
 import type { SearchPanelProps } from './searchPanel';
 import { c, radius, shadow, font } from '../theme';
@@ -86,17 +85,16 @@ export function loadRect(): Rect {
  */
 export function SearchFloatWindow({
   open,
-  agent,
-  initialRoot,
-  onOpenFile,
-  onPreviewFile,
+  children,
   onClose,
 }: SearchPanelProps) {
   const [rect, setRect] = useState<Rect>(loadRect);
   const rectRef = useRef(rect);
-  rectRef.current = rect;
+  useLayoutEffect(() => { rectRef.current = rect; }, [rect]);
   const rootRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
+  const release = useRef<(() => void) | null>(null);
+  useEffect(() => () => release.current?.(), [open]);
 
   const persist = useCallback(() => {
     try {
@@ -121,6 +119,7 @@ export function SearchFloatWindow({
     const el = e.currentTarget;
     const root = rootRef.current;
     if (!root) return;
+    release.current?.();
     const start = {
       px: e.clientX,
       py: e.clientY,
@@ -135,6 +134,7 @@ export function SearchFloatWindow({
     } catch {
       /* ignore */
     }
+    const previousSelection = document.body.style.userSelect;
     document.body.style.userSelect = 'none';
     let lastDx = 0;
     let lastDy = 0;
@@ -152,6 +152,9 @@ export function SearchFloatWindow({
       root.style.transform = `translate(${lastDx}px, ${lastDy}px)`;
     };
     const onUp = () => {
+      if (release.current !== onUp) return;
+      release.current = null;
+      el.removeEventListener('lostpointercapture', onUp);
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerup', onUp);
       el.removeEventListener('pointercancel', onUp);
@@ -161,7 +164,7 @@ export function SearchFloatWindow({
         /* ignore */
       }
       root.style.transform = '';
-      document.body.style.userSelect = '';
+      document.body.style.userSelect = previousSelection;
       setDragging(false);
       if (lastDx !== 0 || lastDy !== 0) {
         const next = { ...rectRef.current, x: start.x + lastDx, y: start.y + lastDy };
@@ -170,6 +173,8 @@ export function SearchFloatWindow({
         persist();
       }
     };
+    release.current = onUp;
+    el.addEventListener('lostpointercapture', onUp);
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerup', onUp);
     // A cancelled pointer (touch gesture, OS pointer grab) must finalize
@@ -177,13 +182,14 @@ export function SearchFloatWindow({
     el.addEventListener('pointercancel', onUp);
   };
 
-  const onResizePointerDown = (dir: 'e' | 's' | 'se') => (e: React.PointerEvent<HTMLDivElement>) => {
+  const onResizePointerDown = (dir: 'e' | 's' | 'se', e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     const el = e.currentTarget;
     const root = rootRef.current;
     if (!root) return;
+    release.current?.();
     const start = {
       px: e.clientX,
       py: e.clientY,
@@ -197,6 +203,7 @@ export function SearchFloatWindow({
     } catch {
       /* ignore */
     }
+    const previousSelection = document.body.style.userSelect;
     document.body.style.userSelect = 'none';
     let lastW = start.w;
     let lastH = start.h;
@@ -217,6 +224,9 @@ export function SearchFloatWindow({
       setRect(next);
     };
     const onUp = () => {
+      if (release.current !== onUp) return;
+      release.current = null;
+      el.removeEventListener('lostpointercapture', onUp);
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerup', onUp);
       el.removeEventListener('pointercancel', onUp);
@@ -225,7 +235,7 @@ export function SearchFloatWindow({
       } catch {
         /* ignore */
       }
-      document.body.style.userSelect = '';
+      document.body.style.userSelect = previousSelection;
       const next = clampRect(
         { ...rectRef.current, w: lastW, h: lastH },
         window.innerWidth,
@@ -235,6 +245,8 @@ export function SearchFloatWindow({
       setRect(next);
       persist();
     };
+    release.current = onUp;
+    el.addEventListener('lostpointercapture', onUp);
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerup', onUp);
     el.addEventListener('pointercancel', onUp);
@@ -277,29 +289,24 @@ export function SearchFloatWindow({
       </div>
 
       <div style={styles.body}>
-        <WorkspaceSearch
-          agent={agent}
-          initialRoot={initialRoot}
-          onOpenFile={onOpenFile}
-          onPreviewFile={onPreviewFile}
-        />
+        {children}
       </div>
 
       {/* Resize hit areas: right / bottom edges + corner grip. Invisible except
           the corner hint; the window stays mounted while closed so a running
           scan is never killed by closing the window. */}
       <div
-        onPointerDown={onResizePointerDown('e')}
+        onPointerDown={event => onResizePointerDown('e', event)}
         style={styles.handleE}
         title="Resize width"
       />
       <div
-        onPointerDown={onResizePointerDown('s')}
+        onPointerDown={event => onResizePointerDown('s', event)}
         style={styles.handleS}
         title="Resize height"
       />
       <div
-        onPointerDown={onResizePointerDown('se')}
+        onPointerDown={event => onResizePointerDown('se', event)}
         style={styles.handleSE}
         title="Resize"
       >

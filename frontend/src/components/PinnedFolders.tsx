@@ -1,3 +1,5 @@
+import { rootIdentity } from '../state/rootIdentity';
+import { statPath } from '../api/filesystem';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as api from '../api/client';
 import { c, radius, font, shadow } from '../theme';
@@ -24,7 +26,7 @@ interface PinRef {
 /// "data" with a "/reports" pin, and without the agent discriminator the
 /// "exists" result from one would leak into the other's view. Including the
 /// agent id also means switching agents naturally invalidates the cache.
-const cacheKey = (agentId: string, p: PinRef) => `${agentId}|${p.root}|${p.path}`;
+const cacheKey = (agent: api.AgentInfo, p: PinRef) => JSON.stringify([rootIdentity(agent.id, agent.roots, p.root), p.path]);
 
 /// Sidebar "Pinned Folders" section. Pins are stored per-root in
 /// agent_state.json (backend-authoritative) and surface here for quick
@@ -116,29 +118,26 @@ export function PinnedFolders({ agent, collapsed, onNavigate, onUnpin }: Props) 
         const batch = pins.slice(i, i + PROBE_CONCURRENCY);
         const results = await Promise.allSettled(
           batch.map((p) => {
-            const k = cacheKey(agent.id, p);
+            const k = cacheKey(agent, p);
             // Fast-path: a fresh positive cache hit skips the network probe.
             const cached = existsCache.current.get(k);
             if (cached && cached.exists && now - cached.at < POSITIVE_TTL_MS) {
               return Promise.resolve('exists' as const);
             }
-            return api.fsStat(agent.id, p.root, p.path, controller.signal);
+            return statPath(agent.id, p.root, p.path, controller.signal);
           }),
         );
         results.forEach((res, j) => {
           if (res.status !== 'fulfilled') return; // abort/network/timeout → unknown
-          const v = res.value;
-          if (v === 'exists') return; // from the cache fast-path
-          const stat = (v as { stat?: api.FsEntry | null })?.stat;
-          const error = (v as { error?: string | null })?.error;
-          if (!stat && error && !/no such file|os error 2\b|not found/i.test(error)) return;
+          const stat = res.value;
+          if (stat === 'exists') return;
           // Missing (stat null) OR exists but isn't a directory (got deleted and
           // replaced by a file) both count as "not a usable folder".
           if (!stat || stat.entry_type !== 'directory') {
             // A denied entry still exists, just unreadable — don't grey it.
-            if (!stat?.denied) gone.add(cacheKey(agent.id, batch[j]));
+            if (!stat?.denied) gone.add(cacheKey(agent, batch[j]));
           } else {
-            existsCache.current.set(cacheKey(agent.id, batch[j]), {
+            existsCache.current.set(cacheKey(agent, batch[j]), {
               exists: true,
               at: Date.now(),
             });
@@ -152,7 +151,7 @@ export function PinnedFolders({ agent, collapsed, onNavigate, onUnpin }: Props) 
     return () => {
       controller.abort();
     };
-  }, [agent.id, agent.status, pins]);
+  }, [agent, pins]);
 
   // Per-root collapse state. Default expanded; the choice persists across
   // re-renders (agent refresh, SSE) and is keyed by root name. We don't reset
@@ -242,9 +241,9 @@ export function PinnedFolders({ agent, collapsed, onNavigate, onUnpin }: Props) 
             {!isCollapsed &&
               g.pins.map((p) => (
                 <PinRow
-                  key={cacheKey(agent.id, p)}
+                  key={cacheKey(agent, p)}
                   pin={p}
-                  missing={missing.has(cacheKey(agent.id, p))}
+                  missing={missing.has(cacheKey(agent, p))}
                   label={relLabel(p)}
                   onNavigate={onNavigate}
                   onUnpin={doUnpin}
@@ -387,9 +386,9 @@ function CollapsedPinnedEntry({
                   {!isCollapsed &&
                     g.pins.map((p) => (
                       <PinRow
-                        key={cacheKey(agent.id, p)}
+                        key={cacheKey(agent, p)}
                         pin={p}
-                        missing={missing.has(cacheKey(agent.id, p))}
+                        missing={missing.has(cacheKey(agent, p))}
                         label={relLabel(p)}
                         onNavigate={(r, path) => {
                           onNavigate(r, path);

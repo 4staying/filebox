@@ -165,3 +165,20 @@ describe('findNearestExistingDir', () => {
     expect(fsStat).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Agent errors in HTTP 200 stat responses', () => {
+  it.each(['agent_overloaded: file I/O queue is full', 'agent_internal_error',
+    'request_cancelled', 'Access denied: sensitive file', 'Failed to stat file: Permission denied (os error 13)',
+    "Root 'test' not found or disabled", 'unexpected'])('never probes ancestors on %s', async error => {
+    vi.mocked(fsStat).mockResolvedValueOnce({ stat: null, error }).mockResolvedValue(directory);
+    await expect(findNearestExistingDir('a', 'test', '/valid/path')).resolves.toBeNull();
+    expect(fsStat).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['path_not_found', 'Path not found: test/gone', 'Failed to stat file: No such file or directory (os error 2)'])(
+    'repairs a confirmed missing directory with %s', async error => {
+      vi.mocked(fsStat).mockResolvedValueOnce({ stat: null, error }).mockResolvedValue(directory);
+      await expect(findNearestExistingDir('a', 'test', '/parent/gone')).resolves.toBe('/parent');
+    },
+  );
+});

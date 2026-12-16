@@ -1,11 +1,12 @@
 import { useCallback, useMemo, useState } from 'react';
-import type { FsEntry } from '../api/client';
+import type { PreviewControls, PreviewTab, TabInput } from '../state/previewTabs';
+export type { PreviewTab, TabInput } from '../state/previewTabs';
 
 // ── Preview tabs state ────────────────────────────────────────────────────
 //
 // This hook owns the multi-tab preview state for the desktop layout. It is
 // state-only: it does not render UI, call file APIs, or know about
-// desktop/mobile layout. App.tsx and PreviewWorkspace consume it.
+// desktop/mobile layout. useWorkspacePreview binds it to the current agent.
 //
 // Invariants:
 //  - `activeTabId` is non-null whenever `tabs` is non-empty, and null when
@@ -37,40 +38,6 @@ import type { FsEntry } from '../api/client';
 //    pin remains an explicit per-tab opt-in.
 //  - All transitions are pure updater functions so they are safe under
 //    React StrictMode's double-invoke.
-
-export interface PreviewTab {
-  id: string;
-  agentId: string;
-  root: string;
-  path: string;
-  entry: FsEntry;
-  /** Visible tab title — the file's basename. */
-  title: string;
-  /** Refresh generation — bumped to force the preview body to remount. */
-  rev: number;
-  /**
-   * User opt-in: keep this tab's viewer state when inactive (DOM park for
-   * HTML/PDF/Office; registry restore for light types — see
-   * previewKeepAlive / PreviewWorkspace). Unpinned tabs mount nothing
-   * while inactive and do not retain viewer state.
-   */
-  pinned: boolean;
-}
-
-export interface TabInput {
-  agentId: string;
-  root: string;
-  path: string;
-  entry: FsEntry;
-  /**
-   * Force a remount of the preview body when the file already has a tab
-   * (re-fetch content). Only "explicitly look again" intents set this —
-   * currently the search pane's "Open in preview" action. Plain file-list
-   * clicks keep the old no-refresh semantics so an already-open viewer
-   * (PDF page, image zoom, scroll position) is never reset by a click.
-   */
-  refresh?: boolean;
-}
 
 export function tabIdFor(input: { agentId: string; root: string; path: string }): string {
   return `${input.agentId}:${input.root}:${input.path}`;
@@ -138,28 +105,9 @@ function pickNearestSurvivor(
   return { tabs: nextTabs, activeTabId: nextActiveId };
 }
 
-export interface UsePreviewTabs {
-  tabs: PreviewTab[];
-  activeTabId: string | null;
-  activeTab: PreviewTab | null;
+export interface UsePreviewTabs extends PreviewControls {
   /** Activate an existing tab for this file, or append a new one. */
   openOrActivate: (input: TabInput) => void;
-  /** Replace the active tab's contents in-place (used by arrow navigation). */
-  replaceActive: (input: TabInput) => void;
-  /** Activate a tab by id. */
-  activate: (tabId: string) => void;
-  /** Bump a tab's refresh generation so its preview body remounts. */
-  refresh: (tabId: string) => void;
-  /** Pin/unpin a tab: pinned tabs keep viewer state when inactive. */
-  togglePin: (tabId: string) => void;
-  /** Close a tab by id; if it was active, activate the nearest neighbor. */
-  close: (tabId: string) => void;
-  /** Close every tab. */
-  closeAll: () => void;
-  /** Close every tab before the referenced tab. */
-  closeLeft: (tabId: string) => void;
-  /** Close every tab after the referenced tab. */
-  closeRight: (tabId: string) => void;
   /** Replace the whole tab list with exactly one tab (mobile), or clear (null). */
   replaceAll: (input: TabInput | null) => void;
   /** Remove tabs whose root is no longer enabled; re-pick active if needed. */
@@ -311,7 +259,7 @@ export function usePreviewTabs(): UsePreviewTabs {
   );
 
   // Stable return object so consumers can depend on `tabs` without churning
-  // (e.g. the keyboard effect in App.tsx) across unrelated re-renders.
+  // (e.g. usePreviewKeys) across unrelated re-renders.
   return useMemo<UsePreviewTabs>(() => ({
     tabs: state.tabs,
     activeTabId: state.activeTabId,

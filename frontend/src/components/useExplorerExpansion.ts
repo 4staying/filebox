@@ -137,8 +137,13 @@ export function useExplorerExpansion(
     };
   }, [commit, controls, showNotice]);
 
+  const previousRoots = useRef(roots);
   useLayoutEffect(() => {
-    const enabled = new Set(roots.map(root => root.name));
+    const previous = new Map(previousRoots.current.map(root => [root.name, root.path_display]));
+    previousRoots.current = roots;
+    const enabled = new Set(roots.filter(root =>
+      !previous.has(root.name) || previous.get(root.name) === root.path_display
+    ).map(root => root.name));
     const stale = new Set<string>();
     for (const key of controls.listings.current.keys()) {
       if (!enabled.has(splitNodeKey(key).root)) stale.add(key);

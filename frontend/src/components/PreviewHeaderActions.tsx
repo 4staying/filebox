@@ -4,7 +4,7 @@ import { IconCheck, IconClipboard, IconRefresh } from './icons';
 import { fullServerAddress } from './fullServerAddress';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { c, radius } from '../theme';
-import type { PreviewTab } from '../hooks/usePreviewTabs';
+import type { PreviewTab } from '../state/previewTabs';
 import type { RootInfo } from '../api/client';
 
 interface Props {
@@ -18,7 +18,7 @@ interface Props {
 // The shared action row of a preview header: manual refresh (remounts the
 // preview body so viewers re-fetch), copy file address (full server-side
 // path), and download. Used by both the desktop tabbed header
-// (PreviewWorkspace) and the mobile single-tab header (App), so behavior
+// (PreviewWorkspace) and the mobile single-tab header (MobilePreview), so behavior
 // and "Copied!" feedback stay identical on both layouts. The close button
 // stays with each layout (tab strip vs mobile Back bar).
 export const PreviewHeaderActions = memo(function PreviewHeaderActions({
