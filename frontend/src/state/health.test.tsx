@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../api/client';
 import { isAgentOnline, syncAgentOnlineStatus } from './agentReconnect';
+import { useWorkspaceSelection } from '../app/useWorkspaceSelection';
 import { useHealth } from './health';
 
 vi.mock('../api/client', () => ({ getHealth: vi.fn(), getAgents: vi.fn() }));
@@ -75,7 +76,7 @@ describe('useHealth', () => {
     const signal = vi.mocked(api.getHealth).mock.calls[0][0]!;
     expect(vi.mocked(api.getAgents).mock.calls[0][0]).toBe(signal);
     await act(async () => {
-      await value.refresh();
+      await value.poll();
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(api.getHealth).toHaveBeenCalledTimes(1);
@@ -93,7 +94,7 @@ describe('useHealth', () => {
     const previous = value;
     vi.mocked(api.getHealth).mockResolvedValue(structuredClone(healthy));
     vi.mocked(api.getAgents).mockResolvedValue(structuredClone([agent]));
-    await act(async () => { await value.refresh(); });
+    await act(async () => { await value.poll(); });
     expect(value.health).toBe(previous.health);
     expect(value.agents).toBe(previous.agents);
     expect(value).toBe(previous);
@@ -106,7 +107,7 @@ describe('useHealth', () => {
     const nextHealth = { hub: { ...healthy.hub, uptime_sec: 20 } };
     vi.mocked(api.getHealth).mockResolvedValue(nextHealth);
     vi.mocked(api.getAgents).mockResolvedValue([changed]);
-    await act(async () => { await value.refresh(); });
+    await act(async () => { await value.poll(); });
     expect(value.health).toBe(nextHealth);
     expect(value.agents).toEqual([changed]);
     expect(isAgentOnline('a')).toBe(false);
@@ -143,7 +144,7 @@ describe('useHealth', () => {
     });
     expect(value).toMatchObject({ health: null, agents: [], error: null });
     expect(isAgentOnline('a')).toBe(false);
-    await act(async () => { await value.refresh(); });
+    await act(async () => { await value.poll(); });
     expect(api.getHealth).toHaveBeenCalledTimes(2);
     const current = { ...agent, id: 'current' };
     await act(async () => { newHealth.resolve(healthy); newAgents.resolve([current]); });
@@ -161,7 +162,7 @@ describe('useHealth', () => {
     await act(async () => {});
     expect(value.error).toBe(message);
     expect(value.health).toBeNull();
-    await act(async () => { await value.refresh(); });
+    await act(async () => { await value.poll(); });
     expect(value.error).toBeNull();
     expect(value.health).toBe(healthy);
   });
@@ -191,4 +192,96 @@ describe('useHealth', () => {
     });
     expect(api.getHealth).toHaveBeenCalledTimes(2);
   });
+});
+
+
+it('coalesces SSE invalidations during an in-flight health snapshot into one trailing read', async () => {
+  const pending = deferred<api.HealthResponse>();
+  vi.mocked(api.getHealth).mockReturnValueOnce(pending.promise);
+  render(true);
+  await act(async () => {
+    await value.invalidate();
+    await value.invalidate();
+  });
+  expect(api.getAgents).toHaveBeenCalledTimes(1);
+  await act(async () => pending.resolve(healthy));
+  expect(api.getAgents).toHaveBeenCalledTimes(2);
+});
+
+
+it('never lets a superseded snapshot erase the remembered Agent before the trailing read', async () => {
+  localStorage.setItem('filebox.lastAgent', 'a');
+  const stale = deferred<api.AgentInfo[]>();
+  const fresh = deferred<api.AgentInfo[]>();
+  vi.mocked(api.getAgents).mockReturnValueOnce(stale.promise).mockReturnValueOnce(fresh.promise);
+  function Workspace() {
+    const health = useHealth(true);
+    const { selectedAgent } = useWorkspaceSelection(health.agents);
+    useEffect(() => { value = health; });
+    return <>{selectedAgent?.id}</>;
+  }
+  host = document.createElement('div');
+  root = createRoot(host);
+  try {
+    await act(async () => root!.render(<Workspace />));
+    await act(async () => value.invalidate());
+    await act(async () => stale.resolve([{ ...agent, id: 'b' }]));
+    expect(value.agents).toEqual([]);
+    expect(isAgentOnline('b')).toBe(false);
+    expect(localStorage.getItem('filebox.lastAgent')).toBe('a');
+    await act(async () => fresh.resolve([agent]));
+    expect(host.textContent).toBe('a');
+    expect(api.getAgents).toHaveBeenCalledTimes(2);
+  } finally {
+    localStorage.clear();
+  }
+});
+
+it('rejects retained mutation callbacks while disabled, after re-enable and on unmount', async () => {
+  render(true);
+  await act(async () => {});
+  const old = value.invalidate;
+  render(false);
+  await act(async () => old());
+  expect(api.getAgents).toHaveBeenCalledTimes(1);
+  expect(value.agents).toEqual([]);
+  render(true);
+  await act(async () => {});
+  await act(async () => old());
+  const latest = value.invalidate;
+  act(() => { root!.unmount(); root = null; });
+  await latest();
+  expect(api.getAgents).toHaveBeenCalledTimes(2);
+});
+
+
+it('publishes bounded intermediate snapshots without reconciling jobs until caught up', async () => {
+  const reads = Array.from({ length: 11 }, () => deferred<api.AgentInfo[]>());
+  for (const read of reads) vi.mocked(api.getAgents).mockReturnValueOnce(read.promise);
+  render(true);
+  for (let i = 0; i < 10; i++) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+      await value.invalidate();
+      reads[i].resolve([agent]);
+    });
+  }
+  expect(value.agents).toEqual([agent]);
+  expect(value.confirmedAgents).toEqual([]);
+  expect(api.getAgents).toHaveBeenCalledTimes(11);
+  await act(async () => reads[10].resolve([agent]));
+  expect(value.confirmedAgents).toEqual([agent]);
+});
+
+it('coalesces local mutations into a fresh read even without an SSE event', async () => {
+  const stale = deferred<api.AgentInfo[]>();
+  vi.mocked(api.getAgents).mockReturnValueOnce(stale.promise);
+  render(true);
+  await act(async () => {
+    await value.invalidate();
+    await value.invalidate();
+    stale.resolve([]);
+  });
+  expect(api.getAgents).toHaveBeenCalledTimes(2);
+  expect(value.agents).toEqual([agent]);
 });

@@ -1,7 +1,8 @@
+import { statPath } from '../api/filesystem';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { c, radius, font, shadow } from '../theme';
-import { fsStat, withCsrf } from '../api/client';
-import { fetchWithRetry, retryAsync, throwIfAgentError } from '../api/retry';
+import { withCsrf } from '../api/client';
+import { fetchWithRetry, retryAsync } from '../api/retry';
 import { FileDownloadLink } from './FileDownloadLink';
 
 // ── useMounted ────────────────────────────────────────────────────────────
@@ -416,7 +417,7 @@ export function useFileGate(opts: {
     void (async () => {
       try {
         const data = await retryAsync(
-          async () => throwIfAgentError(await fsStat(agentId, root, path, controller.signal)),
+          (_, signal) => statPath(agentId, root, path, signal),
           {
             maxAttempts: 3,
             maxDurationMs: 90_000,
@@ -428,11 +429,11 @@ export function useFileGate(opts: {
           },
         );
         if (cancelled || !mounted.current) return;
-        if (!data.stat) {
-          setError(fileStatErrorMessage(data.error));
+        if (!data) {
+          setError(fileStatErrorMessage('not_found'));
           return;
         }
-        setSize(data.stat.size ?? 0);
+        setSize(data.size ?? 0);
         setRetrying(false);
       } catch (cause) {
         if (cancelled || !mounted.current) return;
@@ -484,7 +485,7 @@ function fileStatErrorMessage(error: unknown): string {
   if (status === 401 || code === 'unauthorized' || code === 'session_expired') {
     return 'Session expired. Please log in again.';
   }
-  if (status === 403 || code === 'permission_denied' || code === 'path_denied') {
+  if (status === 403 || code?.startsWith('permission_denied:') || code === 'permission_denied' || code === 'path_denied') {
     return 'The file cannot be accessed.';
   }
   if (code === 'backend_offline') return 'The agent is offline.';

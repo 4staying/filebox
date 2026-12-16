@@ -8,8 +8,11 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
+    "lint:boundaries": "eslint --config eslint.boundaries.js --no-inline-config --no-warn-ignored src",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:browser": "playwright test",
+    "test:live": "FILEBOX_TEST_STACK=live playwright test"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
@@ -33,6 +36,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.0",
     "@types/mdast": "^4.0.4",
     "@types/node": "^24.12.3",
     "@types/pako": "^2.0.4",

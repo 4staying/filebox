@@ -1,34 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import * as api from '../api/client';
-import { friendlyMessage } from '../api/client';
 import { c, radius, font } from '../theme';
 import { IconUpload, IconTrash, IconCheck, IconClipboard } from './icons';
 import { FileDownloadLink } from './FileDownloadLink';
 import { formatDate, formatSize } from './fileListShared';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
+import { uploadTarget, type UploadQueue } from '../state/uploadQueue';
+import { useTempListing, type TransferDestination } from '../hooks/useTempListing';
 import { useIsMobile } from '../state/useIsMobile';
 import { filesFromPaste, pasteTargetIsEditable } from './tempPaste';
 
 interface Props {
   agent: api.AgentInfo;
-  /** Files handed over by the app-level drop zone; nonce re-arms uploads. */
-  uploadRequest?: { files: File[]; nonce: number } | null;
-  onUploadsHandled?: () => void;
-  /** Bumped by the parent on SSE `temp_updated` so other tabs stay in sync. */
-  tempRefreshNonce?: number;
-}
-
-interface UploadItem {
-  id: number;
-  name: string;
-  state: 'uploading' | 'done' | 'error';
-  pct: number | null;
-  message?: string;
-}
-
-interface TransferDestination {
-  agentId: string;
-  root: string | null;
+  queue: UploadQueue;
 }
 
 /**
@@ -38,188 +22,47 @@ interface TransferDestination {
  * because the temp folder is not a workspace root (no tree, no pins, no
  * search scope, no settings row).
  */
-export function TempTransferView({ agent, uploadRequest, onUploadsHandled, tempRefreshNonce }: Props) {
+export function TempTransferView({ agent, queue }: Props) {
   const root = agent.temp_root_name ?? null;
-  const destination = useMemo<TransferDestination>(() => ({ agentId: agent.id, root }), [agent.id, root]);
-  const activeDestination = useRef<TransferDestination | null>(null);
+  const target = uploadTarget(agent);
+  const targetId = agent.temp_target_id;
+  const destination = useMemo<TransferDestination>(() => ({ agentId: agent.id, root, target, targetId }), [agent.id, root, target, targetId]);
   const isMobile = useIsMobile();
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
 
-  const [files, setFiles] = useState<api.FsEntry[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [listError, setListError] = useState<string | null>(null);
-  const [uploads, setUploads] = useState<UploadItem[]>([]);
-  const [cleanupState, setCleanupState] = useState<{
-    busy: boolean;
-    result?: string;
-    error?: string;
-  }>({ busy: false });
+  const { files, nextCursor, loading, listError, refresh } = useTempListing(destination);
+  const rows = useSyncExternalStore(queue.subscribe, queue.snapshot);
+  // Keep failures visible across registration changes without ever
+  // offering an action against the obsolete destination.
+  const uploads = useMemo(() => rows.filter(row => row.target === target
+    || (row.agentId === agent.id && row.state === 'error')), [rows, target, agent.id]);
+  const blocked = queue.blocked(target);
+  const cleanupState = queue.cleanup(target);
+  const result = cleanupState?.result;
+  const busy = uploads.some(row => row.state === 'uploading');
+  const runUploads = useCallback((incoming: File[]) => queue.enqueue(agent, incoming), [agent, queue]);
+  useEffect(() => queue.onChange((changed, id, cleanup) => {
+    if (target === changed) refresh(destination, { id, cleanup });
+  }), [destination, target, queue, refresh]);
+  useEffect(() => {
+    if (busy || !uploads.length) return;
+    const timer = setTimeout(() => queue.dismiss(target, agent.id), 8000);
+    return () => clearTimeout(timer);
+  }, [busy, uploads.length, queue, target, agent.id]);
   const [dragOver, setDragOver] = useState(false);
   const dragDepthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const uploadClearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const uploadQueue = useRef<{
-    file: File;
-    item: UploadItem;
-    destination: TransferDestination;
-    maxFileBytes: number | null | undefined;
-  }[]>([]);
-  const uploading = useRef(false);
-  const nextUploadId = useRef(0);
-  const cleanupDismissTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const listRequest = useRef(0);
-
-  // Never setState after unmount (agent switch / view teardown).
-  useEffect(() => () => {
-    if (uploadClearTimer.current) clearTimeout(uploadClearTimer.current);
-    if (cleanupDismissTimer.current) clearTimeout(cleanupDismissTimer.current);
-  }, []);
-
-  const loadFiles = useCallback(async (target = destination) => {
-    if (!target.root || activeDestination.current !== target) return;
-    const request = ++listRequest.current;
-    const isCurrent = () => activeDestination.current === target && listRequest.current === request;
-    setLoading(true);
-    setListError(null);
-    try {
-      const data = await api.fsList(target.agentId, target.root, '/', 1000, undefined, false);
-      if (!isCurrent()) return;
-      // Uploads only ever produce flat files; ignore anything else that a
-      // local actor may have dropped in manually.
-      setFiles(data.items.filter((i) => i.entry_type === 'file'));
-      setNextCursor(data.next_cursor ?? null);
-    } catch (e) {
-      if (isCurrent()) setListError(friendlyMessage(e));
-    } finally {
-      if (isCurrent()) setLoading(false);
-    }
-  }, [destination]);
-
   useEffect(() => {
-    activeDestination.current = destination;
-    setFiles([]);
-    setNextCursor(null);
-    setLoading(false);
-    setListError(null);
-    setUploads([]);
-    setCleanupState({ busy: false });
-    setDragOver(false);
-    dragDepthRef.current = 0;
-    if (uploadClearTimer.current) clearTimeout(uploadClearTimer.current);
-    void loadFiles();
-    return () => { activeDestination.current = null; };
-  }, [destination, loadFiles]);
-
-  // A remote temp update (other tab, or the folder changed on the agent)
-  // re-lists.
-  useEffect(() => {
-    if (!tempRefreshNonce) return;
-    void loadFiles();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tempRefreshNonce]);
-
-  const patchUpload = useCallback((target: TransferDestination, id: number, patch: Partial<UploadItem>) => {
-    if (activeDestination.current !== target) return;
-    setUploads((prev) => prev.map((u) => (u.id === id ? { ...u, ...patch } : u)));
-  }, []);
-
-  // Upload files sequentially. Progress per file, honest per-file
-  // success/error state, and the list re-loads after each completed upload.
-  const runUploads = useCallback(async (incoming: File[]) => {
-    if (!root || incoming.length === 0) return;
-    const base = nextUploadId.current;
-    nextUploadId.current += incoming.length;
-    const items: UploadItem[] = incoming.map((file, i) => ({
-      id: base + i,
-      name: file.name,
-      state: 'uploading',
-      pct: 0,
-    }));
-    setUploads((prev) => [...prev, ...items]);
-    uploadQueue.current.push(...incoming.map((file, i) => ({
-      file, item: items[i], destination, maxFileBytes: agent.temp_max_file_bytes,
-    })));
-    if (uploading.current) return;
-    uploading.current = true;
-    while (uploadQueue.current.length > 0) {
-      const { file, item, destination: target, maxFileBytes } = uploadQueue.current.shift()!;
-      if (maxFileBytes != null && file.size > maxFileBytes) {
-        patchUpload(target, item.id, {
-          state: 'error',
-          pct: null,
-          message: friendlyMessage({ error: 'temp_file_too_large' }),
-        });
-        continue;
-      }
-      try {
-        await api.uploadTempFile(target.agentId, file, (loaded, total) => {
-          if (total > 0) {
-            patchUpload(target, item.id, { pct: Math.min(99, Math.round((loaded / total) * 100)) });
-          }
-        });
-        patchUpload(target, item.id, { state: 'done', pct: 100 });
-        void loadFiles(target);
-      } catch (e) {
-        patchUpload(target, item.id, { state: 'error', pct: null, message: friendlyMessage(e) });
-      }
-    }
-    uploading.current = false;
-    const completedDestination = activeDestination.current;
-    if (!completedDestination) return;
-    // Completed/errored rows stay visible briefly, then fade out.
-    if (uploadClearTimer.current) clearTimeout(uploadClearTimer.current);
-    uploadClearTimer.current = setTimeout(() => {
-      if (activeDestination.current !== completedDestination) return;
-      setUploads((prev) => prev.filter((u) => u.state === 'uploading'));
-    }, 8000);
-  }, [destination, agent.temp_max_file_bytes, root, loadFiles, patchUpload]);
-
-  // App-level drop zone hands files over via this nonce.
-  useEffect(() => {
-    if (!uploadRequest || uploadRequest.nonce === 0) return;
-    void runUploads(uploadRequest.files);
-    onUploadsHandled?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uploadRequest?.nonce]);
-
-  // One-click cleanup of the whole temp folder.
-  const handleCleanup = useCallback(async () => {
-    if (cleanupState.busy) return;
-    setCleanupState({ busy: true });
-    try {
-      const res = await api.cleanupTempFolder(agent.id);
-      if (activeDestination.current !== destination) return;
-      const items = `${res.removed} item${res.removed === 1 ? '' : 's'}`;
-      setCleanupState({
-        busy: false,
-        result: `Cleaned the temp folder: removed ${items} (${formatSize(res.freed_bytes)})`,
-      });
-      void loadFiles();
-    } catch (e) {
-      if (activeDestination.current !== destination) return;
-      setCleanupState({ busy: false, error: friendlyMessage(e) });
-    }
-  }, [agent.id, cleanupState.busy, destination, loadFiles]);
-
-  // Auto-dismiss the cleanup banner.
-  useEffect(() => {
-    if (!cleanupState.result && !cleanupState.error) return;
-    if (cleanupDismissTimer.current) clearTimeout(cleanupDismissTimer.current);
-    cleanupDismissTimer.current = setTimeout(
-      () => setCleanupState({ busy: false }),
-      6000,
-    );
-    return () => {
-      if (cleanupDismissTimer.current) clearTimeout(cleanupDismissTimer.current);
-    };
-  }, [cleanupState.result, cleanupState.error]);
+    if (!cleanupState || cleanupState.busy) return;
+    const timer = setTimeout(() => queue.dismissCleanup(target), 6000);
+    return () => clearTimeout(timer);
+  }, [cleanupState, queue, target]);
 
   const hasFiles = (e: React.DragEvent) =>
     Array.from(e.dataTransfer?.types ?? []).includes('Files');
 
   // Drops inside the view are owned by the view: stop propagation so the
-  // app-wide window drop listener (App.tsx) does not also upload the same
+  // app-wide window drop listener in Transfer does not also upload the same
   // files, and the global overlay does not fight the view's own highlight.
   const handleDragEnter = (e: React.DragEvent) => {
     if (!hasFiles(e)) return;
@@ -254,7 +97,7 @@ export function TempTransferView({ agent, uploadRequest, onUploadsHandled, tempR
   // Cmd/Ctrl+V of a screenshot or copied image. Window-level so it works
   // without focusing the drop zone; skip when a text field has focus.
   useEffect(() => {
-    if (!root) return;
+    if (!root || !targetId || blocked) return;
     const onPaste = (e: ClipboardEvent) => {
       if (pasteTargetIsEditable(e.target)) return;
       const pasted = filesFromPaste(e.clipboardData);
@@ -264,7 +107,7 @@ export function TempTransferView({ agent, uploadRequest, onUploadsHandled, tempR
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [root, runUploads]);
+  }, [root, targetId, blocked, runUploads]);
 
   if (!root) return null;
 
@@ -316,25 +159,31 @@ export function TempTransferView({ agent, uploadRequest, onUploadsHandled, tempR
             </button>
           )}
         </div>
+        {busy && (
+          <button type="button" style={styles.cleanBtn} onClick={() => queue.cancel(target)}>
+            Cancel uploads
+          </button>
+        )}
         <button
           type="button"
-          onClick={() => void handleCleanup()}
-          disabled={cleanupState.busy}
+          onClick={() => void queue.clean(agent)}
+          disabled={cleanupState?.busy || busy || blocked || !targetId}
           style={{
             ...styles.cleanBtn,
-            ...(cleanupState.busy ? styles.btnDisabled : {}),
+            ...(cleanupState?.busy || busy || blocked || !targetId ? styles.btnDisabled : {}),
           }}
           title="Delete every file in the temp folder"
           aria-label="Clean the temp folder"
         >
           <IconTrash />
-          {cleanupState.busy ? 'Cleaning…' : 'Clean'}
+          {cleanupState?.busy ? 'Cleaning…' : 'Clean'}
         </button>
       </div>
 
       {/* Drop zone — also the click-to-choose fallback (touch devices). */}
       <button
         type="button"
+        disabled={!targetId || blocked}
         onClick={() => fileInputRef.current?.click()}
         style={{
           ...styles.dropZone,
@@ -344,7 +193,9 @@ export function TempTransferView({ agent, uploadRequest, onUploadsHandled, tempR
       >
         <IconUpload style={styles.dropIcon} />
         <span style={styles.dropText}>
-          {dragOver ? 'Drop to upload' : 'Drop files here, paste an image, or click to choose'}
+          {!targetId ? 'Read only. Upgrade the Hub to enable uploads and cleanup.'
+            : blocked ? 'Destination unavailable. Check the folder and reload before retrying.'
+            : dragOver ? 'Drop to upload' : 'Drop files here, paste an image, or click to choose'}
         </span>
       </button>
       <input
@@ -384,13 +235,13 @@ export function TempTransferView({ agent, uploadRequest, onUploadsHandled, tempR
         </div>
       )}
 
-      {cleanupState.result && (
+      {result && (
         <div style={styles.cleanupBanner} role="status">
           <IconCheck style={{ width: 14, height: 14 }} />
-          <span>{cleanupState.result}</span>
+          <span>Cleaned the temp folder: removed {result.removed} item{result.removed === 1 ? '' : 's'} ({formatSize(result.freed_bytes)})</span>
         </div>
       )}
-      {cleanupState.error && (
+      {cleanupState?.error && (
         <div style={styles.cleanupBannerError} role="alert">
           {cleanupState.error}
         </div>
@@ -399,19 +250,22 @@ export function TempTransferView({ agent, uploadRequest, onUploadsHandled, tempR
         <div style={styles.errorBox} role="alert">
           <span style={styles.errorTitle}>Could not list the temp folder</span>
           <p style={styles.errorBody}>{listError}</p>
+          <button type="button" style={styles.cleanBtn} disabled={loading} onClick={() => refresh(destination)}>
+            Retry
+          </button>
         </div>
       )}
 
       <div style={styles.listCard}>
         <div style={{ ...styles.listHeader, gridTemplateColumns }}>
-          <span style={styles.colName}>Name</span>
+          <span style={styles.colName}>Name{loading && files.length > 0 ? ' · Refreshing…' : ''}</span>
           <span style={styles.colSize}>Size</span>
           {!isMobile && <span style={styles.colDate}>Modified</span>}
           <span style={styles.colAction} />
         </div>
         {loading && files.length === 0 ? (
           <div style={styles.empty}>Loading…</div>
-        ) : files.length === 0 ? (
+        ) : files.length === 0 && listError ? null : files.length === 0 ? (
           <div style={styles.empty}>
             <p style={styles.emptyTitle}>No files yet</p>
             <p style={styles.emptyBody}>
@@ -456,6 +310,7 @@ export function TempTransferView({ agent, uploadRequest, onUploadsHandled, tempR
                   <span style={styles.deniedTag}>denied</span>
                 ) : (
                   <FileDownloadLink
+                    tempTargetId={targetId ?? undefined}
                     agentId={agent.id}
                     root={root}
                     path={`/${f.name}`}

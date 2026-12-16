@@ -52,6 +52,9 @@ pub struct AgentConnection {
     /// Synthetic write-scoped temp root advertised at Register time. Never
     /// part of `roots` / the desired set — surfaced to the UI alongside them.
     pub temp_root: Option<TempRootInfo>,
+    // The scratch mapping is immutable for one registration. A new process
+    // or reconnect must not accept commands issued for the old destination.
+    pub(crate) registration_id: uuid::Uuid,
     pub collections_revision: u64,
     pub collections: Vec<CollectionConfig>,
     pub capabilities: Capabilities,
@@ -73,6 +76,11 @@ impl AgentConnection {
             .then_some(temp_root.name.as_str())
     }
 
+    pub fn temp_target_id(&self) -> Option<uuid::Uuid> {
+        self.visible_temp_root_name().filter(|_| self.capabilities.temp_upload)
+            .map(|_| self.registration_id)
+    }
+
     pub fn to_info(&self) -> AgentInfoResponse {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -88,6 +96,7 @@ impl AgentConnection {
             forwards: self.pending_forwards.as_ref().map(|(_, f)| f).unwrap_or(&self.forwards).clone(),
             pending_forwards_update: self.pending_forwards.is_some(),
             id: self.agent_id.clone(),
+            registration_id: self.registration_id,
             name: self.name.clone(),
             status: match self.status {
                 AgentStatus::Online => "online".to_string(),
@@ -101,6 +110,7 @@ impl AgentConnection {
             pending_resource_update: self.pending_update.is_some(),
             last_config_error: self.last_config_error.clone(),
             roots: self.roots_info(),
+            temp_target_id: self.temp_target_id(),
             temp_root_name: temp_visible
                 .then(|| self.temp_root.as_ref().map(|t| t.name.clone()))
                 .flatten(),
@@ -198,6 +208,7 @@ pub struct AgentCapabilitiesInfo {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AgentInfoResponse {
+    pub registration_id: uuid::Uuid,
     pub forwards_revision: u64,
     pub forwards: Vec<filebox_protocol::forwards::ForwardConfig>,
     pub pending_forwards_update: bool,
@@ -216,6 +227,7 @@ pub struct AgentInfoResponse {
     /// `roots` — the temp folder is not a workspace root; the Transfer view
     /// renders it separately.
     pub temp_root_name: Option<String>,
+    pub temp_target_id: Option<uuid::Uuid>,
     /// Agent-enforced per-file upload cap (bytes), when advertised.
     pub temp_max_file_bytes: Option<u64>,
     /// Canonical absolute path of the temp-upload folder on the agent, when
@@ -275,6 +287,7 @@ impl AgentRegistry {
             resource_revision,
             roots,
             temp_root,
+            registration_id: uuid::Uuid::new_v4(),
             collections_revision,
             collections,
             capabilities,

@@ -22,6 +22,8 @@ impl ConnectionSession<'_> {
                 let roots_vec = roots_with_temp(resource_mgr, temp_store);
                 let dirs_only_flag = dirs_only.unwrap_or(false);
                 let cache_clone = dir_cache.clone();
+                let temp = temp_store.is_some_and(|store| store.name() == root)
+                    && !resource_mgr.roots().iter().any(|r| r.name == root);
                 let rid = req_id.clone();
                 let panic_response = AgentMessage::FsListResponse {
                     req_id: rid,
@@ -43,22 +45,28 @@ impl ConnectionSession<'_> {
                     dir_tx,
                     req_id.clone(),
                     fs_cancellations,
-                    move |cancelled| match cache_clone.list_with_cancel(
-                        &roots_vec, &root, &path, limit as usize,
-                        cursor.as_deref(), dirs_only_flag, &cancelled,
-                    ) {
-                        Ok((items, next_cursor)) => AgentMessage::FsListResponse {
-                            req_id: job_req_id,
-                            items,
-                            next_cursor,
-                            error: None,
-                        },
-                        Err(e) => AgentMessage::FsListResponse {
-                            req_id: job_req_id,
-                            items: vec![],
-                            next_cursor: None,
-                            error: Some(e),
-                        },
+                    move |cancelled| {
+                        let result = if temp {
+                            DirCache::snapshot(&roots_vec, &root, &path, limit as usize,
+                                cursor.as_deref(), dirs_only_flag, &cancelled)
+                        } else {
+                            cache_clone.list_with_cancel(&roots_vec, &root, &path, limit as usize,
+                                cursor.as_deref(), dirs_only_flag, &cancelled)
+                        };
+                        match result {
+                            Ok((items, next_cursor)) => AgentMessage::FsListResponse {
+                                req_id: job_req_id,
+                                items,
+                                next_cursor,
+                                error: None,
+                            },
+                            Err(e) => AgentMessage::FsListResponse {
+                                req_id: job_req_id,
+                                items: vec![],
+                                next_cursor: None,
+                                error: Some(e),
+                            },
+                        }
                     },
                     cancelled_response,
                     panic_response,

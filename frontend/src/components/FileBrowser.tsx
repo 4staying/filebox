@@ -1,8 +1,12 @@
+import { onAgentRegistration } from '../state/agentReconnect';
+import { rootIdentity } from '../state/rootIdentity';
+import { useLatestRequest } from '../hooks/useLatestRequest';
+import { listDirectory } from '../api/filesystem';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { FixedSizeList as VList, type ListChildComponentProps } from 'react-window';
 import * as api from '../api/client';
 import { friendlyMessage } from '../api/client';
-import { retryAsync, throwIfAgentError } from '../api/retry';
+import { isRetryableError, retryAsync } from '../api/retry';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
 import { c, radius, font, menuList, menuListItemStyle, menuListSubStyle } from '../theme';
@@ -52,6 +56,8 @@ function TreeSplitter({ active, onStart, onReset }: {
 
 interface Props {
   agentId: string;
+  offline?: boolean;
+  registrationId?: string;
   roots: api.RootInfo[];
   onFileSelect: (root: string, path: string, entry: api.FsEntry) => void;
   // Fired whenever the visible file list changes — used by parent for keyboard navigation
@@ -59,22 +65,13 @@ interface Props {
   // Fired after a root's pinned_folders change so the parent (which owns the
   // agent list + SSE refresh) can refetch and propagate the new pins down.
   onRootsChange?: () => void;
-  // Imperative navigation request from the sidebar PinnedFolders section.
-  // Bumping `nonce` (even with the same root/path) triggers a fresh navigate.
-  navRequest?: { root: string; path: string; nonce: number } | null;
-  onNavHandled?: () => void;
   // ── Controlled navigation state ──
-  // selectedRoot / currentPath are owned by the PARENT (App.tsx) so they
-  // survive view switches (Files → Settings → Files). Previously they lived
-  // as local state here, but FileBrowser unmounts when the user leaves the
-  // Files view — and remount reset the position to the first root's root,
-  // losing the user's place. Lifting the state to the never-unmounting App
-  // fixes that. The parent also owns the per-(agent,root) path memory map.
+  // Files and Explorer share the position owned by useBrowsePosition.
+  // Both lists stay mounted across view switches and responsive layout changes.
   selectedRoot: string | null;
   currentPath: string;
   // Apply a navigation (set both root + path together, atomically). The parent
-  // implements this and also updates its path-memory map. Replaces the old
-  // internal handleNavigate / setSelectedRoot / setCurrentPath calls.
+  // implements this and also updates its path-memory map.
   onApplyNav: (root: string, path: string) => void;
   // Switch to a different root, restoring that root's remembered path. The
   // parent owns the path-memory map so only it knows the target path; the
@@ -89,7 +86,7 @@ type SortKey = 'name' | 'modified' | 'size';
 
 const PAGE_LIMIT = 200;
 
-export function FileBrowser({ agentId, roots, onFileSelect, onEntriesChange, onRootsChange, navRequest, onNavHandled, selectedRoot, currentPath, onApplyNav, onSwitchRoot, onAddToCollection }: Props) {
+export function FileBrowser({ agentId, offline = false, registrationId, roots, onFileSelect, onEntriesChange, onRootsChange, selectedRoot, currentPath, onApplyNav, onSwitchRoot, onAddToCollection }: Props) {
   const isMobile = useIsMobile();
   const ROW_HEIGHT = isMobile ? 44 : 32;
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
@@ -143,22 +140,18 @@ export function FileBrowser({ agentId, roots, onFileSelect, onEntriesChange, onR
   useEffect(() => {
     try { localStorage.setItem('filebox.fileNameSerif', fileNameSerif ? '1' : '0'); } catch { /* ignore */ }
   }, [fileNameSerif]);
-  // Tree view toggle: persisted so the user keeps their preferred layout.
-  const [treeOpen, setTreeOpen] = useState<boolean>(() => {
-    // Desktop may restore open; mobile drawers always start closed so they
-    // don't fight the first paint or leftover overlay state.
-    try {
-      if (typeof window !== 'undefined' && window.innerWidth < 768) return false;
-      return localStorage.getItem('filebox.treeOpen') === '1';
-    } catch {
-      return false;
-    }
+  // The list survives breakpoint changes. Only the desktop dock is persistent.
+  const [desktopTreeOpen, setDesktopTreeOpen] = useState(() => {
+    try { return localStorage.getItem('filebox.treeOpen') === '1'; }
+    catch { return false; }
   });
+  const [mobileTreeOpen, setMobileTreeOpen] = useState(false);
+  if (!isMobile && mobileTreeOpen) setMobileTreeOpen(false);
+  const treeOpen = isMobile ? mobileTreeOpen : desktopTreeOpen;
   useEffect(() => {
-    // Only persist desktop dock preference; mobile is ephemeral.
     if (isMobile) return;
-    try { localStorage.setItem('filebox.treeOpen', treeOpen ? '1' : '0'); } catch { /* ignore */ }
-  }, [treeOpen, isMobile]);
+    try { localStorage.setItem('filebox.treeOpen', desktopTreeOpen ? '1' : '0'); } catch { /* ignore */ }
+  }, [desktopTreeOpen, isMobile]);
   // Search + date filter collapse behind a single toolbar button. The filter
   // panel row only exists while `filterOpen`, so the collapsed state takes
   // zero vertical space on both desktop and mobile.
@@ -176,16 +169,12 @@ export function FileBrowser({ agentId, roots, onFileSelect, onEntriesChange, onR
     if (filterOpen && !isMobile) filterInputRef.current?.focus();
   }, [filterOpen, isMobile]);
 
-  const closeTree = useCallback(() => setTreeOpen(false), []);
+  const closeTree = useCallback(() => setMobileTreeOpen(false), []);
   const toggleTree = useCallback(() => {
-    setTreeOpen((v) => {
-      if (v) return false;
-      // Opening the tree closes the root dropdown so their layers can't
-      // stack with the tree drawer.
-      setRootOpen(false);
-      return true;
-    });
-  }, []);
+    if (!treeOpen) setRootOpen(false);
+    if (isMobile) setMobileTreeOpen(open => !open);
+    else setDesktopTreeOpen(open => !open);
+  }, [treeOpen, isMobile]);
   // Desktop directory-tree width (px), resizable via the splitter and persisted.
   // Mobile ignores this (the tree is a ~70% / 260px overlay drawer there). Clamped on
   // read so a corrupt/out-of-range stored value can never wedge the layout.
@@ -236,10 +225,22 @@ export function FileBrowser({ agentId, roots, onFileSelect, onEntriesChange, onR
   }, [treeDragging]);
   // Refresh nonce: the toolbar Refresh button bumps this to ask the directory
   // tree to reload its expanded nodes (retries stuck/errored nodes and picks up
-  // new subdirectories). Mirrors the pinned-folders navRequest nonce pattern.
+  // new subdirectories).
   const [treeRefreshNonce, setTreeRefreshNonce] = useState(0);
-  const loadSeq = useRef(0); // request versioning — discard stale responses
-  const loadAbortRef = useRef<AbortController | null>(null);
+  const directoryRequest = useLatestRequest();
+  const mapping = rootIdentity(agentId, roots, selectedRoot);
+  const connection = useRef(0);
+  const [failedConnection, setFailedConnection] = useState<{
+    generation: number;
+    mapping: string;
+    path: string;
+  } | null>(null);
+  const wasOffline = useRef(offline);
+  const lastRegistration = useRef(registrationId);
+  const [reconnect, setReconnect] = useState(0);
+  useEffect(() => onAgentRegistration(id => {
+    if (id === agentId) setReconnect(++connection.current);
+  }), [agentId]);
 
   const enabledRoots = useMemo(() => roots.filter((r) => r.enabled), [roots]);
 
@@ -302,19 +303,6 @@ export function FileBrowser({ agentId, roots, onFileSelect, onEntriesChange, onR
     }
   }, [activeRootObj, currentPath, currentPinned, agentId, pinBusy, onRootsChange]);
 
-  // Imperative navigation from the sidebar's Pinned Folders section. We drive
-  // this off `nonce` rather than referential identity so clicking the SAME pin
-  // twice still navigates (e.g. after navigating away by hand). The parent
-  // clears its request via onNavHandled once we've acted on it.
-  useEffect(() => {
-    if (!navRequest || navRequest.nonce === 0) return;
-    handleNavigate(navRequest.root, navRequest.path);
-    onNavHandled?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [navRequest?.nonce]);
-
-  // Measure container height for virtualized list — handled by useFileListLayout.
-
   // Close the root dropdown when clicking outside it or pressing Escape.
   // The panel is anchored to the trigger via the shared `rootRef` wrapper.
   useEffect(() => {
@@ -358,11 +346,9 @@ export function FileBrowser({ agentId, roots, onFileSelect, onEntriesChange, onR
   const loadDir = useCallback(async (append = false) => {
     if (!selectedRoot) return;
 
-    const seq = ++loadSeq.current;
-    loadAbortRef.current?.abort();
-    const controller = new AbortController();
-    loadAbortRef.current = controller;
-
+    setFailedConnection(null);
+    let attemptedConnection = connection.current;
+    const request = directoryRequest.begin();
     if (append) {
       setLoadingMore(true);
     } else {
@@ -375,39 +361,56 @@ export function FileBrowser({ agentId, roots, onFileSelect, onEntriesChange, onR
     try {
       const cursor = append && nextCursor ? nextCursor : undefined;
       const data = await retryAsync(
-        async () => throwIfAgentError(
-          await api.fsList(agentId, selectedRoot, currentPath, PAGE_LIMIT, cursor, false, controller.signal),
-        ),
+        (_, signal) => {
+          attemptedConnection = connection.current;
+          return listDirectory(agentId, selectedRoot, currentPath, PAGE_LIMIT, cursor, false, signal);
+        },
         {
           maxAttempts: 3,
           maxDurationMs: 60_000,
           agentId,
-          signal: controller.signal,
+          signal: request,
         },
       );
-      if (seq !== loadSeq.current) return; // stale response — discard
+      if (request.aborted) return;
       setEntries((prev) => append ? [...prev, ...data.items] : data.items);
       setNextCursor(data.next_cursor);
     } catch (e: unknown) {
-      if (seq !== loadSeq.current) return; // stale response — discard
+      if (request.aborted) return;
       const err = e as { name?: string; message?: string; error?: string };
       if (err?.name === 'AbortError') return;
+      if (isRetryableError(e)) {
+        setFailedConnection({ generation: attemptedConnection, mapping, path: currentPath });
+      }
       setError(err.message || err.error || friendlyMessage(e) || 'Failed to list directory');
       if (!append) setEntries([]);
     } finally {
-      if (seq === loadSeq.current) {
+      if (!request.aborted) {
+        directoryRequest.finish(request);
         setLoading(false);
         setLoadingMore(false);
       }
     }
-  }, [agentId, selectedRoot, currentPath, nextCursor]);
+  }, [agentId, selectedRoot, currentPath, nextCursor, directoryRequest, mapping]);
+
+  useEffect(() => {
+    if (!offline && (wasOffline.current || lastRegistration.current !== registrationId)) connection.current++;
+    wasOffline.current = offline;
+    lastRegistration.current = registrationId;
+  }, [offline, registrationId]);
 
   useEffect(() => {
     loadDir(false);
-    return () => {
-      loadAbortRef.current?.abort();
-    };
-  }, [agentId, selectedRoot, currentPath]); // eslint-disable-line react-hooks/exhaustive-deps
+    return directoryRequest.cancel;
+  }, [mapping, currentPath]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    // The last attempt may fail either before or after the online edge.
+    if (!offline && failedConnection?.mapping === mapping && failedConnection.path === currentPath
+      && failedConnection.generation < connection.current) {
+      void loadDir(false);
+    }
+  }, [failedConnection, offline, registrationId, reconnect, mapping, currentPath, loadDir]);
 
   const navigateTo = useCallback((entry: api.FsEntry) => {
     if (entry.denied) return;
@@ -425,21 +428,14 @@ export function FileBrowser({ agentId, roots, onFileSelect, onEntriesChange, onR
     onApplyNav(selectedRoot!, '/' + parts.join('/'));
   }, [currentPath, selectedRoot, onApplyNav]);
 
-  // Delegate to the parent's atomic root+path setter (which also maintains the
-  // per-(agent,root) path memory). Same-root calls just update the path;
-  // cross-root calls restore that root's remembered path via the parent.
-  const handleNavigate = useCallback((root: string, path: string) => {
-    onApplyNav(root, path);
-  }, [onApplyNav]);
-
   // Stable callback the directory tree calls when a folder is clicked. Kept
   // referentially stable (via useCallback) so the memoized tree rows don't all
   // re-render on every FileBrowser render — without this the inline arrow
   // would be a fresh function each render and bust React.memo on every row.
   const handleTreeNavigate = useCallback((path: string) => {
-    if (selectedRoot) handleNavigate(selectedRoot, path);
+    if (selectedRoot) onApplyNav(selectedRoot, path);
     if (isMobile) closeTree();
-  }, [selectedRoot, handleNavigate, isMobile, closeTree]);
+  }, [selectedRoot, onApplyNav, isMobile, closeTree]);
 
   const toggleSort = (key: SortKey) => {
     if (sortBy === key) {
@@ -619,7 +615,7 @@ export function FileBrowser({ agentId, roots, onFileSelect, onEntriesChange, onR
             + a chevron; the panel lists enabled roots with their server path.
             Behavior matches the old <select>: remember the path of the root
             we're leaving, then swap root and restore that root's last path. */}
-        <div ref={rootRef} style={{ ...styles.rootSelect, ...(isMobile ? { flex: '1 1 100%' } : {}) }}>
+        <div ref={rootRef} style={{ ...styles.rootSelect, ...(isMobile ? { flexGrow: 1, flexBasis: '100%' } : {}) }}>
           <button
             type="button"
             onClick={() => setRootOpen((v) => !v)}
@@ -927,7 +923,7 @@ export function FileBrowser({ agentId, roots, onFileSelect, onEntriesChange, onR
         )}
         {treeOpen && selectedRoot && activeRootObj && (
           <DirectoryTree
-            key={`${agentId}:${selectedRoot}`}
+            key={mapping}
             agentId={agentId}
             rootName={selectedRoot}
             rootPath={activeRootObj.path_display}
@@ -956,7 +952,7 @@ export function FileBrowser({ agentId, roots, onFileSelect, onEntriesChange, onR
             roots={roots}
             entries={entries}
             agentId={agentId}
-            onNavigate={handleNavigate}
+            onNavigate={onApplyNav}
           />
 
           {/* Column headers */}

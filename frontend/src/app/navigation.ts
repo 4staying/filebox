@@ -1,0 +1,38 @@
+import type { AgentInfo, FsEntry } from '../api/client';
+import type { PreviewControls } from '../state/previewTabs';
+import type { View } from './views';
+
+// Public navigation contracts. Components receive the capabilities they use,
+// without importing the coordinator or its state setters.
+export interface WorkspaceLocation {
+  selectedAgent: AgentInfo | null;
+  view: View;
+  selectAgent: (id: string) => void;
+  navigate: (view: View) => void;
+}
+
+export interface FolderNavigation {
+  selectedRoot: string | null;
+  currentPath: string;
+  applyNav: (root: string, path: string) => void;
+  switchRoot: (root: string) => void;
+  revealFolder: (root: string, path: string) => void;
+  explorerLocate: { nonce: number } | null;
+}
+
+export interface WorkspacePreview {
+  tabs: PreviewControls;
+  showMobilePreview: boolean;
+  openFile: (root: string, path: string, entry: FsEntry, opts?: { refresh?: boolean }) => void;
+}
+
+export interface PanelControls {
+  open: boolean;
+  show: () => void;
+  close: () => void;
+}
+
+export interface SearchControls extends PanelControls {
+  toggle: () => void;
+  previewHit: (root: string, path: string) => void;
+}

@@ -226,7 +226,7 @@ describe('SSE retry and token refresh through useSse', () => {
 describe('SSE dispatch', () => {
   it.each([
     'agent_connected', 'agent_disconnected', 'resources_updated',
-    'collections_updated', 'forwards_updated', 'progress', 'sync_required',
+    'collections_updated', 'forwards_updated', 'temp_updated', 'progress', 'sync_required',
     'message',
   ])('dispatches parsed %s events and ignores malformed JSON', async event => {
     const listener = vi.fn();
@@ -289,4 +289,85 @@ describe('SSE dispatch', () => {
     expect(eventsAccessUrl).toHaveBeenCalledTimes(2);
     expect(latest().url).toBe('/events?token=second');
   });
+});
+
+it.each(['offline', 'wake', 'token'])('requests one reconciliation per reopened stream after %s', async reason => {
+  const listener = vi.fn();
+  render([listener]);
+  await act(async () => {});
+  const old = latest();
+  old.onopen?.();
+  expect(listener).toHaveBeenCalledExactlyOnceWith({ event: 'sync_required', data: {} });
+  listener.mockClear();
+  await act(async () => {
+    if (reason === 'wake') window.dispatchEvent(new Event('online'));
+    if (reason === 'offline') old.onerror?.();
+    await vi.advanceTimersByTimeAsync(reason === 'token' ? 1740000 : 1000);
+  });
+  expect(latest()).not.toBe(old);
+  old.onopen?.();
+  old.emit('temp_updated', '{"agent_id":"a"}');
+  old.onerror?.();
+  expect(listener).not.toHaveBeenCalled();
+  latest().onopen?.();
+  latest().onopen?.();
+  expect(listener).toHaveBeenCalledExactlyOnceWith({ event: 'sync_required', data: {} });
+  render([]);
+  render([listener]);
+  await act(async () => {});
+  latest().onopen?.();
+  expect(listener).toHaveBeenCalledTimes(2);
+});
+
+it('ignores a superseded mint even if it resolves after a fresh login', async () => {
+  const previous = deferred<{ url: string; expiresInSec: number }>();
+  vi.mocked(eventsAccessUrl).mockReturnValueOnce(previous.promise);
+  render([vi.fn()]);
+  render([]);
+  render([vi.fn()]);
+  await act(async () => {});
+  await act(async () => { previous.resolve({ url: '/obsolete', expiresInSec: 1800 }); });
+  await act(async () => {
+    latest().onerror?.();
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(latest().url).toBe('/api/events?access_token=bearer');
+});
+
+
+it('reconciles a sequence gap on a still-open stream', async () => {
+  const listener = vi.fn();
+  render([listener]);
+  await act(async () => {});
+  const source = latest();
+  source.onopen?.();
+  listener.mockClear();
+  for (const id of ['27', '28', '31']) {
+    const event = new MessageEvent('progress', { data: '{}', lastEventId: id });
+    source.handlers.get('progress')!(event);
+  }
+  expect(listener.mock.calls.map(([event]) => event.event))
+    .toEqual(['progress', 'progress', 'sync_required', 'progress']);
+});
+
+
+it('retries a synchronous EventSource construction failure with a fresh token', async () => {
+  vi.stubGlobal('EventSource', class { constructor() { throw new Error('unavailable'); } });
+  render([vi.fn()]);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  vi.stubGlobal('EventSource', FakeEventSource);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(eventsAccessUrl).toHaveBeenCalledTimes(2);
+  expect(FakeEventSource.instances).toHaveLength(1);
+});
+
+it('isolates a failing subscriber during initial sync and updates', async () => {
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const healthy = vi.fn();
+  render([() => { throw new Error('subscriber'); }, healthy]);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  latest().onopen!();
+  latest().emit('temp_updated', '{"agent_id":"a"}');
+  expect(healthy.mock.calls.map(([evt]) => evt.event)).toEqual(['sync_required', 'temp_updated']);
+  expect(report).toHaveBeenCalledTimes(2);
 });

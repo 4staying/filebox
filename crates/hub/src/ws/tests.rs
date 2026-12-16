@@ -553,3 +553,88 @@ async fn old_collection_ack_and_rejection_keep_a_newer_queued_edit() {
     assert_eq!(agent.pending_collections_update.as_ref().unwrap().collections, latest);
     assert!(agent.collections.is_empty(), "an unsent edit must not become the applied mirror");
 }
+
+#[tokio::test]
+async fn temp_changes_share_one_id_between_http_and_sse() {
+    use axum::{body::Body, extract::{Extension, Path, Query}, http::header};
+    use crate::state::AuthenticatedSession;
+    use crate::temp_proxy::{temp_upload_handler, temp_cleanup_handler, TempUploadParams};
+    let state = AppState::new(&crate::config::HubConfig {
+        listen_addr: "127.0.0.1:0".parse().unwrap(), agent_token_hash: "fake".into(), users: vec![],
+    }, false);
+    let (sender, mut agent) = mpsc::channel(8);
+    state.inner.write().await.agents.register("agent".into(), "agent".into(), sender,
+        Arc::new(Notify::new()), 0, vec![], 0, vec![], Default::default(), None);
+    let connection_id = state.inner.read().await.agents.get("agent").unwrap().connection_id;
+    let context = AgentContext { state: state.clone(), agent_id: "agent".into(), connection_id };
+    {
+        let mut inner = state.inner.write().await;
+        let entry = inner.agents.get_mut("agent").unwrap();
+        entry.capabilities.temp_upload = true;
+        entry.temp_root = Some(filebox_protocol::resources::TempRootInfo {
+            name: "temp".into(), path: "/temp".into(), max_file_bytes: 1024, max_total_bytes: 4096,
+        });
+    }
+    let target = state.inner.read().await.agents.get("agent").unwrap().to_info().temp_target_id.unwrap();
+    let mut events = state.inner.read().await.sse_tx.subscribe();
+    for (upload, failed) in [(true, false), (false, false), (false, true)] {
+        let shared = state.clone();
+        let request = tokio::spawn(async move {
+            let session = Extension(AuthenticatedSession { id: "test".into(), principal_id: "test".into() });
+            let path = Path(("agent".to_string(), target));
+            if upload {
+                let mut headers = HeaderMap::new();
+                headers.insert(header::CONTENT_LENGTH, "1".parse().unwrap());
+                temp_upload_handler(State(shared), session, path,
+                    Query(TempUploadParams { name: "a.txt".into() }), headers, Body::from("a")).await
+            } else {
+                temp_cleanup_handler(State(shared), session, path).await
+            }
+        });
+        let (req_id, mut reply) = tokio::time::timeout(Duration::from_secs(2), async {
+            match agent.recv().await.unwrap() {
+                HubMessage::TempUploadBegin { req_id, .. } if upload => {
+                    assert!(matches!(agent.recv().await, Some(HubMessage::TempUploadChunk { done: true, .. })));
+                    (req_id, serde_json::json!({"name": "a.txt", "size": 1}))
+                }
+                HubMessage::TempCleanupRequest { req_id } if !upload => {
+                    (req_id, serde_json::json!({"removed": 1, "freed_bytes": 1}))
+                }
+                other => panic!("unexpected message {other:?}"),
+            }
+        }).await.unwrap();
+        reply["type"] = serde_json::json!(if upload { "temp_upload_response" } else { "temp_cleanup_response" });
+        reply["req_id"] = serde_json::json!(req_id);
+        if failed { reply["error"] = serde_json::json!("temp_cleanup_too_large"); }
+        dispatch::dispatch(&context, &reply.to_string()).await;
+        let response = request.await.unwrap();
+        assert_eq!(response.status().is_success(), !failed);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let event = events.try_recv().unwrap();
+        assert_eq!(event.event, "temp_updated");
+        assert_eq!(event.data["agent_id"], "agent");
+        assert_eq!(event.data["req_id"], req_id);
+        assert_eq!(event.data["operation"] == "cleanup", !upload);
+        assert_eq!(event.data["watermark"]["sequence"], event.id);
+        assert_eq!(event.data["watermark"]["stream"], state.inner.read().await.stream_id.to_string());
+        if !failed { assert_eq!(body["req_id"], req_id); }
+    }
+
+    // The HTTP request timed out and no longer has a waiter. The active
+    // Agent can still report a partial deletion. Don't echo an unverified ID.
+    let late = serde_json::json!({
+        "type": "temp_cleanup_response", "req_id": "late", "removed": 1,
+        "freed_bytes": 1, "error": "temp_cleanup_too_large",
+    }).to_string();
+    dispatch::dispatch(&context, &late).await;
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.data["operation"], "cleanup");
+    assert!(event.data.get("req_id").is_none());
+    assert_eq!(event.data["watermark"], state.inner.read().await.current_watermark());
+
+    state.inner.write().await.agents.register("agent".into(), "agent".into(),
+        mpsc::channel(8).0, Arc::new(Notify::new()), 0, vec![], 0, vec![], Default::default(), None);
+    dispatch::dispatch(&context, &late).await;
+    assert!(events.try_recv().is_err(), "a superseded connection must not invalidate a new one");
+}

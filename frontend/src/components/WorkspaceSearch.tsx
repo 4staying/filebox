@@ -8,13 +8,19 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { VariableSizeList as VList, type ListChildComponentProps } from 'react-window';
-import type { AgentInfo, SearchHit, SearchMode, WorkspaceSearchResult, RootInfo } from '../api/client';
-import { cancelRequest, friendlyMessage, workspaceSearch } from '../api/client';
+import type { AgentInfo, SearchHit, SearchMode, RootInfo } from '../api/client';
+import { SearchBottomSheet } from './SearchBottomSheet';
+import { SearchFloatWindow } from './SearchFloatWindow';
+import { useSearchTask } from '../hooks/useSearchTask';
 import { IconCheck, IconChevronRight, IconClipboard, IconFolder, IconPreview } from './icons';
 import { fullServerAddress } from './fullServerAddress';
-import { parentDir } from './parentDir';
+import {
+  clampContext, DEFAULT_CONTEXT, DEFAULT_SEARCH_IGNORE, HARD_MAX_DEPTH,
+  hitMatchesFilter, hitOpenPath, loadStoredIgnore, loadStoredMaxDepth,
+  MAX_CONTEXT, MAX_IGNORE_RAW_LEN, normalizeFolderPath, parseIgnoreList, parseMaxDepth,
+  saveSearchOptions,
+} from './searchOptions';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
-import { useSse } from '../state/events';
 import { c, radius, font } from '../theme';
 
 /** Path header + border; context lines are fixed-pitch for VariableSizeList. */
@@ -35,24 +41,10 @@ function estimateHitHeight(hit: SearchHit): number {
   return HIT_PATH_H + body + HIT_BORDER + HIT_GAP;
 }
 
-/** Target directory when clicking a search hit row. */
-export function hitOpenPath(hit: Pick<SearchHit, 'path' | 'is_dir'>): string {
-  return hit.is_dir ? hit.path : parentDir(hit.path);
-}
-
-/** Case-insensitive substring over path/root/context (client-side only). */
-export function hitMatchesFilter(hit: SearchHit, needle: string): boolean {
-  const q = needle.trim().toLowerCase();
-  if (!q) return true;
-  if (hit.path.toLowerCase().includes(q)) return true;
-  if (hit.root.toLowerCase().includes(q)) return true;
-  for (const line of hit.context ?? []) {
-    if (line.text.toLowerCase().includes(q)) return true;
-  }
-  return false;
-}
-
-interface Props {
+export interface WorkspaceSearchProps {
+  isMobile: boolean;
+  open: boolean;
+  onClose: () => void;
   agent: AgentInfo;
   /** Prefer the currently selected Files root when present. */
   initialRoot?: string | null;
@@ -62,227 +54,45 @@ interface Props {
   onPreviewFile?: (root: string, path: string) => void;
 }
 
-const DEFAULT_CONTEXT = 10;
-const MAX_CONTEXT = 20;
-/** Default dirs to skip so package / venv trees do not flood hits. */
-const DEFAULT_SEARCH_IGNORE = [
-  'renv',
-  'packrat',
-  'venv',
-  '.venv',
-  'node_modules',
-  '__pycache__',
-  'site-packages',
-  '.tox',
-  '.nox',
-  'target',
-  '.mypy_cache',
-  '.pytest_cache',
-  '.ruff_cache',
-  '.cache',
-  'bower_components',
-  '.parcel-cache',
-  '.turbo',
-  '.bundle',
-  '.gradle',
-  '.pixi',
-];
-/** Soft UI cap; hub clamps to 256. Empty / 0 = unlimited. */
-const HARD_MAX_DEPTH = 256;
-/** Keep in sync with hub `search_proxy` caps. */
-const MAX_IGNORE_NAMES = 128;
-const MAX_IGNORE_NAME_LEN = 128;
-/** Cap raw ignore field / localStorage size before parse. */
-const MAX_IGNORE_RAW_LEN = 8192;
-/** Exact-name ignore — reject path/glob/shell/control edge characters. */
-const IGNORE_META_RE = /[/*?\[\]{}\\"'`<>|\0]/;
-const IGNORE_CONTROL_RE = /\p{Cc}/u;
-
-function ignoreStorageKey(agentId: string): string {
-  return `filebox.search.ignore.${agentId}`;
-}
-
-function depthStorageKey(agentId: string): string {
-  return `filebox.search.maxDepth.${agentId}`;
-}
-
-function loadStoredIgnore(agentId: string): string {
-  try {
-    const specific = localStorage.getItem(ignoreStorageKey(agentId));
-    if (specific != null) return specific;
-    // Migrate once from the pre-per-agent key.
-    const legacy = localStorage.getItem('filebox.search.ignore');
-    if (legacy != null) return legacy;
-  } catch {
-    /* private mode / blocked storage */
-  }
-  return DEFAULT_SEARCH_IGNORE.join(', ');
-}
-
-function loadStoredMaxDepth(agentId: string): string {
-  try {
-    const specific = localStorage.getItem(depthStorageKey(agentId));
-    if (specific != null) return specific;
-    const legacy = localStorage.getItem('filebox.search.maxDepth');
-    if (legacy != null) return legacy;
-  } catch {
-    /* ignore */
-  }
-  return '';
-}
-
-export function isValidIgnoreName(name: string): boolean {
-  if (!name || name === '.' || name === '..') return false;
-  if (name.length > MAX_IGNORE_NAME_LEN) return false;
-  if (IGNORE_META_RE.test(name)) return false;
-  if (IGNORE_CONTROL_RE.test(name)) return false;
-  return true;
-}
-
-/** Parse ignore text into names; invalid tokens are dropped (not sent to hub). */
-export function parseIgnoreList(raw: string): {
-  names: string[];
-  dropped: number;
-  truncated: boolean;
-} {
-  const truncated = raw.length > MAX_IGNORE_RAW_LEN;
-  const text = truncated ? raw.slice(0, MAX_IGNORE_RAW_LEN) : raw;
-  const out: string[] = [];
-  let dropped = 0;
-  for (const part of text.split(/[,\s]+/)) {
-    const name = part.trim().replace(/^\/+|\/+$/g, '');
-    if (!name) continue;
-    if (!isValidIgnoreName(name)) {
-      dropped += 1;
-      continue;
-    }
-    if (out.some((x) => x.toLowerCase() === name.toLowerCase())) continue;
-    if (out.length >= MAX_IGNORE_NAMES) {
-      dropped += 1;
-      continue;
-    }
-    out.push(name);
-  }
-  return { names: out, dropped, truncated };
-}
-
-export function parseMaxDepth(raw: string): number | null {
-  const t = raw.trim();
-  if (!t) return null;
-  const n = Number(t);
-  if (!Number.isFinite(n) || n <= 0) return null;
-  return Math.min(HARD_MAX_DEPTH, Math.floor(n));
-}
-
-function searchErrorMessage(err: unknown): string {
-  return friendlyMessage(err);
-}
-
-/** Normalize folder input; `./` and `.` mean root. */
-export function normalizeFolderPath(path: string): string {
-  let p = path.trim();
-  if (!p || p === '.' || p === './') return '/';
-  if (p.startsWith('./')) p = p.slice(1);
-  if (!p.startsWith('/')) p = `/${p}`;
-  if (p.length > 1 && p.endsWith('/')) p = p.replace(/\/+$/, '');
-  return p || '/';
-}
-
-export function clampContext(n: number): number {
-  if (!Number.isFinite(n)) return DEFAULT_CONTEXT;
-  return Math.max(0, Math.min(MAX_CONTEXT, Math.floor(n)));
-}
-
-function rememberIgnoredReqId(set: Set<string>, reqId: string) {
-  set.add(reqId);
-  // Bound memory if the user runs many searches in one session.
-  if (set.size > 64) {
-    const first = set.values().next().value;
-    if (first !== undefined) set.delete(first);
-  }
-}
-
-export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile }: Props) {
+// Keep this component mounted across responsive shell changes. Only panel
+// geometry, gestures and the result viewport depend on the current layout.
+export function WorkspaceSearch({
+  agent, initialRoot, onOpenFile, onPreviewFile, isMobile, open, onClose,
+}: WorkspaceSearchProps) {
+  const Panel = isMobile ? SearchBottomSheet : SearchFloatWindow;
+  const {
+    result, error, loading, runningMode, slow, progressText, scannedLive,
+    run, cancel: handleCancel,
+  } = useSearchTask(agent);
   const enabledRoots = (agent.roots ?? []).filter((r) => r.enabled);
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
   const [mode, setMode] = useState<SearchMode>('find');
-  const [root, setRoot] = useState(initialRoot || enabledRoots[0]?.name || '');
+  const preferred = enabledRoots.find(r => r.name === initialRoot)?.name;
+  const [previousRoot, setPreviousRoot] = useState(initialRoot);
+  const [root, setRoot] = useState(preferred ?? enabledRoots[0]?.name ?? '');
+  // Follow explicit browser root changes, while preserving a manual search
+  // scope across health updates and responsive layout changes.
+  if (previousRoot !== initialRoot) {
+    setPreviousRoot(initialRoot);
+    if (preferred) setRoot(preferred);
+  } else if (root && !enabledRoots.some(r => r.name === root)) {
+    setRoot(preferred ?? enabledRoots[0]?.name ?? '');
+  } else if (!root && enabledRoots.length) {
+    setRoot(preferred ?? enabledRoots[0].name);
+  }
   const [folder, setFolder] = useState('/');
   const [query, setQuery] = useState('');
   const [extensions, setExtensions] = useState('');
   const [contextLines, setContextLines] = useState(DEFAULT_CONTEXT);
   const [ignoreText, setIgnoreText] = useState(() => loadStoredIgnore(agent.id));
   const [maxDepthText, setMaxDepthText] = useState(() => loadStoredMaxDepth(agent.id));
-  const [result, setResult] = useState<WorkspaceSearchResult | null>(null);
   /** Client-side filter over the last result set (does not re-query the agent). */
   const [resultFilter, setResultFilter] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
   const listRef = useRef<VList>(null);
   const listBoxRef = useRef<HTMLDivElement>(null);
   const [listHeight, setListHeight] = useState(240);
-  const [slow, setSlow] = useState(false);
-  const [progressText, setProgressText] = useState<string | null>(null);
-  const [scannedLive, setScannedLive] = useState<number | null>(null);
-  const [runningMode, setRunningMode] = useState<SearchMode>('find');
   /** Advanced filters stay collapsed by default — primary query row stays dominant. */
   const [optionsOpen, setOptionsOpen] = useState(false);
-  const abortRef = useRef<AbortController | null>(null);
-  const reqIdRef = useRef<string | null>(null);
-  /** Client-generated nonce for the active search; binds SSE before req_id exists. */
-  const clientNonceRef = useRef<string | null>(null);
-  /** req_ids from superseded searches — ignore their late progress. */
-  const ignoredReqIdsRef = useRef<Set<string>>(new Set());
-  const reqGen = useRef(0);
-  /** Synced immediately in runSearch (not waiting for React render). */
-  const searchingRef = useRef(false);
-  /** Previous agent id for cancel-on-switch (updated only in the effect). */
-  const agentIdRef = useRef(agent.id);
-
-  useEffect(() => {
-    const roots = (agent.roots ?? []).filter((r) => r.enabled);
-    if (!roots.some((r) => r.name === root)) {
-      setRoot(initialRoot && roots.some((r) => r.name === initialRoot)
-        ? initialRoot
-        : (roots[0]?.name ?? ''));
-    }
-  }, [agent.id, agent.roots, root, initialRoot]);
-
-  useEffect(() => {
-    if (initialRoot && enabledRoots.some((r) => r.name === initialRoot)) {
-      setRoot(initialRoot);
-    }
-  }, [agent.id, initialRoot]);
-
-  useEffect(() => {
-    // Agent switch: cancel any in-flight search for the previous agent.
-    const prevAgent = agentIdRef.current;
-    const prevReq = reqIdRef.current;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    if (prevReq) rememberIgnoredReqId(ignoredReqIdsRef.current, prevReq);
-    reqIdRef.current = null;
-    clientNonceRef.current = null;
-    searchingRef.current = false;
-    reqGen.current += 1;
-    setResult(null);
-    setResultFilter('');
-    setError(null);
-    setLoading(false);
-    setSlow(false);
-    setProgressText(null);
-    setScannedLive(null);
-    setQuery('');
-    setFolder('/');
-    setIgnoreText(loadStoredIgnore(agent.id));
-    setMaxDepthText(loadStoredMaxDepth(agent.id));
-    setOptionsOpen(false);
-    if (prevReq && prevAgent && prevAgent !== agent.id) {
-      void cancelRequest(prevAgent, prevReq).catch(() => {});
-    }
-    agentIdRef.current = agent.id;
-  }, [agent.id]);
-
   const filteredHits = useMemo(() => {
     const hits = result?.hits ?? [];
     if (!resultFilter.trim()) return hits;
@@ -323,185 +133,7 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
       cancelAnimationFrame(raf);
       obs.disconnect();
     };
-  }, [showHitList]);
-
-  // True unmount (logout / deselect agent): stop the worker.
-  useEffect(() => () => {
-    const req = reqIdRef.current;
-    const aid = agentIdRef.current;
-    searchingRef.current = false;
-    clientNonceRef.current = null;
-    if (req) rememberIgnoredReqId(ignoredReqIdsRef.current, req);
-    abortRef.current?.abort();
-    if (req) void cancelRequest(aid, req).catch(() => {});
-  }, []);
-
-  // Stay subscribed while mounted (App keeps this view mounted across nav) so
-  // progress/cancel keep working if the user browses Files mid-search.
-  useSse(useCallback((evt) => {
-    if (evt.event !== 'progress') return;
-    const d = evt.data as {
-      req_id?: string;
-      phase?: string;
-      processed?: number;
-      message?: string | null;
-      client_nonce?: string | null;
-    };
-    if (d.phase !== 'search' || !d.req_id) return;
-    if (!searchingRef.current) return;
-    if (ignoredReqIdsRef.current.has(d.req_id)) return;
-
-    const owned = reqIdRef.current;
-    if (owned) {
-      // Already bound — ignore late progress from a superseded search.
-      if (d.req_id !== owned) {
-        rememberIgnoredReqId(ignoredReqIdsRef.current, d.req_id);
-        return;
-      }
-    } else if (d.client_nonce) {
-      // Hub "Search started" carries our nonce — bind only that req_id.
-      if (d.client_nonce !== clientNonceRef.current) {
-        rememberIgnoredReqId(ignoredReqIdsRef.current, d.req_id);
-        return;
-      }
-      reqIdRef.current = d.req_id;
-    } else {
-      // Agent progress without nonce before bind — wait for hub start event.
-      return;
-    }
-
-    if (typeof d.processed === 'number') setScannedLive(d.processed);
-    if (d.message) setProgressText(d.message);
-  }, []));
-
-  async function runSearch() {
-    if (!root) {
-      setError('Select a root first');
-      return;
-    }
-    if (mode === 'content' && !query.trim()) {
-      setError('Enter a search pattern');
-      return;
-    }
-
-    // Cancel previous search (if any) before starting another.
-    const prevReq = reqIdRef.current;
-    abortRef.current?.abort();
-    if (prevReq) {
-      rememberIgnoredReqId(ignoredReqIdsRef.current, prevReq);
-      void cancelRequest(agent.id, prevReq).catch(() => {});
-    }
-
-    const ac = new AbortController();
-    abortRef.current = ac;
-    const gen = ++reqGen.current;
-    const clientNonce =
-      typeof crypto !== 'undefined' && 'randomUUID' in crypto
-        ? crypto.randomUUID()
-        : `search_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-    reqIdRef.current = null;
-    clientNonceRef.current = clientNonce;
-    searchingRef.current = true;
-
-    setLoading(true);
-    setRunningMode(mode);
-    setSlow(false);
-    setError(null);
-    setResult(null);
-    setResultFilter('');
-    setProgressText('Starting search…');
-    setScannedLive(0);
-    setOptionsOpen(false);
-
-    const slowTimer = window.setTimeout(() => {
-      if (reqGen.current === gen) setSlow(true);
-    }, 8000);
-
-    const ctx = clampContext(contextLines);
-    const { names: ignore } = parseIgnoreList(ignoreText);
-    const maxDepth = parseMaxDepth(maxDepthText);
-    try {
-      const ignoreToStore =
-        ignoreText.length > MAX_IGNORE_RAW_LEN
-          ? ignoreText.slice(0, MAX_IGNORE_RAW_LEN)
-          : ignoreText;
-      localStorage.setItem(ignoreStorageKey(agent.id), ignoreToStore);
-      localStorage.setItem(depthStorageKey(agent.id), maxDepthText);
-    } catch {
-      /* ignore */
-    }
-
-    try {
-      const exts = extensions
-        .split(/[,\s]+/)
-        .map((e) => e.trim().replace(/^\./, '').toLowerCase())
-        .filter(Boolean);
-      const data = await workspaceSearch(
-        agent.id,
-        {
-          mode,
-          root,
-          path: normalizeFolderPath(folder),
-          query: query.trim(),
-          extensions: mode === 'folders' ? [] : exts,
-          max_results: mode === 'content' ? 60 : 200,
-          context: mode === 'content' ? ctx : 0,
-          ignore,
-          max_depth: maxDepth,
-          client_nonce: clientNonce,
-        },
-        ac.signal,
-      );
-      if (gen !== reqGen.current) return;
-      if (data.req_id) {
-        if (!ignoredReqIdsRef.current.has(data.req_id)) {
-          reqIdRef.current = data.req_id;
-        }
-      }
-      if (data.error) {
-        setResult(null);
-        setError(searchErrorMessage({ error: data.error, message: data.error }));
-      } else {
-        setResult(data.result);
-        setError(null);
-      }
-    } catch (e: unknown) {
-      if (gen !== reqGen.current) return;
-      if ((e as { name?: string })?.name === 'AbortError') {
-        setError('Cancelled');
-        return;
-      }
-      setResult(null);
-      setError(searchErrorMessage(e));
-    } finally {
-      window.clearTimeout(slowTimer);
-      if (gen === reqGen.current) {
-        searchingRef.current = false;
-        clientNonceRef.current = null;
-        setLoading(false);
-        setSlow(false);
-        setProgressText(null);
-      }
-    }
-  }
-
-  async function handleCancel() {
-    const reqId = reqIdRef.current;
-    reqGen.current += 1;
-    searchingRef.current = false;
-    clientNonceRef.current = null;
-    if (reqId) rememberIgnoredReqId(ignoredReqIdsRef.current, reqId);
-    setLoading(false);
-    setSlow(false);
-    setProgressText(null);
-    setError('Cancelled');
-    // Abort the browser wait immediately. The Hub cancel is best effort and
-    // must never block the UI or leave the original search request alive.
-    abortRef.current?.abort();
-    if (reqId) {
-      void cancelRequest(agent.id, reqId).catch(() => {});
-    }
-  }
+  }, [showHitList, isMobile]);
 
   const parsedExts = useMemo(
     () =>
@@ -514,6 +146,23 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
   const parsedIgnore = useMemo(() => parseIgnoreList(ignoreText), [ignoreText]);
   const parsedDepth = useMemo(() => parseMaxDepth(maxDepthText), [maxDepthText]);
   const ctxLines = clampContext(contextLines);
+
+  function runSearch() {
+    setResultFilter('');
+    setOptionsOpen(false);
+    saveSearchOptions(agent.id, ignoreText, maxDepthText);
+    return run({
+      mode,
+      root,
+      path: normalizeFolderPath(folder),
+      query: query.trim(),
+      extensions: mode === 'folders' ? [] : parsedExts,
+      max_results: mode === 'content' ? 60 : 200,
+      context: mode === 'content' ? ctxLines : 0,
+      ignore: parsedIgnore.names,
+      max_depth: parsedDepth,
+    });
+  }
 
   /** Non-default filters — shown as a quiet count on the Options toggle. */
   const activeOptionCount = useMemo(() => {
@@ -575,7 +224,7 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
     parsedIgnore.names, ctxLines, planReady, ignoreText,
   ]);
 
-  return (
+  const content = (
     <div style={styles.container}>
       <div style={styles.toolbar}>
         <div style={styles.queryRow}>
@@ -917,6 +566,7 @@ export function WorkspaceSearch({ agent, initialRoot, onOpenFile, onPreviewFile 
       </div>
     </div>
   );
+  return <Panel open={open} onClose={onClose}>{content}</Panel>;
 }
 
 type HitRowData = {

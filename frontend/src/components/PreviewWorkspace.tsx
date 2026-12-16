@@ -11,8 +11,8 @@ import {
 } from './previewKeepAlive';
 import PinIcon from './PinIcon';
 import { c, radius, font, shadow, menuList, menuListItemStyle, menuListSubStyle } from '../theme';
-import type { PreviewTab } from '../hooks/usePreviewTabs';
-import type { RootInfo } from '../api/client';
+import type { PreviewControls } from '../state/previewTabs';
+import type { AgentInfo } from '../api/client';
 
 // ── Desktop preview panel ─────────────────────────────────────────────────
 //
@@ -34,23 +34,8 @@ import type { RootInfo } from '../api/client';
 // visibility:hidden / display:none) — see keepAliveParkStyle.
 
 interface Props {
-  agentId: string;
-  tabs: PreviewTab[];
-  activeTab: PreviewTab | null;
-  activeTabId: string | null;
-  onActivate: (tabId: string) => void;
-  onClose: (tabId: string) => void;
-  onCloseAll: () => void;
-  onCloseLeft: (tabId: string) => void;
-  onCloseRight: (tabId: string) => void;
-  /** Bump a tab's refresh generation so its preview body remounts. */
-  onRefresh: (tabId: string) => void;
-  /** Pin/unpin a tab — pinned tabs keep viewer state (DOM park or registry). */
-  onTogglePin: (tabId: string) => void;
-  /** Agent roots — used to compose the full server-side address for copy. */
-  roots: RootInfo[];
-  /** Agent `capabilities.office_pdf_preview`. */
-  officeCapable?: boolean;
+  agent: Pick<AgentInfo, 'id' | 'roots' | 'capabilities'>;
+  previewTabs: PreviewControls;
   /**
    * Jump the left file browser (Files / Explorer) to the active file's
    * containing directory. When omitted the path stays plain text.
@@ -88,17 +73,17 @@ function scrollChildIntoList(list: HTMLElement, el: HTMLElement) {
   }
 }
 
-// Memoized: every prop is either a primitive (agentId, activeTabId) or a
-// stable reference from usePreviewTabs (tabs, activeTab, onActivate,
-// onClose). So during a splitter drag — which re-renders App and the parent
-// split layout every animation frame — this component skips re-rendering
-// entirely, and the memoized PreviewPane inside does too. It only re-renders
-// when the tab set or active tab genuinely changes.
+// Agent and tab references stay stable during splitter drags, so the preview
+// subtree skips those renders even as the parent resizes each frame.
 export const PreviewWorkspace = memo(function PreviewWorkspace({
-  agentId, tabs, activeTab, activeTabId,
-  onActivate, onClose, onCloseAll, onCloseLeft, onCloseRight, onRefresh, onTogglePin,
-  roots, officeCapable = false, onRevealInBrowser,
+  agent, previewTabs, onRevealInBrowser,
 }: Props) {
+  const { id: agentId, roots } = agent;
+  const officeCapable = !!agent.capabilities?.office_pdf_preview;
+  const {
+    tabs, activeTab, activeTabId, activate: onActivate, close: onClose, closeAll: onCloseAll,
+    closeLeft: onCloseLeft, closeRight: onCloseRight, refresh: onRefresh, togglePin: onTogglePin,
+  } = previewTabs;
   const [menu, setMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
   const [hoveredMenuItem, setHoveredMenuItem] = useState<string | null>(null);
   // Hovered pin button — inline styles can't express :hover, so the strip

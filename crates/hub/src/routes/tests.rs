@@ -1319,3 +1319,28 @@ async fn abandoned_resource_waiter_keeps_accepted_intent_for_replay() {
     assert_eq!(agent.roots[0].name, "root", "last good applied roots must survive a dropped waiter");
     assert!(agent_rx.try_recv().is_err(), "accepted configuration changes must not be cancelled with a dropped HTTP waiter");
 }
+
+#[tokio::test]
+async fn only_the_serialized_refresh_endpoint_can_rotate_session_cookies() {
+    let state = AppState::new(&test_config(), false);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let csrf = "a".repeat(64);
+    state.inner.write().await.sessions.sessions_insert_for_test(crate::auth::Session {
+        session_id: "old".into(), principal_id: "principal".into(), csrf_token: csrf.clone(),
+        username: "admin".into(), permissions: vec![], created_at: now - 80,
+        expires_at: now + 20, ttl_secs: 100,
+    });
+    let app = create_router(state.clone());
+    for (path, method, renew) in [
+        ("/api/agents", "GET", false),
+        ("/api/session/refresh", "POST", true),
+        ("/api/agents", "GET", false), // A grace alias cannot rewrite cookies either.
+    ] {
+        let response = app.clone().oneshot(axum::http::Request::builder().method(method).uri(path)
+            .header(header::COOKIE, "filebox_session_92701c7f=old")
+            .header("x-csrf-token", &csrf).body(axum::body::Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers().get_all(header::SET_COOKIE).iter().count(), if renew { 2 } else { 0 });
+        if !renew { assert_eq!(response.headers()["x-filebox-session-renew"], "1"); }
+    }
+}

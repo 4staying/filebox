@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { c } from '../theme';
 
 interface Props {
@@ -13,8 +13,8 @@ interface Props {
 }
 
 /**
- * Shared list + draggable splitter + preview layout used by Files and Collections.
- * Split ratio is owned by the parent (typically persisted in App via localStorage).
+ * Shared list + draggable splitter + preview layout used by Files, Explorer and Collections.
+ * WorkspaceContent owns and persists the shared split ratio.
  */
 export function WorkspaceSplit({
   splitRatio,
@@ -29,10 +29,17 @@ export function WorkspaceSplit({
   const container = containerRef ?? internalRef;
   const [splitterHover, setSplitterHover] = useState(false);
 
+  const release = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => release.current?.(), [showPreview]);
+
   const startSplitDrag = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     e.preventDefault();
+    release.current?.();
     const el = container.current;
     if (!el) return;
+    const { cursor, userSelect } = document.body.style;
+    const wasResizing = document.body.classList.contains('split-resizing');
     let rafId: number | null = null;
     let lastClientX = e.clientX;
     const onMove = (ev: MouseEvent) => {
@@ -41,18 +48,26 @@ export function WorkspaceSplit({
       rafId = requestAnimationFrame(() => {
         rafId = null;
         const rect = el.getBoundingClientRect();
+        if (!rect.width) return;
         const ratio = (lastClientX - rect.left) / rect.width;
         onSplitRatioChange(Math.max(0.2, Math.min(0.8, ratio)));
       });
     };
     const onUp = () => {
+      if (release.current !== onUp) return;
+      release.current = null;
+      window.removeEventListener('blur', onUp);
+      document.removeEventListener('pointercancel', onUp);
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
       if (rafId !== null) cancelAnimationFrame(rafId);
-      document.body.classList.remove('split-resizing');
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
+      if (!wasResizing) document.body.classList.remove('split-resizing');
+      document.body.style.cursor = cursor;
+      document.body.style.userSelect = userSelect;
     };
+    release.current = onUp;
+    window.addEventListener('blur', onUp);
+    document.addEventListener('pointercancel', onUp);
     document.body.classList.add('split-resizing');
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';

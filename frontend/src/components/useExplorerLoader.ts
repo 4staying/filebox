@@ -1,6 +1,7 @@
+import { listDirectory } from '../api/filesystem';
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import * as api from '../api/client';
-import { isRetryableError, retryAsync, throwIfAgentError } from '../api/retry';
+import { isRetryableError, retryAsync } from '../api/retry';
 import {
   appendExplorerEntries, EMPTY_DIRECTORY, MAX_CACHED_DIRECTORIES, MAX_CACHED_ENTRIES, splitNodeKey,
   totalCachedEntries, trimCollapsedCache, type DirectoryState,
@@ -72,9 +73,9 @@ async function readListing(
     if (cursor) seen.add(cursor);
     const limit = Math.min(task.limit - items.length, REFRESH_PAGE_LIMIT);
     const page = await retryAsync(
-      async (_, attemptSignal) => throwIfAgentError(await api.fsList(
+      (_, attemptSignal) => listDirectory(
         agentId, root, path, limit, cursor ?? undefined, false, attemptSignal,
-      )),
+      ),
       { maxAttempts: 3, agentId, signal, maxDurationMs: DIRECTORY_LOAD_TIMEOUT_MS },
     );
     if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');

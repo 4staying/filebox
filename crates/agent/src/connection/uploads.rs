@@ -4,6 +4,19 @@ const UPLOAD_QUEUE_FRAMES: usize = 16;
 const ACTIVE: usize = 0;
 const CANCELLED: usize = 1;
 const RESPONDED: usize = 2;
+const COMMITTING: usize = 3;
+
+// The final write may publish on disk. Claim it before entering the
+// filesystem so a simultaneous Cancel cannot suppress a successful reply.
+fn begin_commit(state: &AtomicUsize) -> bool {
+    state.compare_exchange(ACTIVE, COMMITTING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+}
+
+fn claim_response(state: &AtomicUsize) -> bool {
+    state.fetch_update(Ordering::AcqRel, Ordering::Acquire, |s| {
+        matches!(s, ACTIVE | COMMITTING).then_some(RESPONDED)
+    }).is_ok()
+}
 type UploadChunk = (u64, Vec<u8>, bool);
 
 /// The worker and receive loop arbitrate exactly one terminal response.
@@ -15,7 +28,7 @@ pub(super) struct UploadWriter {
 }
 
 impl UploadWriter {
-    pub(super) fn is_active(&self) -> bool { self.state.load(Ordering::Acquire) == ACTIVE }
+    pub(super) fn is_active(&self) -> bool { matches!(self.state.load(Ordering::Acquire), ACTIVE | COMMITTING) }
 
     fn cancel(&self) -> bool {
         self.state.compare_exchange(ACTIVE, CANCELLED, Ordering::AcqRel, Ordering::Acquire).is_ok()
@@ -40,6 +53,7 @@ fn run_upload(
     }
     while let Some((offset, data, done)) = rx.blocking_recv() {
         if state.load(Ordering::Acquire) != ACTIVE { return None; }
+        if done && !begin_commit(state) { return None; }
         match store.write_chunk(req_id, offset, &data, done) {
             Ok(None) => {}
             Ok(Some((name, size))) => return Some(AgentMessage::TempUploadResponse {
@@ -94,7 +108,7 @@ impl ConnectionSession<'_> {
                         Err(_) => Some(upload_response(req_id, "agent_internal_error".to_string())),
                     };
                     if let Some(response) = response {
-                        if state.compare_exchange(ACTIVE, RESPONDED, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                        if claim_response(&state) {
                             let _ = tx.blocking_send(response);
                         }
                     } else {
@@ -194,5 +208,24 @@ impl ConnectionSession<'_> {
     fn upload_error(&self, req_id: String, error: &str) -> Result<(), DisconnectReason> {
         if queue_agent_message(&self.control_tx, &upload_response(req_id, error.to_string())) { Ok(()) }
         else { Err(DisconnectReason::ControlQueueClosed) }
+    }
+}
+
+#[cfg(test)]
+mod commit_tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_and_final_write_have_one_winner() {
+        for cancel_first in [false, true] {
+            let state = Arc::new(AtomicUsize::new(ACTIVE));
+            let handle = UploadWriter { chunks: None, state: state.clone() };
+            if cancel_first { assert!(handle.cancel()); }
+            assert_eq!(begin_commit(&state), !cancel_first);
+            assert!(!handle.cancel());
+            drop(handle);
+            assert_eq!(claim_response(&state), !cancel_first);
+            assert!(!claim_response(&state));
+        }
     }
 }

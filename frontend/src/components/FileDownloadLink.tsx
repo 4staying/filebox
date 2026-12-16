@@ -7,6 +7,7 @@ const COOLDOWN_MS = 3000;
 
 interface Props {
   agentId: string;
+  tempTargetId?: string;
   root: string;
   path: string;
   children?: ReactNode;
@@ -50,7 +51,7 @@ const buttonDisabled: CSSProperties = {
  * that. The timer is cleared on unmount.
  */
 export function FileDownloadLink({
-  agentId, root, path, children, style, className, title, 'aria-label': ariaLabel,
+  agentId, tempTargetId, root, path, children, style, className, title, 'aria-label': ariaLabel,
 }: Props) {
   const [coolingDown, setCoolingDown] = useState(false);
   const timerRef = useRef<number | null>(null);
@@ -72,7 +73,7 @@ export function FileDownloadLink({
     try {
       const url = await fileRawAccessUrl(agentId, root, path);
       const a = document.createElement('a');
-      a.href = url;
+      a.href = tempTargetId ? url + '&temp_target_id=' + encodeURIComponent(tempTargetId) : url;
       a.download = '';
       a.rel = 'noopener';
       document.body.appendChild(a);

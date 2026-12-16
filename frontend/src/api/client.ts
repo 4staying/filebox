@@ -1,3 +1,5 @@
+import { currentSession, serializeSessionChange } from '../state/sessionScope';
+
 const BASE = '';
 
 /**
@@ -69,7 +71,7 @@ export async function ensureCookieSuffix(signal?: AbortSignal): Promise<string |
   return cookieSuffixPromise;
 }
 
-function readCsrfFromCookie(): string | null {
+export function readCsrfFromCookie(): string | null {
   if (cookieSuffix) {
     return readCookieValue(`__Host-filebox_csrf_${cookieSuffix}`)
       || readCookieValue(`filebox_csrf_${cookieSuffix}`);
@@ -119,6 +121,7 @@ export function friendlyMessage(error: unknown): string {
     backend_offline: 'Agent is offline. Reconnect it, then retry.',
     request_timeout: 'Request timed out. The agent may be slow or unreachable.',
     root_unavailable: 'This root is no longer available.',
+    path_lookup_failed: 'The agent could not check the path. Retry when the folder is accessible.',
     resource_name_conflict: 'A resource with this name already exists.',
     unauthorized: 'Session expired. Please log in again.',
     session_expired: 'Session expired. Please log in again.',
@@ -168,6 +171,8 @@ export function friendlyMessage(error: unknown): string {
     office_invalid_pdf: 'Office produced an invalid PDF. Retry to rebuild the preview.',
     office_internal_error: 'The Office preview worker failed safely. Please retry.',
     denied: 'Access denied — sensitive file.',
+    temp_target_changed: 'The temp destination changed. Check the current folder before retrying.',
+    temp_target_required: 'Reload Filebox before modifying the temp folder.',
     temp_file_too_large: 'This file exceeds the agent’s upload limit.',
     temp_quota_exceeded: 'The temp folder is full. Clean it up and retry.',
     temp_name_invalid: 'Invalid file name for upload.',
@@ -187,6 +192,38 @@ export function friendlyMessage(error: unknown): string {
   return 'An unexpected error occurred.';
 }
 
+// Hub session-id renewal keeps the synchronizer stable. A different
+// cookie is a different login, even when the tab missed a storage event.
+let binding: { owner: AbortSignal; cookie: string | null } | undefined;
+export function bindSessionCookie() {
+  binding = { owner: currentSession(), cookie: readCsrfFromCookie() };
+}
+
+export function sessionCookieChanged() {
+  return binding?.owner === currentSession() && binding.cookie !== readCsrfFromCookie();
+}
+
+function expireSession() {
+  window.dispatchEvent(new CustomEvent('filebox:session-expired'));
+}
+
+function assertSameLogin() {
+  if (!sessionCookieChanged()) return;
+  expireSession();
+  throw { status: 401, error: 'session_expired' };
+}
+
+let renewal: Promise<void> | undefined;
+function scheduleRenewal(owner: AbortSignal, csrf: string | null) {
+  if (renewal || owner.aborted) return;
+  renewal = serializeSessionChange(async () => {
+    if (owner.aborted || csrf !== getCsrfToken()) return;
+    await request('/api/session/refresh', { method: 'POST' }, true, 10_000);
+  }).catch(() => {
+    // The next authenticated poll requests renewal again if still due.
+  }).finally(() => { renewal = undefined; });
+}
+
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 
 async function request<T>(
@@ -195,14 +232,17 @@ async function request<T>(
   retried = false,
   timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
 ): Promise<T> {
+  const session = currentSession();
+  const checkLogin = path !== '/api/session/exchange' && path !== '/api/session/logout' && !path.startsWith('/api/pow/');
+  if (checkLogin) assertSameLogin();
   const headers = new Headers(init?.headers);
   if (!headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const csrf = getCsrfToken();
-  if (csrf) {
-    headers.set('X-CSRF-Token', csrf);
-  }
+  // Use the validated tab's credential even if another tab changes cookies
+  // between this check and the network send.
+  const csrf = binding?.owner === session && binding.cookie ? binding.cookie : getCsrfToken();
+  if (csrf) headers.set('X-CSRF-Token', csrf);
   const controller = new AbortController();
   let timedOut = false;
   const onAbort = () => controller.abort();
@@ -222,12 +262,18 @@ async function request<T>(
       headers,
       signal: controller.signal,
     });
+    if (checkLogin && !session.aborted) assertSameLogin();
+    if (res.ok && path === '/api/agents' && res.headers?.get('x-filebox-session-renew') === '1') {
+      scheduleRenewal(session, csrf);
+    }
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
+      // Ignore late auth side effects, even if transport ignores abort.
+      if (session.aborted || init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       // Another tab may have rotated the CSRF cookie while this tab still had
       // a stale in-memory value. Drop memory, re-read cookie, retry once.
       if (
-        !retried
+        !retried && (init.method ?? 'GET') === 'GET'
         && !(
           typeof ReadableStream !== 'undefined'
           && init.body instanceof ReadableStream
@@ -247,7 +293,7 @@ async function request<T>(
         && (errCode === 'session_expired' || errCode === 'unauthorized')
         && typeof window !== 'undefined'
       ) {
-        window.dispatchEvent(new CustomEvent('filebox:session-expired'));
+        expireSession();
       }
       throw { status: res.status, ...body };
     }
@@ -306,7 +352,7 @@ export async function exchangeSession(
   powId: string,
   powNonce: string,
 ) {
-  const result = await request<{ ok: boolean; permissions: string[]; csrf_token?: string }>(
+  return request<{ ok: boolean; permissions: string[]; csrf_token?: string }>(
     '/api/session/exchange',
     {
       method: 'POST',
@@ -319,18 +365,11 @@ export async function exchangeSession(
       }),
     },
   );
-  if (result.ok && result.csrf_token) {
-    setCsrfToken(result.csrf_token);
-  }
-  return result;
 }
 
 export async function logout() {
-  try {
-    return await request<{ ok: boolean }>('/api/session/logout', { method: 'POST' });
-  } finally {
-    setCsrfToken(null);
-  }
+  // Never replay an old logout with a replacement session's CSRF token.
+  return request<{ ok: boolean }>('/api/session/logout', { method: 'POST' }, true);
 }
 
 // ── Login audit ──────────────────────────────────────────────────────────────
@@ -399,6 +438,9 @@ export interface AgentInfo {
   /** Name of the agent's temp-upload root (also listed in `roots` unless a
       user root shadows it). Present on temp-capable agents only. */
   temp_root_name?: string | null;
+  registration_id?: string;
+  /** Opaque, registration-scoped write precondition. Older Hubs allow listing only in this UI. */
+  temp_target_id?: string | null;
   /** Agent-enforced per-file upload cap (bytes), when advertised. */
   temp_max_file_bytes?: number | null;
   /** Canonical absolute path of the temp folder on the agent. */
@@ -783,6 +825,7 @@ export function statToFsEntry(stat: FileStat, pathHint?: string): FsEntry {
   };
 }
 
+/** @internal Raw Agent envelope. Workspace consumers use api/filesystem. */
 export async function fsList(
   agentId: string,
   root: string,
@@ -791,6 +834,7 @@ export async function fsList(
   cursor?: string,
   dirsOnly = false,
   signal?: AbortSignal,
+  tempTargetId?: string,
 ) {
   const params = new URLSearchParams({
     agent_id: agentId,
@@ -800,12 +844,16 @@ export async function fsList(
   });
   if (cursor) params.set('cursor', cursor);
   if (dirsOnly) params.set('dirs_only', 'true');
-  return request<{ items: FsEntry[]; next_cursor: string | null; error?: string }>(
+  if (tempTargetId) params.set('temp_target_id', tempTargetId);
+  const result = await request<{ items: FsEntry[]; next_cursor: string | null; error?: string; watermark?: unknown; temp_target_id?: string }>(
     `/api/fs/list?${params}`,
     { signal },
   );
+  if (tempTargetId && result.temp_target_id !== tempTargetId) throw { error: 'temp_target_changed', status: 412 };
+  return result;
 }
 
+/** @internal Raw Agent envelope. Workspace consumers use api/filesystem. */
 export async function fsStat(agentId: string, root: string, path: string, signal?: AbortSignal) {
   const params = new URLSearchParams({ agent_id: agentId, root, path });
   return request<{ stat: FileStat | null; error?: string }>(`/api/fs/stat?${params}`, { signal });
@@ -984,13 +1032,27 @@ export async function officeConvert(
 
 // ── Temp upload folder ──────────────────────────────────────────────────────
 
+export interface TempWriteTarget {
+  readonly agentId: string;
+  readonly targetId: string;
+}
+
+function tempWriteUrl({ agentId, targetId }: TempWriteTarget, operation: 'upload' | 'cleanup') {
+  if (!targetId) throw { error: 'temp_target_required' };
+  return `/api/agents/${encodeURIComponent(agentId)}/temp-${operation}/${encodeURIComponent(targetId)}`;
+}
+
 export interface TempUploadResult {
+  /** Correlates the HTTP result with temp_updated on newer hubs. */
+  req_id?: string;
   ok: boolean;
   name: string;
   size: number;
 }
 
 export interface TempCleanupResult {
+  /** Correlates the HTTP result with temp_updated on newer hubs. */
+  req_id?: string;
   ok: boolean;
   removed: number;
   freed_bytes: number;
@@ -999,77 +1061,70 @@ export interface TempCleanupResult {
 /**
  * Upload one file into the agent's dedicated temp folder. Uses XHR so the
  * caller can render real upload progress; the CSRF synchronizer rides in the
- * header exactly like `request()`, and a stale-token 403 retries once after
- * re-reading the cookie.
+ * header. Never replay a write using credentials from another login.
  */
 export function uploadTempFile(
-  agentId: string,
+  target: TempWriteTarget,
   file: File,
   onProgress?: (loaded: number, total: number) => void,
   signal?: AbortSignal,
 ): Promise<TempUploadResult> {
   return new Promise((resolve, reject) => {
-    const attempt = (retried: boolean) => {
-      if (signal?.aborted) {
-        reject({ error: 'cancelled', message: 'Upload cancelled.' });
+    const session = currentSession();
+    const url = tempWriteUrl(target, 'upload') + '?name=' + encodeURIComponent(file.name.trim());
+    assertSameLogin();
+    if (signal?.aborted) {
+      reject({ error: 'cancelled', message: 'Upload cancelled.' });
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    const name = file.name.trim();
+    xhr.open('POST', url);
+    xhr.withCredentials = true;
+    xhr.timeout = 130_000;
+    const csrf = binding?.owner === session && binding.cookie ? binding.cookie : getCsrfToken();
+    if (csrf) xhr.setRequestHeader('X-CSRF-Token', csrf);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress?.(e.loaded, e.total);
+    };
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    xhr.onloadend = () => {
+      signal?.removeEventListener('abort', onAbort);
+    };
+    xhr.onerror = () => reject({ error: 'network_error', message: 'Network error during upload.' });
+    xhr.ontimeout = () => reject({ error: 'request_stalled', message: 'The upload stalled.' });
+    xhr.onabort = () => reject({ error: 'cancelled', message: 'Upload cancelled.' });
+    xhr.onload = () => {
+      if (session.aborted || signal?.aborted) { reject({ error: 'cancelled' }); return; }
+      let parsed: unknown;
+      try { parsed = JSON.parse(xhr.responseText); } catch { /* malformed response */ }
+      const body = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {};
+      if (xhr.status === 401 || sessionCookieChanged()) {
+        expireSession();
+        reject({ status: 401, error: 'session_expired' });
         return;
       }
-      const xhr = new XMLHttpRequest();
-      const name = file.name.trim();
-      const url = `/api/agents/${encodeURIComponent(agentId)}/temp-upload?name=${encodeURIComponent(name)}`;
-      xhr.open('POST', url);
-      xhr.withCredentials = true;
-      xhr.timeout = 130_000;
-      const csrf = getCsrfToken();
-      if (csrf) xhr.setRequestHeader('X-CSRF-Token', csrf);
-      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) onProgress?.(e.loaded, e.total);
-      };
-      const onAbort = () => xhr.abort();
-      signal?.addEventListener('abort', onAbort, { once: true });
-      xhr.onloadend = () => {
-        signal?.removeEventListener('abort', onAbort);
-      };
-      xhr.onerror = () => reject({ error: 'network_error', message: 'Network error during upload.' });
-      xhr.ontimeout = () => reject({ error: 'request_stalled', message: 'The upload stalled.' });
-      xhr.onabort = () => reject({ error: 'cancelled', message: 'Upload cancelled.' });
-      xhr.onload = () => {
-        const body = ((): Record<string, unknown> => {
-          try { return JSON.parse(xhr.responseText) as Record<string, unknown>; } catch { return {}; }
-        })();
-        if (xhr.status >= 200 && xhr.status < 300 && body.ok === true) {
-          resolve({
-            ok: true,
-            name: typeof body.name === 'string' ? body.name : name,
-            size: typeof body.size === 'number' ? body.size : 0,
-          });
-          return;
-        }
-        if (
-          !retried
-          && xhr.status === 403
-          && body.error === 'csrf_denied'
-        ) {
-          setCsrfToken(null);
-          const refreshed = getCsrfToken();
-          if (refreshed && refreshed !== csrf) {
-            attempt(true);
-            return;
-          }
-        }
-        reject({ status: xhr.status, error: body.error, message: body.message, retryable: body.retryable });
-      };
-      xhr.send(file);
+      if (xhr.status >= 200 && xhr.status < 300 && body.ok === true) {
+        resolve({
+          ok: true,
+          ...(typeof body.req_id === 'string' ? { req_id: body.req_id } : {}),
+          name: typeof body.name === 'string' ? body.name : name,
+          size: typeof body.size === 'number' ? body.size : 0,
+        });
+        return;
+      }
+      reject({ status: xhr.status, error: body.error, message: body.message, retryable: body.retryable });
     };
-    attempt(false);
+    xhr.send(file);
   });
 }
 
 /** One-click cleanup of the agent's temp upload folder. */
-export async function cleanupTempFolder(agentId: string, signal?: AbortSignal) {
+export async function cleanupTempFolder(target: TempWriteTarget, signal?: AbortSignal) {
   return request<TempCleanupResult>(
-    `/api/agents/${encodeURIComponent(agentId)}/temp-cleanup`,
+    tempWriteUrl(target, 'cleanup'),
     { method: 'POST', signal },
     false,
     75_000,

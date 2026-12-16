@@ -242,6 +242,7 @@ pub struct AppStateInner {
     pub sse_tx: broadcast::Sender<SseEvent>,
     pub sse_history: Arc<RwLock<VecDeque<SseEvent>>>,
     pub sse_next_id: Arc<AtomicU64>,
+    pub stream_id: uuid::Uuid,
 }
 
 
@@ -255,6 +256,16 @@ pub(crate) fn cookie_name_suffix(agent_token_hash: &str, listen_port: u16) -> St
     hasher.update(listen_port.to_string().as_bytes());
     let digest = hasher.finalize();
     hex::encode(&digest[..4])
+}
+
+impl AppStateInner {
+    fn watermark(&self, sequence: u64) -> serde_json::Value {
+        serde_json::json!({ "stream": self.stream_id, "sequence": sequence })
+    }
+
+    pub(crate) fn current_watermark(&self) -> serde_json::Value {
+        self.watermark(self.sse_next_id.load(Ordering::Relaxed) - 1)
+    }
 }
 
 impl AppState {
@@ -283,8 +294,11 @@ impl AppState {
 
     /// Caller holds the registry write lock: lifecycle changes and their event
     /// must not be overtaken by a replacement Agent registration.
-    pub(crate) async fn emit_sse_locked(inner: &AppStateInner, event: &str, data: serde_json::Value) {
+    pub(crate) async fn emit_sse_locked(inner: &AppStateInner, event: &str, mut data: serde_json::Value) {
         let id = inner.sse_next_id.fetch_add(1, Ordering::Relaxed);
+        if event == "temp_updated" && data.is_object() {
+            data["watermark"] = inner.watermark(id);
+        }
         let sse_event = SseEvent {
             id,
             event: event.to_string(),
@@ -316,6 +330,7 @@ impl AppState {
                 sse_tx,
                 sse_history: Arc::new(RwLock::new(VecDeque::with_capacity(256))),
                 sse_next_id: Arc::new(AtomicU64::new(1)),
+                stream_id: uuid::Uuid::new_v4(),
             })),
             rate_limiter: Arc::new(LoginRateLimiter::new(5, std::time::Duration::from_secs(30))),
             // Agent fleets commonly reconnect in cohorts after a hub restart

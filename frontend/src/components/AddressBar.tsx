@@ -1,3 +1,4 @@
+import { listDirectory } from '../api/filesystem';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import * as api from '../api/client';
 import { c, radius, font } from '../theme';
@@ -85,8 +86,8 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
           setSuggestions([]);
           setSelectedIdx(-1);
           try {
-            const data = await api.fsList(agentId, selectedRoot, parent, 200);
-            if (cancelled || data.error) return;
+            const data = await listDirectory(agentId, selectedRoot, parent, 200);
+            if (cancelled) return;
             dirs = data.items.filter((e) => e.entry_type === 'directory' && !e.denied);
             cache.current.set(cacheKey, dirs);
           } catch {

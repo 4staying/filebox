@@ -48,11 +48,22 @@ pub struct TempUploadParams {
     pub name: String,
 }
 
+pub async fn target_required() -> Response {
+    error_response(StatusCode::PRECONDITION_REQUIRED, "temp_target_required",
+        "Reload Filebox before modifying the temp folder.", false)
+}
+
+pub(crate) fn target_changed() -> Response {
+    error_response(StatusCode::PRECONDITION_FAILED, "temp_target_changed",
+        "The temp destination changed. Check the current folder before retrying.", false)
+}
+
 /// Look up a live, temp-capable agent. Returns `(connection_id,
 /// max_file_bytes, max_total_bytes)` or an error response.
 async fn resolve_temp_agent(
     state: &AppState,
     agent_id: &str,
+    target_id: Uuid,
 ) -> Result<(u64, u64, u64), Response> {
     let inner = state.inner.read().await;
     let Some(agent) = inner.agents.get(agent_id) else {
@@ -99,6 +110,9 @@ async fn resolve_temp_agent(
             false,
         ));
     }
+    if agent.temp_target_id() != Some(target_id) {
+        return Err(target_changed());
+    }
     let max_file_bytes = temp.max_file_bytes.min(TEMP_UPLOAD_MAX_BODY_BYTES as u64);
     Ok((agent.connection_id, max_file_bytes, temp.max_total_bytes))
 }
@@ -106,7 +120,7 @@ async fn resolve_temp_agent(
 pub async fn temp_upload_handler(
     State(state): State<AppState>,
     Extension(session): Extension<AuthenticatedSession>,
-    Path(agent_id): Path<String>,
+    Path((agent_id, target_id)): Path<(String, Uuid)>,
     Query(params): Query<TempUploadParams>,
     headers: HeaderMap,
     body: Body,
@@ -125,7 +139,7 @@ pub async fn temp_upload_handler(
     };
 
     let (connection_id, max_file_bytes, max_total_bytes) =
-        match resolve_temp_agent(&state, &agent_id).await {
+        match resolve_temp_agent(&state, &agent_id, target_id).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
@@ -185,6 +199,11 @@ pub async fn temp_upload_handler(
     let (resp_tx, mut resp_rx, response_owner) = crate::agent_requests::response_channel();
     let send_ok = {
         let inner = state.inner.read().await;
+        // Validate again under the same registry lock as dispatch. Admission
+        // may have waited for a permit while this Agent was being replaced.
+        if inner.agents.get(&agent_id).and_then(|a| a.temp_target_id()) != Some(target_id) {
+            return target_changed();
+        }
         let mut pending = inner.pending_responses.write().await;
         if pending.len() >= MAX_PENDING_RESPONSES
             || !inner.agents.is_current_connection(&agent_id, connection_id) {
@@ -311,14 +330,9 @@ pub async fn temp_upload_handler(
             if let Some(error) = raw_error {
                 return temp_error_response(error);
             }
-            state
-                .emit_sse(
-                    "temp_updated",
-                    serde_json::json!({ "agent_id": agent_id }),
-                )
-                .await;
             Json(serde_json::json!({
                 "ok": true,
+                "req_id": req_id,
                 "name": value["name"],
                 "size": value["size"],
             }))
@@ -339,10 +353,10 @@ pub async fn temp_upload_handler(
 pub async fn temp_cleanup_handler(
     State(state): State<AppState>,
     Extension(session): Extension<AuthenticatedSession>,
-    Path(agent_id): Path<String>,
+    Path((agent_id, target_id)): Path<(String, Uuid)>,
 ) -> Response {
     let (connection_id, _max_file, _max_total) =
-        match resolve_temp_agent(&state, &agent_id).await {
+        match resolve_temp_agent(&state, &agent_id, target_id).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
@@ -351,6 +365,11 @@ pub async fn temp_cleanup_handler(
     let (resp_tx, mut resp_rx, response_owner) = crate::agent_requests::response_channel();
     let send_ok = {
         let inner = state.inner.read().await;
+        // Validate again under the same registry lock as dispatch. Admission
+        // may have waited for a permit while this Agent was being replaced.
+        if inner.agents.get(&agent_id).and_then(|a| a.temp_target_id()) != Some(target_id) {
+            return target_changed();
+        }
         let mut pending = inner.pending_responses.write().await;
         if pending.len() >= MAX_PENDING_RESPONSES
             || !inner.agents.is_current_connection(&agent_id, connection_id) {
@@ -404,14 +423,9 @@ pub async fn temp_cleanup_handler(
             if let Some(error) = raw_error {
                 return temp_error_response(error);
             }
-            state
-                .emit_sse(
-                    "temp_updated",
-                    serde_json::json!({ "agent_id": agent_id }),
-                )
-                .await;
             Json(serde_json::json!({
                 "ok": true,
+                "req_id": req_id,
                 "removed": value["removed"],
                 "freed_bytes": value["freed_bytes"],
             }))
@@ -604,6 +618,62 @@ mod tests {
         state.inner.write().await.agents.register("agent".into(), "agent".into(), sender,
             std::sync::Arc::new(tokio::sync::Notify::new()), 0, vec![], 0, vec![], Default::default(), None);
         (state, receiver)
+    }
+
+    async fn replace_temp_agent(state: &AppState, path: &str) -> (Uuid, mpsc::Receiver<HubMessage>) {
+        let (sender, receiver) = mpsc::channel(8);
+        let mut inner = state.inner.write().await;
+        let mut caps = filebox_protocol::resources::Capabilities::default();
+        caps.temp_upload = true;
+        let temp = filebox_protocol::resources::TempRootInfo {
+            name: "temp".into(), path: path.into(), max_file_bytes: 256, max_total_bytes: 1024,
+        };
+        inner.agents.register("agent".into(), "agent".into(), sender,
+            std::sync::Arc::new(tokio::sync::Notify::new()), 0, vec![], 0, vec![], caps, Some(temp));
+        let id = inner.agents.get("agent").unwrap().to_info().temp_target_id.unwrap();
+        (id, receiver)
+    }
+
+    fn session() -> Extension<AuthenticatedSession> {
+        Extension(AuthenticatedSession { id: "test".into(), principal_id: "test".into() })
+    }
+
+    async fn upload(state: &AppState, id: Uuid) -> Response {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_LENGTH, "1".parse().unwrap());
+        temp_upload_handler(State(state.clone()), session(), Path(("agent".into(), id)),
+            Query(TempUploadParams { name: "file.txt".into() }), headers, Body::from("x")).await
+    }
+
+    #[tokio::test]
+    async fn stale_temp_commands_never_reach_the_replacement_agent() {
+        let (state, _) = registered_agent(1).await;
+        let (old, _) = replace_temp_agent(&state, "/first").await;
+        for path in ["/replacement", "/first"] {
+            let (current, mut agent) = replace_temp_agent(&state, path).await;
+            assert_ne!(old, current);
+            let clean = temp_cleanup_handler(State(state.clone()), session(), Path(("agent".into(), old))).await;
+            assert_eq!(clean.status(), StatusCode::PRECONDITION_FAILED);
+            assert_eq!(upload(&state, old).await.status(), StatusCode::PRECONDITION_FAILED);
+            assert!(agent.try_recv().is_err());
+            assert!(state.inner.read().await.pending_responses.read().await.is_empty());
+        }
+        assert_eq!(target_required().await.status(), StatusCode::PRECONDITION_REQUIRED);
+    }
+
+    #[tokio::test]
+    async fn upload_rechecks_the_target_after_waiting_for_admission() {
+        let (state, _) = registered_agent(1).await;
+        let (old, _) = replace_temp_agent(&state, "/first").await;
+        let permits = state.temp_upload_semaphore.available_permits() as u32;
+        let held = state.temp_upload_semaphore.acquire_many(permits).await.unwrap();
+        let mut waiting = std::pin::pin!(upload(&state, old));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        let (_, mut agent) = replace_temp_agent(&state, "/second").await;
+        drop(held);
+        assert_eq!(waiting.await.status(), StatusCode::PRECONDITION_FAILED);
+        assert!(agent.try_recv().is_err());
+        assert!(state.inner.read().await.pending_responses.read().await.is_empty());
     }
 
     #[tokio::test]

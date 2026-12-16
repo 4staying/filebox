@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useEffectEvent } from 'react';
 import { eventsAccessUrl } from '../api/client';
 import { markAgentConnected, markAgentDisconnected } from './agentReconnect';
 
@@ -6,6 +6,13 @@ export interface SseEvent {
   event: string;
   data: Record<string, unknown>;
 }
+
+// Every named EventSource event must be registered explicitly. Use the same
+// set for registration and for deciding when the app needs a fresh snapshot.
+export const HEALTH_EVENTS: ReadonlySet<string> = new Set([
+  'agent_connected', 'agent_disconnected', 'resources_updated',
+  'collections_updated', 'forwards_updated', 'sync_required',
+]);
 
 type Listener = (event: SseEvent) => void;
 
@@ -24,6 +31,7 @@ class SseManager {
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private connectGeneration = 0;
   private reconnectAttempt = 0;
+  private mint: AbortController | null = null;
   private hiddenAt: number | null = null;
 
   private resumeBound = false;
@@ -155,7 +163,9 @@ class SseManager {
       try {
         // EventSource cannot set X-CSRF-Token; mint one bearer and reuse it
         // across transient network reconnects until it nears expiry.
-        const minted = await eventsAccessUrl();
+        this.mint = new AbortController();
+        const minted = await eventsAccessUrl(this.mint.signal);
+        if (generation !== this.connectGeneration || this.listeners.size === 0) return;
         url = minted.url;
         expiresInSec = minted.expiresInSec;
         this.access = {
@@ -167,56 +177,57 @@ class SseManager {
         // that fails after logout / last-subscriber-gone keeps hammering forever.
         this.scheduleReconnect(generation);
         return;
+      } finally {
+        if (generation === this.connectGeneration) this.mint = null;
       }
     }
     if (generation !== this.connectGeneration || this.listeners.size === 0) {
       return;
     }
 
-    const es = new EventSource(url);
+    let es: EventSource;
+    try {
+      es = new EventSource(url);
+    } catch {
+      this.access = null;
+      this.scheduleReconnect(generation);
+      return;
+    }
     this.source = es;
     this.scheduleProactiveRefresh(generation, expiresInSec);
+    let opened = false;
+    let lastId = 0;
     es.onopen = () => {
-      if (generation === this.connectGeneration) this.reconnectAttempt = 0;
+      if (opened) return;
+      opened = true;
+      if (generation !== this.connectGeneration || this.source !== es) return;
+      this.reconnectAttempt = 0;
+      // Reads can finish before the first handshake as well as during
+      // reconnects. Every stream establishes its own synchronization point.
+      this.dispatch('sync_required', '{}');
     };
 
     es.onmessage = (e) => {
-      try {
-        const data = JSON.parse(e.data);
-        const evt: SseEvent = { event: e.type || 'message', data };
-        for (const listener of this.listeners) {
-          listener(evt);
-        }
-      } catch {
-        // ignore parse errors
-      }
+      if (this.source !== es) return;
+      this.dispatch(e.type || 'message', e.data);
     };
 
-    es.addEventListener('agent_connected', (e) => {
-      this.dispatch('agent_connected', e.data);
-    });
-    es.addEventListener('agent_disconnected', (e) => {
-      this.dispatch('agent_disconnected', e.data);
-    });
-    es.addEventListener('resources_updated', (e) => {
-      this.dispatch('resources_updated', e.data);
-    });
-    es.addEventListener('collections_updated', (e) => {
-      this.dispatch('collections_updated', e.data);
-    });
-    es.addEventListener('forwards_updated', (e) => {
-      this.dispatch('forwards_updated', e.data);
-    });
-    es.addEventListener('progress', (e) => {
-      this.dispatch('progress', e.data);
-    });
-    es.addEventListener('sync_required', (e) => {
-      this.dispatch('sync_required', e.data);
-    });
+    for (const event of [...HEALTH_EVENTS, 'temp_updated', 'progress']) {
+      es.addEventListener(event, (message: MessageEvent<string>) => {
+        if (this.source !== es) return;
+        const id = Number(message.lastEventId);
+        if (Number.isSafeInteger(id) && id > 0) {
+          if (lastId && id > lastId + 1 && event !== 'sync_required') this.dispatch('sync_required', '{}');
+          lastId = id;
+        }
+        this.dispatch(event, message.data);
+      });
+    }
 
     es.onerror = () => {
+      if (this.source !== es) return;
       es.close();
-      if (this.source === es) this.source = null;
+      this.source = null;
       this.clearRefreshTimer();
       // A network error does not invalidate the bearer. Reuse it with bounded
       // exponential backoff first. After repeated failures, remint so a Hub
@@ -239,7 +250,12 @@ class SseManager {
       }
       const evt: SseEvent = { event, data };
       for (const listener of this.listeners) {
-        listener(evt);
+        try {
+          listener(evt);
+        } catch (error) {
+          // One broken panel must not prevent the others from recovering.
+          console.error('SSE listener failed', event, error);
+        }
       }
     } catch {
       // ignore
@@ -263,6 +279,8 @@ class SseManager {
     this.access = null;
     this.connectPromise = null;
     this.reconnectAttempt = 0;
+    this.mint?.abort();
+    this.mint = null;
     this.hiddenAt = null;
   }
 }
@@ -270,17 +288,10 @@ class SseManager {
 const manager = new SseManager();
 
 export function useSse(listener: Listener, enabled = true) {
-  const ref = useRef(listener);
-  ref.current = listener;
-
-  const stableListener = useCallback((event: SseEvent) => {
-    ref.current(event);
-  }, []);
-
+  // Call the latest committed handler without reconnecting when its inputs change.
+  const onEvent = useEffectEvent(listener);
   useEffect(() => {
-    if (!enabled) {
-      return undefined;
-    }
-    return manager.subscribe(stableListener);
-  }, [enabled, stableListener]);
+    if (!enabled) return;
+    return manager.subscribe(event => onEvent(event));
+  }, [enabled]);
 }
