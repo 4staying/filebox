@@ -219,7 +219,8 @@ pub(super) fn transform(body: Body, headers: &mut HeaderMap, method: &Method, st
     // assets, so it cannot rely on the normal forwarded Referer fallback.
     let spa_frame = html && request.get("sec-fetch-dest").is_none_or(|v| v == "iframe")
         && request.get(header::REFERER).and_then(|v| v.to_str().ok()).and_then(|s| url::Url::parse(s).ok())
-            .is_some_and(|r| r.path().starts_with(&format!("{prefix}/__filebox_spa/"))
+            .is_some_and(|r| matches!(r.scheme(), "http" | "https")
+                && r.path().starts_with(&format!("{prefix}/__filebox_spa/"))
                 && signer.as_ref().is_some_and(|s| r.origin() == s.base.origin()));
     let worker = request.get("sec-fetch-dest").is_some_and(|v| matches!(v.as_bytes(), b"worker" | b"sharedworker"))
         && matches!(mime.as_str(), "application/javascript" | "text/javascript" | "application/x-javascript" | "application/ecmascript" | "text/ecmascript");

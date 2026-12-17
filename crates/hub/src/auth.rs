@@ -77,12 +77,22 @@ impl SessionStore {
         }
     }
 
+    #[cfg(test)]
     pub fn validate_login(&self, username: &str, password: &str) -> bool {
-        let (hash, real_user) = match self.users.iter().find(|u| u.username == username) {
-            Some(u) => (u.password_hash.as_str(), true),
-            None => (self.dummy_password_hash.as_str(), false),
-        };
-        bcrypt::verify(password, hash).unwrap_or(false) && real_user
+        let (hash, real_user) = self.login_material(username);
+        bcrypt::verify(password, &hash).unwrap_or(false) && real_user
+    }
+
+    /// Copy the password hash needed to verify `username` out of the store
+    /// without holding the session lock. Unknown users get the dummy hash so
+    /// the bcrypt work factor stays identical; the bool is false for them.
+    /// Callers must run the bcrypt check off the async runtime and off the
+    /// global AppState lock.
+    pub fn login_material(&self, username: &str) -> (String, bool) {
+        match self.users.iter().find(|u| u.username == username) {
+            Some(u) => (u.password_hash.clone(), true),
+            None => (self.dummy_password_hash.clone(), false),
+        }
     }
 
     pub(crate) fn agent_token_hash(&self) -> &str {

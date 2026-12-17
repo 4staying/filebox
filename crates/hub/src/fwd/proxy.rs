@@ -221,7 +221,7 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
     }
     if let Some(mut referer) = headers.get(header::REFERER).and_then(|v| v.to_str().ok()).and_then(|v| url::Url::parse(v).ok()) {
         headers.remove(header::REFERER);
-        if referer.origin() == own.origin() {
+        if matches!(referer.scheme(), "http" | "https") && referer.origin() == own.origin() {
             let path = referer.path().to_string();
             if !keep_prefix { if let Some(path) = path.strip_prefix(&format!("{prefix}/")) { referer.set_path(&format!("/{path}")); } }
             referer.set_scheme("http").unwrap();
@@ -363,6 +363,9 @@ fn fallback_target(path_query: &str, referer: &str, own: &url::Url) -> Option<St
     let path = path_query.split('?').next()?;
     if path.starts_with("/_fwd/") || matches!(path, "/ws/agent" | "/ws/agent-data") { return None; }
     let referer = url::Url::parse(referer).ok()?;
+    // `Url::origin` on non-http(s) URLs (nested blob:) has been a stack
+    // overflow vector; only http(s) referrers can ever match our origin.
+    if !matches!(referer.scheme(), "http" | "https") { return None; }
     if referer.origin() != own.origin() { return None; }
     let mut parts = referer.path().strip_prefix("/_fwd/")?.splitn(3, '/');
     let agent = parts.next().filter(|s| !s.is_empty())?;
@@ -466,5 +469,12 @@ mod tests {
         assert!(!safe_origin(&headers, &own, true));
         headers.insert(header::ORIGIN, HeaderValue::from_static("https://hub.test"));
         assert!(safe_origin(&headers, &own, true));
+    }
+    #[test]
+    fn fallback_rejects_non_http_referers_before_calling_origin() {
+        let own = url::Url::parse("https://hub.test").unwrap();
+        let nested = format!("{}https://example.com/", "blob:".repeat(10_000));
+        assert!(fallback_target("/api/health", &nested, &own).is_none());
+        assert!(fallback_target("/api/health", "data:text/html,x", &own).is_none());
     }
 }
