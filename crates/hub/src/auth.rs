@@ -77,12 +77,10 @@ impl SessionStore {
         }
     }
 
+    #[cfg(test)]
     pub fn validate_login(&self, username: &str, password: &str) -> bool {
-        let (hash, real_user) = match self.users.iter().find(|u| u.username == username) {
-            Some(u) => (u.password_hash.as_str(), true),
-            None => (self.dummy_password_hash.as_str(), false),
-        };
-        bcrypt::verify(password, hash).unwrap_or(false) && real_user
+        let (hash, real_user) = self.login_material(username);
+        bcrypt::verify(password, &hash).unwrap_or(false) && real_user
     }
 
     /// Copy the password hash needed to verify `username` out of the store
