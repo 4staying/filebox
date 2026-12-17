@@ -2,6 +2,20 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v3.7.0
+
+### Security
+- Harden request URL handling: upgrade `url` to 2.5.9 and only pass http(s) URLs to `Url::origin()` (fixes an unauthenticated nested-`blob:` Referer stack overflow).
+- Update `webpki-roots` to 1.0.12 (removes a distrusted emSign trust root) and `serde_json` to 1.0.157 (fixes a `RawValue` depth-limit bypass).
+- Verify login passwords on a blocking thread after copying the hash under a short read lock; remove the credential-mirroring CORS layer; cap access-token path length to 4096 bytes. (#167)
+
+### Changed
+- Split the frontend workspace into focused components and hooks, keeping mounted views across layout changes. (#166)
+- Harden session renewal, Agent reconnect handling, Transfer registration binding, and SSE/directory reconciliation; add browser CI and regression tests.
+
+### Upgrade notes
+- Upgrade the Hub, frontend and Agent together, then reload existing tabs. Session renewal uses a dedicated endpoint. Legacy unversioned Transfer writes return HTTP 428 and stale targets return HTTP 412; the new frontend keeps Transfer read-only on older Hubs. After a reconnect, verify the original folder before resubmitting interrupted uploads.
+
 ## v3.6.6
 
 ### Fixed
