@@ -6,6 +6,11 @@ use axum::Json;
 use rand::Rng;
 use crate::state::{AppState, AuthenticatedSession, GetAccessPurpose, GetAccessToken, GET_ACCESS_TOKEN_MAX_TOTAL, GET_ACCESS_TOKEN_TTL_EVENTS, GET_ACCESS_TOKEN_TTL_FILE};
 
+/// Upper bound for the per-file path stored in a GetAccessToken record.
+/// Records live for an hour and the table holds up to ~4096 of them: without
+/// a cap, one login could pin gigabytes of attacker-chosen path strings.
+const ACCESS_TOKEN_MAX_PATH_BYTES: usize = 4096;
+
 // ── Short-lived GET access tokens (downloads / SSE / PDF ranges) ────────────
 
 #[derive(serde::Deserialize)]
@@ -59,6 +64,17 @@ pub(super) async fn access_token_create_handler(
                     Json(serde_json::json!({
                         "error": "invalid_request",
                         "message": "invalid path",
+                        "retryable": false,
+                    })),
+                )
+                    .into_response();
+            }
+            if path.len() > ACCESS_TOKEN_MAX_PATH_BYTES {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": "invalid_request",
+                        "message": "path is too long",
                         "retryable": false,
                     })),
                 )

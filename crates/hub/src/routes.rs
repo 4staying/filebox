@@ -1,8 +1,7 @@
-use axum::http::{header, HeaderName, Method, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
-use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::ServeDir;
 use crate::state::AppState;
 use crate::{events, fs_proxy, health, ws};
@@ -141,28 +140,20 @@ pub fn create_router(state: AppState) -> Router {
 
     let frontend = ServeDir::new(frontend_path);
 
-    // CORS: mirror request origin so credentials work (browsers reject ACAO:* with credentials)
-    let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::mirror_request())
-        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::PUT, Method::DELETE])
-        .allow_headers([
-            header::CONTENT_TYPE,
-            header::COOKIE,
-            header::RANGE,
-            HeaderName::from_static("x-csrf-token"),
-        ])
-        .allow_credentials(true);
-
-    let cors_app = Router::new()
+    // Same-origin only: do NOT mirror arbitrary Origin headers (with
+    // allow_credentials that let a same-host, other-port page read the
+    // non-HttpOnly CSRF cookie and call the API with the session cookie).
+    // Same-origin requests need no CORS headers, and the Vite dev proxy
+    // forwards `/api` server-side, so no CORS layer is needed.
+    let app = Router::new()
         .merge(public)
         .merge(protected)
-        .fallback_service(frontend)
-        .layer(cors);
+        .fallback_service(frontend);
 
     Router::new()
         .merge(crate::fwd::router())
         .merge(preview_resources)
-        .merge(cors_app)
+        .merge(app)
         .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024)) // 1MB max request body
         .layer(axum::middleware::from_fn(security_headers))
         .layer(axum::middleware::from_fn(cache_headers))

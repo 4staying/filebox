@@ -42,7 +42,8 @@ impl Signer {
     }
     pub fn href(&self, value: &str) -> Option<String> {
         let mut url = self.base.join(value).ok()?;
-        if url.origin() != self.origin || !url.path().starts_with(&format!("{}/", self.prefix))
+        if !matches!(url.scheme(), "http" | "https") || url.origin() != self.origin
+            || !url.path().starts_with(&format!("{}/", self.prefix))
             || url.path() == format!("{}/{}", self.prefix, ENDPOINT) || !url.username().is_empty() || url.password().is_some() { return None; }
         let uri: Uri = url[url::Position::BeforePath..url::Position::AfterQuery].parse().ok()?;
         let (target, _) = clean(&uri);

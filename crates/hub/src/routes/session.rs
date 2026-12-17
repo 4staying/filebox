@@ -144,10 +144,22 @@ pub(super) async fn session_exchange_handler(
             .into_response();
     }
 
-    let mut inner = state.inner.write().await;
+    // bcrypt is deliberately expensive: copy the candidate hash under a short
+    // read lock, then verify on the blocking pool with no AppState lock held.
+    // Holding the global write lock across bcrypt stalled every request (and
+    // running it inline starved a tokio worker thread).
+    let (password_hash, real_user) = {
+        let inner = state.inner.read().await;
+        inner.sessions.login_material(&req.username)
+    };
+    let password = req.password.clone();
+    let password_ok = tokio::task::spawn_blocking(move || {
+        bcrypt::verify(&password, &password_hash).unwrap_or(false) && real_user
+    })
+    .await
+    .unwrap_or(false);
 
-    if !inner.sessions.validate_login(&req.username, &req.password) {
-        drop(inner);
+    if !password_ok {
         state.rate_limiter.record_failure(&ip);
         tracing::warn!(target: "audit", ip = %ip, user = %req.username, "login_failed");
         state
@@ -165,6 +177,7 @@ pub(super) async fn session_exchange_handler(
     }
 
     let remember = req.remember.unwrap_or(false);
+    let mut inner = state.inner.write().await;
     let (session, ttl) = inner.sessions.create_session(&req.username, remember);
     let session_id = session.session_id.clone();
     let csrf_token = session.csrf_token.clone();

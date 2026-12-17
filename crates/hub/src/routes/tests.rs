@@ -1,5 +1,5 @@
 use axum::extract::{Extension, State, Path};
-use axum::http::{header, HeaderMap, HeaderValue};
+use axum::http::{header, HeaderMap, HeaderValue, Method};
 use crate::preview_doc;
 use super::*;
 use super::{middleware::*, preview::*, resources::*};
@@ -26,6 +26,46 @@ fn test_preview(session_id: &str, created_at: std::time::Instant) -> PreviewSess
         bytes_served: 0,
     }
 }
+
+#[tokio::test]
+async fn file_raw_access_token_rejects_an_overlong_path() {
+    let state = AppState::new(&test_config(), false);
+    register_access_token_agent(&state, vec![access_token_test_root("root", true)], None).await;
+    let (session, _) = {
+        let mut inner = state.inner.write().await;
+        inner.sessions.create_session("admin", false)
+    };
+    let response = create_router(state)
+        .oneshot(
+            axum::http::Request::builder()
+                .method(Method::POST)
+                .uri("/api/access-tokens")
+                .header(
+                    header::COOKIE,
+                    format!("filebox_session_92701c7f={}", session.session_id),
+                )
+                .header("x-csrf-token", session.csrf_token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({
+                        "purpose": "file_raw",
+                        "agent_id": "agent",
+                        "root": "root",
+                        "path": format!("/{}", "a".repeat(4096)),
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(value["message"], "path is too long");
+}
+
 
 fn test_config() -> crate::config::HubConfig {
     crate::config::HubConfig {
@@ -244,14 +284,13 @@ async fn preview_resource_route_does_not_mirror_third_party_origin() {
 }
 
 #[tokio::test]
-async fn regular_api_routes_still_mirror_request_origin() {
+async fn api_routes_do_not_mirror_foreign_origins() {
     let app = create_router(AppState::new(&test_config(), true));
-    let origin = HeaderValue::from_static("https://app.example");
     let response = app
         .oneshot(
             axum::http::Request::builder()
                 .uri("/api/health")
-                .header(header::ORIGIN, origin.clone())
+                .header(header::ORIGIN, "https://app.example")
                 .body(axum::body::Body::empty())
                 .unwrap(),
         )
@@ -259,9 +298,32 @@ async fn regular_api_routes_still_mirror_request_origin() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN),
-        Some(&origin)
+    assert!(
+        response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none(),
+        "a foreign origin must not receive a credentialed CORS grant",
+    );
+}
+
+#[tokio::test]
+async fn foreign_origin_preflight_is_not_granted() {
+    let app = create_router(AppState::new(&test_config(), true));
+    let response = app
+        .oneshot(
+            axum::http::Request::builder()
+                .method(axum::http::Method::OPTIONS)
+                .uri("/api/agents")
+                .header(header::ORIGIN, "https://app.example")
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "x-csrf-token")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none(),
+        "preflight must not grant a foreign origin access to protected APIs",
     );
 }
 
@@ -1343,4 +1405,19 @@ async fn only_the_serialized_refresh_endpoint_can_rotate_session_cookies() {
         assert_eq!(response.headers().get_all(header::SET_COOKIE).iter().count(), if renew { 2 } else { 0 });
         if !renew { assert_eq!(response.headers()["x-filebox-session-renew"], "1"); }
     }
+}
+
+#[test]
+fn json_value_rejects_rawvalue_depth_bypass_payload() {
+    // RUSTSEC-2026-0650: serde_json 1.0.150 could bypass its nesting depth
+    // limit via $serde_json::private::RawValue and overflow the stack while
+    // parsing a Value. The patched parser must reject this payload.
+    let mut nested = "1".to_string();
+    for _ in 0..400 {
+        let text = format!("{}{}{}", "[".repeat(120), nested, "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!("{{\"$serde_json::private::RawValue\":\"{text}\"}}");
+    }
+    assert!(serde_json::from_str::<serde_json::Value>(&nested).is_err());
 }
