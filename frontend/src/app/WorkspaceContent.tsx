@@ -27,7 +27,12 @@ interface Props {
   onOpenSidebar: () => void;
   onOpenTransfer: () => void;
   pickerOpen: boolean;
-  onAddToCollection: (root: string, path: string, anchor: HTMLElement) => void;
+  onAddToCollection: (
+    root: string,
+    path: string,
+    anchor?: HTMLElement | null,
+    point?: { x: number; y: number } | null,
+  ) => void;
   onRefresh: () => void;
 }
 
@@ -70,7 +75,14 @@ export function WorkspaceContent({
 
   const split = { splitRatio, onSplitRatioChange: setSplitRatio };
   const desktopPreview = agent && !isMobile && activeTab
-    ? <PreviewWorkspace agent={agent} previewTabs={previewTabs} onRevealInBrowser={revealFolder} />
+    ? (
+      <PreviewWorkspace
+        agent={agent}
+        previewTabs={previewTabs}
+        onRevealInBrowser={revealFolder}
+        onAddToCollection={onAddToCollection}
+      />
+    )
     : null;
 
   // These views mount on demand. Files, Explorer and the drop target below
@@ -147,6 +159,7 @@ export function WorkspaceContent({
               tab={activeTab}
               onRefresh={previewTabs.refresh}
               onReveal={revealFolder}
+              onAddToCollection={onAddToCollection}
             />
           )}
           <Transfer uploads={uploads} agent={agent} active={view === 'transfer'} onOpen={onOpenTransfer} />
@@ -191,7 +204,7 @@ const styles = {
   splitViewShell: { display: 'flex', flex: 1, overflow: 'hidden', minWidth: 0, minHeight: 0 },
   filesViewHidden: {
     position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-    visibility: 'hidden', pointerEvents: 'none',
+    visibility: 'hidden', opacity: 0, pointerEvents: 'none',
   },
   secondaryView: {
     flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden',

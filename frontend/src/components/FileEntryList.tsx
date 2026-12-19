@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -9,8 +10,9 @@ import {
 import { FixedSizeList, type ListChildComponentProps } from 'react-window';
 import type { FsEntry } from '../api/client';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
-import { font } from '../theme';
+import { c, font } from '../theme';
 import { useIsMobile } from '../state/useIsMobile';
+import { useIsCoarsePointer } from '../state/useTouchDevice';
 import {
   FILE_LIST_ROW_HEIGHT_DESKTOP,
   FILE_LIST_ROW_HEIGHT_MOBILE,
@@ -23,6 +25,16 @@ import {
   useFileListLayout,
   type FileListSortKey,
 } from './fileListShared';
+import { FileRowActionMenu, type FileRowMenuAction } from './FileRowActionMenu';
+import { IconCheck, IconClipboard, IconMoreVertical } from './icons';
+
+const LONG_PRESS_MS = 450;
+const LONG_PRESS_MOVE_SLOP = 8;
+
+export interface RowMenuTrigger {
+  anchorEl?: HTMLElement | null;
+  point?: { x: number; y: number };
+}
 
 export interface FileEntryListRowModel {
   entry: FsEntry;
@@ -45,6 +57,11 @@ export interface FileEntryListProps {
   onRowClick: (row: FileEntryListRowModel, index: number) => void;
   /** Extra icon buttons in the name cell on hover, before "Copy full path". */
   renderNameHoverActions?: (row: FileEntryListRowModel, index: number) => ReactNode;
+  /** Contextual actions for touch `⋯` button, long-press, and right-click menus. */
+  getRowMenuActions?: (
+    row: FileEntryListRowModel,
+    ctx: { copyPath: () => void; copied: boolean; close: () => void },
+  ) => FileRowMenuAction[];
   /** When true, hover actions stay visible on denied/missing rows (e.g. collection remove). */
   allowHoverActionsWhenBlocked?: boolean;
 }
@@ -80,8 +97,11 @@ function CopyPathButton({
         e.stopPropagation();
         onCopy();
       }}
-      style={fileListStyles.copyNameBtn}
-      title="Copy full path"
+      style={{
+        ...fileListStyles.copyNameBtn,
+        ...(copied ? { color: c.success } : null),
+      }}
+      title={copied ? 'Copied!' : 'Copy full path'}
     >
       {copied ? (
         <svg style={{ display: 'block' }} width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -118,6 +138,14 @@ export interface FileEntryListRowProps {
   fileNameSerif?: boolean;
   renderNameHoverActions?: (row: FileEntryListRowModel, index: number) => ReactNode;
   allowHoverActionsWhenBlocked?: boolean;
+  /** Reserve and render the trailing `⋯` trigger (mobile & coarse-pointer tablets). */
+  showMenuColumn?: boolean;
+  /** Also include a compact `⋯` trigger inside desktop mouse hover actions. */
+  showHoverMenuButton?: boolean;
+  /** True while this row's action menu is currently open. */
+  menuActive?: boolean;
+  /** Open the contextual row menu (via `⋯`, touch long-press, or right-click). */
+  onOpenRowMenu?: (trigger: RowMenuTrigger) => void;
 }
 
 /** Single file row — shared by FileBrowser and Collections. */
@@ -141,14 +169,37 @@ export function FileEntryListRow({
   fileNameSerif = false,
   renderNameHoverActions,
   allowHoverActionsWhenBlocked = false,
+  showMenuColumn = false,
+  showHoverMenuButton = false,
+  menuActive = false,
+  onOpenRowMenu,
 }: FileEntryListRowProps) {
   const { entry, fullPath, rootLabel, unavailable } = row;
   const blocked = entry.denied || unavailable;
   const isRecent = !blocked && isRecentlyModified(entry.modified, nowMs);
   const copyLabel = `path-${index}`;
-  const showHoverActions = isHovered && (!blocked || allowHoverActionsWhenBlocked);
+  const canOpenMenu = !!onOpenRowMenu && (!blocked || allowHoverActionsWhenBlocked);
+  // Desktop mouse keeps instant 1-click hover actions (and stays mounted while
+  // its anchored `⋯` menu is open); touch/mobile uses the dedicated trailing column.
+  const showHoverActions = !showMenuColumn && (isHovered || menuActive) && (!blocked || allowHoverActionsWhenBlocked);
   const nameHoverPad = showHoverActions ? hoverNamePad : 0;
   const interactiveBlocked = blocked && !allowHoverActionsWhenBlocked;
+
+  const pressRef = useRef<{
+    timer: number | null;
+    startX: number;
+    startY: number;
+    pointerId: number;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  const cancelLongPress = useCallback(() => {
+    const p = pressRef.current;
+    if (p?.timer != null) window.clearTimeout(p.timer);
+    pressRef.current = null;
+  }, []);
+
+  useEffect(() => cancelLongPress, [cancelLongPress]);
 
   return (
     <div
@@ -156,13 +207,52 @@ export function FileEntryListRow({
         ...style,
         ...fileListStyles.entry,
         gridTemplateColumns,
-        ...(isHovered ? fileListStyles.entryHover : {}),
+        ...((isHovered || menuActive) ? fileListStyles.entryHover : {}),
         opacity: blocked ? 0.4 : 1,
         cursor: interactiveBlocked ? 'not-allowed' : 'pointer',
       }}
-      onClick={onClick}
-      onMouseEnter={onMouseEnter}
-      onMouseLeave={onMouseLeave}
+      onClick={() => {
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false;
+          return;
+        }
+        onClick();
+      }}
+      onContextMenu={(e) => {
+        if (!canOpenMenu) return;
+        e.preventDefault();
+        onOpenRowMenu({ point: { x: e.clientX, y: e.clientY } });
+      }}
+      onPointerDown={(e) => {
+        suppressClickRef.current = false;
+        if (!canOpenMenu || e.pointerType !== 'touch') return;
+        cancelLongPress();
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const pointerId = e.pointerId;
+        const timer = window.setTimeout(() => {
+          pressRef.current = null;
+          suppressClickRef.current = true;
+          try { navigator.vibrate?.(10); } catch { /* ignore */ }
+          onOpenRowMenu({ point: { x: startX, y: startY } });
+        }, LONG_PRESS_MS);
+        pressRef.current = { timer, startX, startY, pointerId };
+      }}
+      onPointerMove={(e) => {
+        const p = pressRef.current;
+        if (!p || e.pointerId !== p.pointerId) return;
+        if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) > LONG_PRESS_MOVE_SLOP) {
+          cancelLongPress();
+        }
+      }}
+      onPointerUp={cancelLongPress}
+      onPointerCancel={cancelLongPress}
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse') onMouseEnter();
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse') onMouseLeave();
+      }}
     >
       <span style={fileListStyles.icon}>{getEntryIcon(entry)}</span>
       <div style={fileListStyles.entryNameCell}>
@@ -188,6 +278,26 @@ export function FileEntryListRow({
               copied={copiedPath === copyLabel}
               onCopy={() => copyToClipboard(fullPath, copyLabel)}
             />
+            {showHoverMenuButton && canOpenMenu && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenRowMenu({ anchorEl: e.currentTarget });
+                }}
+                style={{
+                  ...fileListStyles.copyNameBtn,
+                  ...(menuActive ? { color: c.accent, background: c.accentBg } : null),
+                }}
+                aria-label={`Actions for ${entry.name}`}
+                aria-haspopup="menu"
+                aria-expanded={menuActive || undefined}
+                title="More actions"
+              >
+                <IconMoreVertical style={{ width: 14, height: 14 }} />
+              </button>
+            )}
           </span>
         )}
       </div>
@@ -219,6 +329,30 @@ export function FileEntryListRow({
           {entry.size !== null ? formatSize(entry.size) : '—'}
         </span>
       )}
+      {showMenuColumn && (
+        canOpenMenu ? (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenRowMenu({ anchorEl: e.currentTarget });
+            }}
+            style={{
+              ...fileListStyles.rowMenuBtn,
+              ...(menuActive ? { color: c.accent, background: c.accentBg } : null),
+            }}
+            aria-label={`Actions for ${entry.name}`}
+            aria-haspopup="menu"
+            aria-expanded={menuActive || undefined}
+            title="More actions"
+          >
+            <IconMoreVertical style={{ width: 14, height: 14 }} />
+          </button>
+        ) : (
+          <span />
+        )
+      )}
     </div>
   );
 }
@@ -238,6 +372,9 @@ interface RowItemData {
   onRowClick: (row: FileEntryListRowModel, index: number) => void;
   renderNameHoverActions?: (row: FileEntryListRowModel, index: number) => ReactNode;
   allowHoverActionsWhenBlocked?: boolean;
+  showMenuColumn: boolean;
+  activeMenuFullPath: string | null;
+  onOpenRowMenu: (row: FileEntryListRowModel, index: number, trigger: RowMenuTrigger) => void;
 }
 
 const VirtualRow = ({ index, style, data }: ListChildComponentProps<RowItemData>) => {
@@ -256,6 +393,9 @@ const VirtualRow = ({ index, style, data }: ListChildComponentProps<RowItemData>
     onRowClick,
     renderNameHoverActions,
     allowHoverActionsWhenBlocked,
+    showMenuColumn,
+    activeMenuFullPath,
+    onOpenRowMenu,
   } = data;
   const row = rows[index];
   const blocked = row.entry.denied || row.unavailable;
@@ -281,6 +421,9 @@ const VirtualRow = ({ index, style, data }: ListChildComponentProps<RowItemData>
       copyToClipboard={copyToClipboard}
       renderNameHoverActions={renderNameHoverActions}
       allowHoverActionsWhenBlocked={allowHoverActionsWhenBlocked}
+      showMenuColumn={showMenuColumn}
+      menuActive={activeMenuFullPath === row.fullPath}
+      onOpenRowMenu={(trigger) => onOpenRowMenu(row, index, trigger)}
     />
   );
 };
@@ -294,14 +437,69 @@ export function FileEntryList({
   emptyMessage = 'Empty',
   onRowClick,
   renderNameHoverActions,
+  getRowMenuActions,
   allowHoverActionsWhenBlocked = false,
 }: FileEntryListProps) {
   const isMobile = useIsMobile();
+  const isCoarsePointer = useIsCoarsePointer();
+  const showMenuColumn = isMobile || isCoarsePointer;
   const rowHeight = isMobile ? FILE_LIST_ROW_HEIGHT_MOBILE : FILE_LIST_ROW_HEIGHT_DESKTOP;
   const panelRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [openMenu, setOpenMenu] = useState<{
+    row: FileEntryListRowModel;
+    index: number;
+    anchorEl?: HTMLElement | null;
+    point?: { x: number; y: number };
+  } | null>(null);
+  const [menuCopied, setMenuCopied] = useState(false);
+  const [menuError, setMenuError] = useState<string | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const menuSessionRef = useRef(0);
+
+  const closeMenu = useCallback(() => {
+    menuSessionRef.current += 1;
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    setOpenMenu(null);
+    setMenuCopied(false);
+    setMenuError(null);
+  }, []);
+
+  // Only close the open row menu if its item was removed from the list;
+  // background metadata probes replace `rows` and must not dismiss an open menu.
+  useEffect(() => {
+    if (!openMenu) return;
+    if (!rows.some((r) => r.fullPath === openMenu.row.fullPath)) {
+      closeMenu();
+    }
+  }, [rows, openMenu, closeMenu]);
+
+  useEffect(() => closeMenu, [closeMenu]);
+
+  const handleOpenRowMenu = useCallback(
+    (row: FileEntryListRowModel, index: number, trigger: RowMenuTrigger) => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      menuSessionRef.current += 1;
+      setMenuCopied(false);
+      setMenuError(null);
+      setOpenMenu((prev) => {
+        if (prev && trigger.anchorEl && prev.anchorEl === trigger.anchorEl) {
+          return null;
+        }
+        return { row, index, anchorEl: trigger.anchorEl, point: trigger.point };
+      });
+    },
+    [],
+  );
+
   const entries = useMemo(() => rows.map((r) => r.entry), [rows]);
   const nowMs = useRecentEntryClock(entries);
   const extraHoverActions = renderNameHoverActions ? 2 : 0;
@@ -319,6 +517,7 @@ export function FileEntryList({
     rows,
     hasRows: rows.length > 0,
     extraHoverActions,
+    showMenuColumn,
   }, bodyRef);
 
   const sortIndicator = (key: FileListSortKey) => {
@@ -342,14 +541,49 @@ export function FileEntryList({
       onRowClick,
       renderNameHoverActions,
       allowHoverActionsWhenBlocked,
+      showMenuColumn,
+      activeMenuFullPath: openMenu?.row.fullPath ?? null,
+      onOpenRowMenu: handleOpenRowMenu,
     }),
     [
       rows, hoveredIdx, gridTemplateColumns, hoverNamePad, isMobile, nowMs,
       layoutShowRoot, layoutShowSize,
       copiedPath, copyToClipboard, onRowClick, renderNameHoverActions,
-      allowHoverActionsWhenBlocked,
+      allowHoverActionsWhenBlocked, showMenuColumn, openMenu?.row.fullPath, handleOpenRowMenu,
     ],
   );
+
+  const menuActions = useMemo<FileRowMenuAction[]>(() => {
+    if (!openMenu) return [];
+    const copyPath = () => {
+      const session = menuSessionRef.current;
+      setMenuError(null);
+      void copyToClipboard(openMenu.row.fullPath, `menu-${openMenu.index}`).then((ok) => {
+        if (menuSessionRef.current !== session) return;
+        if (!ok) {
+          setMenuError('Could not copy path to clipboard.');
+          return;
+        }
+        setMenuCopied(true);
+        closeTimerRef.current = window.setTimeout(closeMenu, 450);
+      });
+    };
+    if (getRowMenuActions) {
+      return getRowMenuActions(openMenu.row, { copyPath, copied: menuCopied, close: closeMenu });
+    }
+    return [
+      {
+        kind: 'button',
+        id: 'copy',
+        label: menuCopied ? 'Copied full path' : 'Copy full path',
+        icon: menuCopied
+          ? <IconCheck style={{ width: 15, height: 15 }} />
+          : <IconClipboard style={{ width: 15, height: 15 }} />,
+        success: menuCopied,
+        onSelect: copyPath,
+      },
+    ];
+  }, [openMenu, copyToClipboard, closeMenu, getRowMenuActions, menuCopied]);
 
   return (
     <div ref={panelRef} style={{ ...fileListStyles.listContainer, flex: 1, minHeight: 0 }}>
@@ -387,6 +621,7 @@ export function FileEntryList({
             Size{sortIndicator('size')}
           </span>
         )}
+        {showMenuColumn && <span style={fileListStyles.colMenu} />}
       </div>
       <div ref={bodyRef} style={listBodyStyle}>
         {rows.length === 0 ? (
@@ -404,6 +639,18 @@ export function FileEntryList({
           </FixedSizeList>
         )}
       </div>
+      {openMenu && menuActions.length > 0 && (
+        <FileRowActionMenu
+          entry={openMenu.row.entry}
+          fullPath={openMenu.row.fullPath}
+          isMobile={isMobile}
+          anchorEl={openMenu.anchorEl}
+          anchorPoint={openMenu.point}
+          actions={menuActions}
+          error={menuError}
+          onClose={closeMenu}
+        />
+      )}
     </div>
   );
 }

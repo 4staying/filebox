@@ -399,8 +399,8 @@ const Row = memo(function Row({
         ...(active ? styles.rowActive : hovered ? styles.rowHover : {}),
       }}
       onClick={() => onNavigate(path)}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onPointerEnter={(e) => { if (e.pointerType === 'mouse') setHovered(true); }}
+      onPointerLeave={(e) => { if (e.pointerType === 'mouse') setHovered(false); }}
     >
       {active && <span style={styles.activeBar} aria-hidden />}
       <button

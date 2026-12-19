@@ -41,6 +41,8 @@ interface Props {
    * containing directory. When omitted the path stays plain text.
    */
   onRevealInBrowser?: (root: string, dirPath: string) => void;
+  /** Open the collection picker for the active previewed file. */
+  onAddToCollection?: (root: string, path: string, anchor?: HTMLElement | null) => void;
 }
 
 /** Scroll `el` into view inside a horizontal scroller without touching ancestors. */
@@ -76,7 +78,7 @@ function scrollChildIntoList(list: HTMLElement, el: HTMLElement) {
 // Agent and tab references stay stable during splitter drags, so the preview
 // subtree skips those renders even as the parent resizes each frame.
 export const PreviewWorkspace = memo(function PreviewWorkspace({
-  agent, previewTabs, onRevealInBrowser,
+  agent, previewTabs, onRevealInBrowser, onAddToCollection,
 }: Props) {
   const { id: agentId, roots } = agent;
   const officeCapable = !!agent.capabilities?.office_pdf_preview;
@@ -553,6 +555,7 @@ export const PreviewWorkspace = memo(function PreviewWorkspace({
                 tab={activeTab}
                 roots={roots}
                 onRefresh={onRefresh}
+                onAddToCollection={onAddToCollection}
               />
               <button
                 type="button"

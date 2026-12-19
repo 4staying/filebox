@@ -11,9 +11,10 @@ interface Props {
   tab: PreviewTab;
   onReveal: (root: string, path: string) => void;
   onRefresh: (id: string) => void;
+  onAddToCollection?: (root: string, path: string, anchor?: HTMLElement | null) => void;
 }
 
-export function MobilePreview({ agent, tab, onReveal, onRefresh }: Props) {
+export function MobilePreview({ agent, tab, onReveal, onRefresh, onAddToCollection }: Props) {
   return (
     <div style={styles.mobilePreviewWrap}>
       <div style={styles.previewHeader}>
@@ -32,6 +33,7 @@ export function MobilePreview({ agent, tab, onReveal, onRefresh }: Props) {
             tab={tab}
             roots={agent.roots}
             onRefresh={onRefresh}
+            onAddToCollection={onAddToCollection}
           />
         </div>
       </div>
