@@ -9,10 +9,19 @@ import { friendlyMessage } from '../api/client';
 import { isRetryableError, retryAsync } from '../api/retry';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
+import { useIsCoarsePointer } from '../state/useTouchDevice';
 import { c, radius, font, menuList, menuListItemStyle, menuListSubStyle } from '../theme';
 import { AddressBar } from './AddressBar';
 import { DirectoryTree } from './DirectoryTree';
-import { IconPin, IconClose, IconRefresh } from './icons';
+import {
+  IconCheck,
+  IconClipboard,
+  IconCollection,
+  IconDownload,
+  IconPin,
+  IconClose,
+  IconRefresh,
+} from './icons';
 import { fullServerAddress } from './fullServerAddress';
 import {
   DateFilterControl,
@@ -23,7 +32,8 @@ import {
   type DateFilterValue,
 } from './DateFilterControl';
 import { IconUpDir, isRecentlyModified, fileListStyles, useFileListLayout } from './fileListShared';
-import { FileEntryListRow } from './FileEntryList';
+import { FileEntryListRow, type RowMenuTrigger } from './FileEntryList';
+import { FileRowActionMenu, type FileRowMenuAction } from './FileRowActionMenu';
 
 // ── Directory-tree resize splitter (desktop only) ──────────────────────────
 // A 6px grab strip sitting to the right of the tree's border. Transparent at
@@ -44,10 +54,14 @@ function TreeSplitter({ active, onStart, onReset }: {
       aria-orientation="vertical"
       title="Drag to resize the directory tree (double-click to reset)"
       style={styles.splitter}
-      onMouseDown={(e) => { e.preventDefault(); onStart(); }}
+      onPointerDown={(e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        e.preventDefault();
+        onStart();
+      }}
       onDoubleClick={onReset}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onPointerEnter={(e) => { if (e.pointerType === 'mouse') setHovered(true); }}
+      onPointerLeave={(e) => { if (e.pointerType === 'mouse') setHovered(false); }}
     >
       <div style={{ ...styles.splitterBar, background: lit ? c.accent : 'transparent' }} />
     </div>
@@ -79,15 +93,28 @@ interface Props {
   // child doesn't (and shouldn't) know the remembered path.
   onSwitchRoot: (root: string) => void;
   /** Open the collection picker for a file (root + full file path). */
-  onAddToCollection?: (root: string, path: string, anchor: HTMLElement) => void;
+  onAddToCollection?: (
+    root: string,
+    path: string,
+    anchor?: HTMLElement | null,
+    point?: { x: number; y: number } | null,
+  ) => void;
 }
 
 type SortKey = 'name' | 'modified' | 'size';
 
 const PAGE_LIMIT = 200;
 
+function normalizePinPath(p: string) {
+  let s = p.length > 1 && p.endsWith('/') ? p.replace(/\/+$/, '') : p;
+  if (!s.startsWith('/')) s = '/' + s;
+  return s;
+}
+
 export function FileBrowser({ agentId, offline = false, registrationId, roots, onFileSelect, onEntriesChange, onRootsChange, selectedRoot, currentPath, onApplyNav, onSwitchRoot, onAddToCollection }: Props) {
   const isMobile = useIsMobile();
+  const isCoarsePointer = useIsCoarsePointer();
+  const showMenuColumn = isMobile || isCoarsePointer;
   const ROW_HEIGHT = isMobile ? 44 : 32;
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
 
@@ -200,15 +227,19 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
   const contentWrapRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!treeDragging) return;
-    const onMove = (e: MouseEvent) => {
+    const onMove = (e: MouseEvent | PointerEvent) => {
       const wrap = contentWrapRef.current;
       if (!wrap) return;
       const left = wrap.getBoundingClientRect().left;
       setTreeWidth(clampTreeW(e.clientX - left));
     };
     const onUp = () => setTreeDragging(false);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
     // Force the resize cursor + suppress text selection for the whole drag,
     // regardless of what the pointer is over.
     const prevCursor = document.body.style.cursor;
@@ -216,8 +247,12 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
     return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevSelect;
     };
@@ -261,39 +296,95 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
   }, [roots, selectedRoot, currentPath]);
 
   // ── Pinning ──────────────────────────────────────────────────────────────
-  // Normalize a path for membership comparison AND storage: strip trailing
-  // slashes except for the root itself, and ensure a leading "/" (root-relative
-  // canonical shape, matching the backend's validate_pinned_path). So "/a/" and
-  // "/a" compare equal, "/" stays "/", and a bare "foo" becomes "/foo".
-  const normalizePinPath = (p: string) => {
-    let s = p.length > 1 && p.endsWith('/') ? p.replace(/\/+$/, '') : p;
-    if (!s.startsWith('/')) s = '/' + s;
-    return s;
-  };
+  // Paths are normalized with `normalizePinPath` (module scope) to match the
+  // backend's validate_pinned_path canonical root-relative shape.
 
   const [pinBusy, setPinBusy] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
 
+  // Contextual row action menu (triggered by touch `⋯`, long-press, or right-click).
+  const [rowMenu, setRowMenu] = useState<{
+    index: number;
+    entry: api.FsEntry;
+    fullPath: string;
+    relPath: string;
+    anchorEl?: HTMLElement | null;
+    point?: { x: number; y: number };
+  } | null>(null);
+  const [rowMenuCopied, setRowMenuCopied] = useState(false);
+  const [rowMenuError, setRowMenuError] = useState<string | null>(null);
+  const [rowMenuPinBusy, setRowMenuPinBusy] = useState(false);
+  const rowMenuCloseTimerRef = useRef<number | null>(null);
+  const rowMenuSessionRef = useRef(0);
+
+  const closeRowMenu = useCallback(() => {
+    rowMenuSessionRef.current += 1;
+    if (rowMenuCloseTimerRef.current !== null) {
+      window.clearTimeout(rowMenuCloseTimerRef.current);
+      rowMenuCloseTimerRef.current = null;
+    }
+    setRowMenu(null);
+    setRowMenuCopied(false);
+    setRowMenuError(null);
+    setRowMenuPinBusy(false);
+  }, []);
+
+  useEffect(() => closeRowMenu, [agentId, selectedRoot, currentPath, closeRowMenu]);
+
+  const handleOpenRowMenu = useCallback(
+    (index: number, entry: api.FsEntry, fullPath: string, relPath: string, trigger: RowMenuTrigger) => {
+      if (rowMenuCloseTimerRef.current !== null) {
+        window.clearTimeout(rowMenuCloseTimerRef.current);
+        rowMenuCloseTimerRef.current = null;
+      }
+      rowMenuSessionRef.current += 1;
+      setRowMenuCopied(false);
+      setRowMenuError(null);
+      setRowMenuPinBusy(false);
+      setRowMenu((prev) => {
+        if (prev && trigger.anchorEl && prev.anchorEl === trigger.anchorEl) {
+          return null;
+        }
+        return {
+          index,
+          entry,
+          fullPath,
+          relPath,
+          anchorEl: trigger.anchorEl,
+          point: trigger.point,
+        };
+      });
+    },
+    [],
+  );
+
+  // Set of canonical pinned paths for the active root — shared by the toolbar
+  // pin button, desktop folder-row hover pin, and the contextual row menu.
+  const pinnedPathSet = useMemo(() => {
+    const set = new Set<string>();
+    if (activeRootObj) {
+      for (const p of activeRootObj.pinned_folders) set.add(normalizePinPath(p));
+    }
+    return set;
+  }, [activeRootObj]);
+
   // Is the folder currently being viewed already pinned in this root?
   const currentPinned = useMemo(() => {
     if (!activeRootObj) return false;
-    const norm = normalizePinPath(currentPath);
-    return activeRootObj.pinned_folders.some((p) => normalizePinPath(p) === norm);
-  }, [activeRootObj, currentPath]);
+    return pinnedPathSet.has(normalizePinPath(currentPath));
+  }, [activeRootObj, pinnedPathSet, currentPath]);
 
-  // Toggle pin for the folder currently being viewed. Uses single-item atomic
-  // deltas (pin_add / pin_remove) instead of sending the whole array, so rapid
-  // clicks or two tabs editing the same root can't clobber each other. The
-  // parent's SSE-driven refresh then propagates the updated roots back down.
-  // Errors are surfaced inline via pinError rather than throwing to a toast —
-  // pinning is a small, local affordance and a transient toast would be jarring.
-  const togglePin = useCallback(async () => {
+  // Toggle pin for any folder in the active root (current directory or a row
+  // subfolder). Uses single-item atomic deltas (pin_add / pin_remove) instead
+  // of sending the whole array, so rapid clicks or two tabs editing the same
+  // root can't clobber each other.
+  const togglePinForPath = useCallback(async (targetPath: string) => {
     if (!activeRootObj || pinBusy) return;
     setPinBusy(true);
     setPinError(null);
     try {
-      const norm = normalizePinPath(currentPath);
-      const patch = currentPinned ? { pin_remove: norm } : { pin_add: norm };
+      const norm = normalizePinPath(targetPath);
+      const patch = pinnedPathSet.has(norm) ? { pin_remove: norm } : { pin_add: norm };
       await api.patchRoot(agentId, activeRootObj.name, patch);
       onRootsChange?.();
     } catch (e: any) {
@@ -301,7 +392,9 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
     } finally {
       setPinBusy(false);
     }
-  }, [activeRootObj, currentPath, currentPinned, agentId, pinBusy, onRootsChange]);
+  }, [activeRootObj, pinnedPathSet, agentId, pinBusy, onRootsChange]);
+
+  const togglePin = useCallback(() => togglePinForPath(currentPath), [togglePinForPath, currentPath]);
 
   // Close the root dropdown when clicking outside it or pressing Escape.
   // The panel is anchored to the trigger via the shared `rootRef` wrapper.
@@ -314,7 +407,7 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
       setRootOpen(false);
       setHoveredRoot(null);
     };
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: Event) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         close();
       }
@@ -322,9 +415,11 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close();
     };
+    document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
     return () => {
+      document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
@@ -560,10 +655,116 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
     isMobile,
     rows: layoutRows,
     hasRows: rows.length > 0,
-    extraHoverActions: onAddToCollection ? 1 : 0,
+    // Desktop hover shows [+ or Pin] + [Copy] + [⋯] (2 extra buttons besides Copy).
+    extraHoverActions: 2,
+    showMenuColumn,
     // Header is a sibling above containerRef — pass bodyRef so we do not
     // incorrectly subtract FILE_LIST_COL_HEADER_HEIGHT from the list height.
   }, containerRef);
+
+  const rowMenuActions = useMemo<FileRowMenuAction[]>(() => {
+    if (!rowMenu) return [];
+    const actions: FileRowMenuAction[] = [
+      {
+        kind: 'button',
+        id: 'copy-path',
+        label: rowMenuCopied ? 'Copied full path' : 'Copy full path',
+        icon: rowMenuCopied
+          ? <IconCheck style={{ width: 15, height: 15 }} />
+          : <IconClipboard style={{ width: 15, height: 15 }} />,
+        success: rowMenuCopied,
+        onSelect: () => {
+          const session = rowMenuSessionRef.current;
+          setRowMenuError(null);
+          void copyToClipboard(rowMenu.fullPath, `row-menu-${rowMenu.index}`).then((ok) => {
+            if (rowMenuSessionRef.current !== session) return;
+            if (!ok) {
+              setRowMenuError('Could not copy path to clipboard.');
+              return;
+            }
+            setRowMenuCopied(true);
+            rowMenuCloseTimerRef.current = window.setTimeout(closeRowMenu, 450);
+          });
+        },
+      },
+    ];
+
+    if (rowMenu.entry.entry_type === 'file' && !rowMenu.entry.denied && selectedRoot) {
+      if (onAddToCollection) {
+        actions.push({
+          kind: 'button',
+          id: 'add-collection',
+          label: 'Add to collection',
+          icon: <IconCollection style={{ width: 15, height: 15 }} />,
+          onSelect: () => {
+            let point = rowMenu.point ?? null;
+            if (!point && rowMenu.anchorEl && rowMenu.anchorEl.isConnected) {
+              const r = rowMenu.anchorEl.getBoundingClientRect();
+              point = { x: r.left, y: r.bottom };
+            }
+            const rel = rowMenu.relPath;
+            const root = selectedRoot;
+            closeRowMenu();
+            onAddToCollection(root, rel, null, point);
+          },
+        });
+      }
+      actions.push({
+        kind: 'download',
+        id: 'download',
+        label: 'Download',
+        icon: <IconDownload style={{ width: 15, height: 15 }} />,
+        agentId,
+        root: selectedRoot,
+        path: rowMenu.relPath,
+        onAfterClick: closeRowMenu,
+      });
+    }
+
+    if (rowMenu.entry.entry_type === 'directory' && !rowMenu.entry.denied && activeRootObj) {
+      const norm = normalizePinPath(rowMenu.relPath);
+      const isPinned = activeRootObj.pinned_folders.some((p) => normalizePinPath(p) === norm);
+      actions.push({
+        kind: 'button',
+        id: 'pin-folder',
+        label: rowMenuPinBusy
+          ? (isPinned ? 'Unpinning…' : 'Pinning…')
+          : (isPinned ? 'Unpin from sidebar' : 'Pin to sidebar'),
+        icon: <IconPin style={{ width: 15, height: 15 }} />,
+        active: isPinned,
+        disabled: rowMenuPinBusy,
+        onSelect: () => {
+          const session = rowMenuSessionRef.current;
+          setRowMenuPinBusy(true);
+          setRowMenuError(null);
+          const patch = isPinned ? { pin_remove: norm } : { pin_add: norm };
+          void api.patchRoot(agentId, activeRootObj.name, patch)
+            .then(() => {
+              onRootsChange?.();
+              if (rowMenuSessionRef.current === session) closeRowMenu();
+            })
+            .catch((e: unknown) => {
+              if (rowMenuSessionRef.current !== session) return;
+              setRowMenuError(friendlyMessage(e));
+              setRowMenuPinBusy(false);
+            });
+        },
+      });
+    }
+
+    return actions;
+  }, [
+    rowMenu,
+    rowMenuCopied,
+    rowMenuPinBusy,
+    copyToClipboard,
+    closeRowMenu,
+    selectedRoot,
+    onAddToCollection,
+    agentId,
+    activeRootObj,
+    onRootsChange,
+  ]);
 
   const rowItemData = useMemo(
     () => ({
@@ -583,8 +784,14 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
       gridTemplateColumns,
       hoverNamePad,
       showSizeColumn: layoutShowSize,
+      showMenuColumn,
+      activeMenuRelPath: rowMenu?.relPath ?? null,
+      onOpenRowMenu: handleOpenRowMenu,
       selectedRoot,
       onAddToCollection,
+      pinnedPathSet,
+      pinBusy,
+      onToggleRowPin: activeRootObj ? togglePinForPath : undefined,
     }),
     [
       rows,
@@ -602,8 +809,15 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
       gridTemplateColumns,
       hoverNamePad,
       layoutShowSize,
+      showMenuColumn,
+      rowMenu?.relPath,
+      handleOpenRowMenu,
       selectedRoot,
       onAddToCollection,
+      pinnedPathSet,
+      pinBusy,
+      activeRootObj,
+      togglePinForPath,
     ],
   );
   return (
@@ -654,7 +868,7 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
               role="listbox"
               // Clear hover when the pointer leaves the whole panel (not per
               // row — same rule as the preview tab-jump listbox).
-              onMouseLeave={() => setHoveredRoot(null)}
+              onPointerLeave={(e) => { if (e.pointerType === 'mouse') setHoveredRoot(null); }}
             >
               {enabledRoots.map((r) => {
                 const isSel = r.name === selectedRoot;
@@ -666,7 +880,7 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
                     role="option"
                     aria-selected={isSel}
                     style={menuListItemStyle({ selected: isSel, hovered: isHovered })}
-                    onMouseEnter={() => setHoveredRoot(r.name)}
+                    onPointerEnter={(e) => { if (e.pointerType === 'mouse') setHoveredRoot(r.name); }}
                     onClick={() => {
                       // Switching roots: the parent restores the target root's
                       // remembered path (it owns the path-memory map). We just
@@ -982,6 +1196,7 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
                 Size{sortIndicator('size')}
               </span>
             )}
+            {showMenuColumn && <span style={fileListStyles.colMenu} />}
           </div>
 
           <div ref={containerRef} style={styles.listContainer}>
@@ -1032,6 +1247,18 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
           </div>
         </div>
       </div>
+      {rowMenu && rowMenuActions.length > 0 && (
+        <FileRowActionMenu
+          entry={rowMenu.entry}
+          fullPath={rowMenu.fullPath}
+          isMobile={isMobile}
+          anchorEl={rowMenu.anchorEl}
+          anchorPoint={rowMenu.point}
+          actions={rowMenuActions}
+          error={rowMenuError}
+          onClose={closeRowMenu}
+        />
+      )}
     </div>
   );
 }
@@ -1117,7 +1344,7 @@ const styles: Record<string, React.CSSProperties> = {
   refreshBtn: {
     padding: 0, borderRadius: radius.md, border: `1px solid ${c.border}`,
     background: 'transparent', color: c.textSecondary, cursor: 'pointer',
-    fontSize: 16, lineHeight: 1, transition: 'all 0.15s',
+    fontSize: 16, lineHeight: 1, transition: 'background 0.15s, border-color 0.15s, color 0.15s',
     width: 34, height: 28, flexShrink: 0, boxSizing: 'border-box',
     display: 'flex', alignItems: 'center', justifyContent: 'center',
   },
@@ -1158,7 +1385,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 16, lineHeight: 1, width: 34, height: 28,
     display: 'flex', alignItems: 'center', justifyContent: 'center',
     boxSizing: 'border-box', flexShrink: 0,
-    transition: 'all 0.15s',
+    transition: 'background 0.15s, border-color 0.15s, color 0.15s',
   },
   filterBtnActive: {
     padding: '4px 10px', borderRadius: radius.md, border: `1px solid ${c.accent}`,
@@ -1166,7 +1393,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 16, lineHeight: 1, width: 34, height: 28,
     display: 'flex', alignItems: 'center', justifyContent: 'center',
     boxSizing: 'border-box', flexShrink: 0,
-    transition: 'all 0.15s',
+    transition: 'background 0.15s, border-color 0.15s, color 0.15s',
   },
   // Pin toggle button: matches the align/font/copy box model. Idle = neutral
   // outline with a hollow pin; active (pinned) = accent border + accentBg with
@@ -1177,7 +1404,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 16, lineHeight: 1, width: 34, height: 28,
     display: 'flex', alignItems: 'center', justifyContent: 'center',
     boxSizing: 'border-box', flexShrink: 0,
-    transition: 'all 0.15s',
+    transition: 'background 0.15s, border-color 0.15s, color 0.15s',
   },
   pinBtnActive: {
     padding: '4px 10px', borderRadius: radius.md, border: `1px solid ${c.accent}`,
@@ -1185,7 +1412,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 16, lineHeight: 1, width: 34, height: 28,
     display: 'flex', alignItems: 'center', justifyContent: 'center',
     boxSizing: 'border-box', flexShrink: 0,
-    transition: 'all 0.15s',
+    transition: 'background 0.15s, border-color 0.15s, color 0.15s',
   },
   // Inline pin error: shown just below the toolbar when a pin/unpin was
   // rejected (legacy agent, vanished folder, etc.). Dismissible so it doesn't
@@ -1213,7 +1440,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 16, lineHeight: 1, width: 34, height: 28,
     display: 'flex', alignItems: 'center', justifyContent: 'center',
     boxSizing: 'border-box', flexShrink: 0,
-    transition: 'all 0.15s',
+    transition: 'background 0.15s, border-color 0.15s, color 0.15s',
     // Note: the disabled visual (dimmed + not-allowed) is applied via inline
     // style override in the JSX — React inline styles can't express :disabled.
   },
@@ -1276,6 +1503,7 @@ const styles: Record<string, React.CSSProperties> = {
     alignItems: 'stretch',
     background: 'transparent',
     zIndex: 1,
+    touchAction: 'none',
   },
   splitterBar: {
     width: 2,
@@ -1333,7 +1561,7 @@ const styles: Record<string, React.CSSProperties> = {
   retryBtn: {
     padding: '6px 16px', borderRadius: radius.md, border: `1px solid ${c.border}`,
     background: 'transparent', color: c.textSecondary, cursor: 'pointer', fontSize: 13,
-    transition: 'all 0.15s',
+    transition: 'background 0.15s, border-color 0.15s, color 0.15s',
   },
   entry: {
     display: 'flex', alignItems: 'center', gap: 8,
@@ -1389,7 +1617,7 @@ const styles: Record<string, React.CSSProperties> = {
   loadMoreBtn: {
     padding: '6px 24px', borderRadius: radius.md, border: `1px solid ${c.border}`,
     background: 'transparent', color: c.textSecondary, cursor: 'pointer', fontSize: 13,
-    transition: 'all 0.15s',
+    transition: 'background 0.15s, border-color 0.15s, color 0.15s',
   },
 };
 
@@ -1410,8 +1638,25 @@ interface RowItemData {
   gridTemplateColumns: string;
   hoverNamePad: number;
   showSizeColumn: boolean;
+  showMenuColumn: boolean;
+  activeMenuRelPath: string | null;
+  onOpenRowMenu: (
+    index: number,
+    entry: api.FsEntry,
+    fullPath: string,
+    relPath: string,
+    trigger: RowMenuTrigger,
+  ) => void;
   selectedRoot: string | null;
-  onAddToCollection?: (root: string, path: string, anchor: HTMLElement) => void;
+  onAddToCollection?: (
+    root: string,
+    path: string,
+    anchor?: HTMLElement | null,
+    point?: { x: number; y: number } | null,
+  ) => void;
+  pinnedPathSet: Set<string>;
+  pinBusy: boolean;
+  onToggleRowPin?: (relPath: string) => void;
 }
 
 // Module-level row component so react-window does not treat it as a fresh
@@ -1435,8 +1680,14 @@ const Row = ({ index, style, data }: ListChildComponentProps<RowItemData>) => {
     gridTemplateColumns,
     hoverNamePad,
     showSizeColumn,
+    showMenuColumn,
+    activeMenuRelPath,
+    onOpenRowMenu,
     selectedRoot,
     onAddToCollection,
+    pinnedPathSet,
+    pinBusy,
+    onToggleRowPin,
   } = data;
   const entry = rows[index];
   const isBack = entry === null;
@@ -1453,8 +1704,8 @@ const Row = ({ index, style, data }: ListChildComponentProps<RowItemData>) => {
           ...(isHovered ? fileListStyles.entryHover : {}),
         }}
         onClick={() => onNavigateUp()}
-        onMouseEnter={() => setHoveredIdx(index)}
-        onMouseLeave={() => setHoveredIdx(null)}
+        onPointerEnter={(e) => { if (e.pointerType === 'mouse') setHoveredIdx(index); }}
+        onPointerLeave={(e) => { if (e.pointerType === 'mouse') setHoveredIdx(null); }}
       >
         <span style={fileListStyles.icon}><IconUpDir /></span>
         <div style={{ ...fileListStyles.entryNameCell, gridColumn: '2 / -1' }}>
@@ -1464,14 +1715,18 @@ const Row = ({ index, style, data }: ListChildComponentProps<RowItemData>) => {
     );
   }
 
-  const sep = currentPath === '/' ? '' : '/';
+  const sep = fullAddress.endsWith('/') ? '' : '/';
+  const entryFullPath = fullAddress + sep + displayEntry!.name;
+  const entryRelPath = currentPath === '/' ? `/${displayEntry!.name}` : `${currentPath}/${displayEntry!.name}`;
+  const isPinnedFolder = displayEntry!.entry_type === 'directory'
+    && pinnedPathSet.has(normalizePinPath(entryRelPath));
   return (
     <FileEntryListRow
       style={style}
       index={index}
       row={{
         entry: displayEntry!,
-        fullPath: fullAddress + sep + displayEntry!.name,
+        fullPath: entryFullPath,
       }}
       isHovered={isHovered}
       onMouseEnter={() => setHoveredIdx(index)}
@@ -1483,31 +1738,53 @@ const Row = ({ index, style, data }: ListChildComponentProps<RowItemData>) => {
       nowMs={nowMs}
       showRootColumn={false}
       showSizeColumn={showSizeColumn}
+      showMenuColumn={showMenuColumn}
+      showHoverMenuButton={!showMenuColumn}
+      menuActive={activeMenuRelPath === entryRelPath}
+      onOpenRowMenu={(trigger) => onOpenRowMenu(index, displayEntry!, entryFullPath, entryRelPath, trigger)}
       copiedPath={copiedPath}
       copyToClipboard={copyToClipboard}
       nameAlignRight={nameAlignRight}
       fileNameSerif={fileNameSerif}
       renderNameHoverActions={
-        onAddToCollection && selectedRoot
-        && displayEntry!.entry_type === 'file' && !displayEntry!.denied
-          ? () => (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                const filePath = currentPath === '/'
-                  ? `/${displayEntry!.name}`
-                  : `${currentPath}/${displayEntry!.name}`;
-                onAddToCollection(selectedRoot, filePath, e.currentTarget);
-              }}
-              style={styles.copyNameBtn}
-              title="Add to collection"
-            >
-              <svg style={{ display: 'block' }} width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/>
-              </svg>
-            </button>
-          )
+        !displayEntry!.denied && selectedRoot
+          ? displayEntry!.entry_type === 'file' && onAddToCollection
+            ? () => (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAddToCollection(selectedRoot, entryRelPath, e.currentTarget);
+                }}
+                style={fileListStyles.copyNameBtn}
+                title="Add to collection"
+              >
+                <svg style={{ display: 'block' }} width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/>
+                </svg>
+              </button>
+            )
+            : displayEntry!.entry_type === 'directory' && onToggleRowPin
+              ? () => (
+                <button
+                  type="button"
+                  disabled={pinBusy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleRowPin(entryRelPath);
+                  }}
+                  style={{
+                    ...fileListStyles.copyNameBtn,
+                    ...(isPinnedFolder ? { color: c.accent, background: c.accentBg } : null),
+                  }}
+                  title={isPinnedFolder ? 'Unpin folder' : 'Pin folder to sidebar'}
+                  aria-label={isPinnedFolder ? `Unpin ${displayEntry!.name}` : `Pin ${displayEntry!.name}`}
+                  aria-pressed={isPinnedFolder}
+                >
+                  <IconPin style={{ width: 14, height: 14 }} />
+                </button>
+              )
+              : undefined
           : undefined
       }
     />

@@ -151,4 +151,20 @@ describe('AddressBar', () => {
     await key('Enter');
     expect(navigate).toHaveBeenCalledWith('r', '/unavailable/child');
   });
+
+  it('selects a suggestion on click and cancels edit mode via the close button', () => {
+    mount([entry('Docs'), entry('Downloads')]);
+    type('/do');
+    const suggestion = [...host.querySelectorAll('div')].find(el => el.textContent === 'Downloads')!;
+    expect(suggestion).toBeDefined();
+    act(() => { suggestion.click(); });
+    expect(navigate).toHaveBeenCalledWith('r', '/Downloads');
+    expect(input()).toBeNull();
+
+    act(() => { host.querySelector<HTMLElement>('[role="button"]')!.click(); });
+    expect(input()).not.toBeNull();
+    const cancelBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Cancel editing path"]')!;
+    act(() => { cancelBtn.click(); });
+    expect(input()).toBeNull();
+  });
 });

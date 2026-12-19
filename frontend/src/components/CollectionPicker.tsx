@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentInfo, CollectionInfo } from '../api/client';
 import * as api from '../api/client';
-import { c, font, menuList, menuListItemStyle, menuListSubStyle } from '../theme';
-import { IconClose } from './icons';
+import { useIsMobile } from '../state/useIsMobile';
+import { c, font, menuList, menuListItemStyle, menuListSubStyle, radius, shadow } from '../theme';
+import { IconCheck, IconClose } from './icons';
 
 interface TargetFile {
   root: string;
@@ -12,7 +13,8 @@ interface TargetFile {
 interface Props {
   agent: AgentInfo;
   target: TargetFile;
-  anchorEl: HTMLElement;
+  anchorEl?: HTMLElement | null;
+  anchorPoint?: { x: number; y: number } | null;
   onClose: () => void;
   onChanged: () => void;
 }
@@ -26,7 +28,8 @@ type PanelPos = {
 
 const PANEL_WIDTH = 280;
 
-export function CollectionPicker({ agent, target, anchorEl, onClose, onChanged }: Props) {
+export function CollectionPicker({ agent, target, anchorEl, anchorPoint, onClose, onChanged }: Props) {
+  const isMobile = useIsMobile();
   const panelRef = useRef<HTMLDivElement>(null);
 
   const [panelPos, setPanelPos] = useState<PanelPos | null>(null);
@@ -39,16 +42,29 @@ export function CollectionPicker({ agent, target, anchorEl, onClose, onChanged }
   const collections = agent.collections ?? [];
 
   const placePanel = useCallback(() => {
-    // Virtualized lists unmount rows once they leave the viewport. Never keep
-    // a picker positioned against a detached button (its rect collapses to
-    // zero and the panel would jump to a viewport corner).
-    if (!anchorEl.isConnected) {
-      onClose();
-      return;
-    }
-    const rect = anchorEl.getBoundingClientRect();
+    if (isMobile) return;
     const gap = 4;
     const margin = 8;
+
+    let rect: { top: number; bottom: number; left: number };
+    if (anchorEl != null) {
+      // Virtualized lists unmount rows once they leave the viewport. Never keep
+      // a picker positioned against a detached button (its rect collapses to
+      // zero and the panel would jump to a viewport corner).
+      if (!anchorEl.isConnected) {
+        onClose();
+        return;
+      }
+      rect = anchorEl.getBoundingClientRect();
+    } else if (anchorPoint) {
+      rect = { top: anchorPoint.y, bottom: anchorPoint.y, left: anchorPoint.x };
+    } else {
+      const top = Math.max(margin, Math.round((window.innerHeight - 320) / 2));
+      const left = Math.max(margin, Math.round((window.innerWidth - PANEL_WIDTH) / 2));
+      setPanelPos({ top, left, maxHeight: Math.max(160, Math.min(360, window.innerHeight - margin * 2)) });
+      return;
+    }
+
     const spaceBelow = window.innerHeight - rect.bottom - margin;
     const spaceAbove = rect.top - margin;
     // Prefer below when there is room; otherwise flip above. When flipping,
@@ -84,9 +100,10 @@ export function CollectionPicker({ agent, target, anchorEl, onClose, onChanged }
       }
       return next;
     });
-  }, [anchorEl, onClose]);
+  }, [isMobile, anchorEl, anchorPoint, onClose]);
 
   useEffect(() => {
+    if (isMobile) return;
     placePanel();
     const onReposition = () => placePanel();
     const onScroll = (event: Event) => {
@@ -102,13 +119,13 @@ export function CollectionPicker({ agent, target, anchorEl, onClose, onChanged }
       window.removeEventListener('resize', onReposition);
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [placePanel]);
+  }, [isMobile, placePanel]);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
       const t = event.target as Node | null;
       if (panelRef.current && t && panelRef.current.contains(t)) return;
-      if (t && anchorEl.contains(t)) return;
+      if (anchorEl && t && anchorEl.contains(t)) return;
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -127,13 +144,13 @@ export function CollectionPicker({ agent, target, anchorEl, onClose, onChanged }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('blur', onClose);
+    if (!isMobile) window.addEventListener('blur', onClose);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('blur', onClose);
+      if (!isMobile) window.removeEventListener('blur', onClose);
     };
-  }, [anchorEl, onClose, creating]);
+  }, [isMobile, anchorEl, onClose, creating]);
 
   const addTo = async (coll: CollectionInfo) => {
     setBusy(coll.name);
@@ -174,118 +191,180 @@ export function CollectionPicker({ agent, target, anchorEl, onClose, onChanged }
     }
   };
 
-  if (!panelPos) return null;
+  if (!isMobile && !panelPos) return null;
 
   const targetLabel = `${target.root}${target.path}`;
 
   return (
-    <div
-      ref={panelRef}
-      style={{
-        ...styles.panel,
-        top: panelPos.top,
-        bottom: panelPos.bottom,
-        left: panelPos.left,
-        maxHeight: panelPos.maxHeight,
-      }}
-      role="dialog"
-      aria-label="Add to collection"
-      onMouseLeave={() => setHovered(null)}
-    >
-      <div style={styles.header}>
-        <span>Add to collection</span>
-        <button
-          type="button"
+    <>
+      {isMobile && (
+        <div
+          style={styles.backdrop}
           onClick={onClose}
-          style={styles.closeBtn}
-          aria-label="Close"
-          title="Close"
-        >
-          <IconClose />
-        </button>
-      </div>
-      <div style={styles.targetPath} title={targetLabel}>
-        {targetLabel}
-      </div>
-      {error && (
-        <div style={styles.error}>{error}</div>
+          aria-hidden
+        />
       )}
-      <div style={styles.list}>
-        {collections.length === 0 && !creating && (
-          <div style={styles.empty}>No collections yet</div>
-        )}
-        {collections.map((coll) => {
-          const already = coll.items.some(
-            (i) => i.root === target.root && i.path === target.path,
-          );
-          return (
-            <button
-              key={coll.name}
-              type="button"
-              disabled={!!busy || already}
-              style={{
-                ...menuListItemStyle({ selected: false, hovered: hovered === coll.name }),
-                opacity: already ? 0.45 : 1,
-              }}
-              onMouseEnter={() => setHovered(coll.name)}
-              onClick={() => addTo(coll)}
-            >
-              <span style={menuList.itemTitle}>
-                {busy === coll.name ? 'Adding…' : coll.name}
-                {already ? ' (added)' : ''}
-              </span>
-              <span style={menuListSubStyle(false)}>
-                {coll.items.length} item{coll.items.length === 1 ? '' : 's'}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      {creating ? (
-        <div style={styles.createRow}>
-          <input
-            autoFocus
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                createAndAdd();
+      <div
+        ref={panelRef}
+        style={
+          isMobile
+            ? styles.sheet
+            : {
+                ...styles.panel,
+                top: panelPos?.top,
+                bottom: panelPos?.bottom,
+                left: panelPos?.left,
+                maxHeight: panelPos?.maxHeight,
               }
-              if (e.key === 'Escape') {
-                e.stopPropagation();
-                e.preventDefault();
-                setCreating(false);
-                setNewName('');
-              }
-            }}
-            placeholder="Collection name"
-            style={styles.input}
-          />
+        }
+        role="dialog"
+        aria-label="Add to collection"
+        aria-modal={isMobile || undefined}
+        onPointerLeave={(e) => {
+          if (e.pointerType === 'mouse') setHovered(null);
+        }}
+      >
+        {isMobile && <div style={styles.grabber} aria-hidden />}
+        <div style={{ ...styles.header, ...(isMobile ? styles.headerMobile : null) }}>
+          <span>Add to collection</span>
           <button
             type="button"
-            disabled={!!busy || !newName.trim()}
-            onClick={createAndAdd}
-            style={styles.smallBtn}
+            onClick={onClose}
+            style={styles.closeBtn}
+            aria-label="Close"
+            title="Close"
           >
-            {busy === '__create__' ? '…' : 'Add'}
+            <IconClose />
           </button>
         </div>
-      ) : (
-        <button
-          type="button"
-          disabled={!!busy}
-          style={{ ...styles.smallBtn, ...styles.newBtn }}
-          onClick={() => setCreating(true)}
-        >
-          New collection…
-        </button>
-      )}
-    </div>
+        <div style={styles.targetPath} title={targetLabel}>
+          {targetLabel}
+        </div>
+        {error && (
+          <div style={styles.error}>{error}</div>
+        )}
+        <div style={styles.list}>
+          {collections.length === 0 && !creating && (
+            <div style={styles.empty}>No collections yet</div>
+          )}
+          {collections.map((coll) => {
+            const already = coll.items.some(
+              (i) => i.root === target.root && i.path === target.path,
+            );
+            return (
+              <button
+                key={coll.name}
+                type="button"
+                disabled={!!busy || already}
+                style={{
+                  ...menuListItemStyle({ selected: false, hovered: hovered === coll.name }),
+                  ...(isMobile ? styles.mobileItem : null),
+                  opacity: already ? 0.55 : 1,
+                }}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse') setHovered(coll.name);
+                }}
+                onClick={() => addTo(coll)}
+              >
+                <span style={styles.itemTitleRow}>
+                  <span style={menuList.itemTitle}>
+                    {busy === coll.name ? 'Adding…' : coll.name}
+                    {already ? ' (added)' : ''}
+                  </span>
+                  {already && (
+                    <span style={styles.addedCheck} aria-hidden>
+                      <IconCheck style={{ width: 13, height: 13 }} />
+                    </span>
+                  )}
+                </span>
+                <span style={menuListSubStyle(false)}>
+                  {coll.items.length} item{coll.items.length === 1 ? '' : 's'}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        {creating ? (
+          <div style={styles.createRow}>
+            <input
+              autoFocus
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  createAndAdd();
+                }
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  setCreating(false);
+                  setNewName('');
+                }
+              }}
+              placeholder="Collection name"
+              style={styles.input}
+            />
+            <button
+              type="button"
+              disabled={!!busy || !newName.trim()}
+              onClick={createAndAdd}
+              style={styles.smallBtn}
+            >
+              {busy === '__create__' ? '…' : 'Add'}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={!!busy}
+            style={{ ...styles.smallBtn, ...styles.newBtn }}
+            onClick={() => setCreating(true)}
+          >
+            New collection…
+          </button>
+        )}
+      </div>
+    </>
   );
 }
 
 const styles: Record<string, React.CSSProperties> = {
+  backdrop: {
+    position: 'fixed',
+    inset: 0,
+    zIndex: 1990,
+    background: c.bgOverlay,
+  },
+  sheet: {
+    position: 'fixed',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 2000,
+    maxWidth: 520,
+    margin: '0 auto',
+    maxHeight: 'min(75dvh, 480px)',
+    background: c.surface,
+    borderTopLeftRadius: radius.lg + 4,
+    borderTopRightRadius: radius.lg + 4,
+    boxShadow: shadow.lg,
+    display: 'flex',
+    flexDirection: 'column',
+    overflow: 'hidden',
+    fontFamily: font.sans,
+    paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+  },
+  grabber: {
+    alignSelf: 'center',
+    width: 32,
+    height: 4,
+    borderRadius: radius.pill,
+    background: c.border,
+    marginTop: 8,
+    marginBottom: 2,
+    flexShrink: 0,
+  },
   panel: {
     ...menuList.panel,
     position: 'fixed',
@@ -311,6 +390,26 @@ const styles: Record<string, React.CSSProperties> = {
     color: c.textMuted,
     letterSpacing: '0.02em',
     textTransform: 'uppercase',
+  },
+  headerMobile: {
+    padding: '6px 10px 4px 14px',
+  },
+  mobileItem: {
+    padding: '8px 10px',
+  },
+  itemTitleRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    width: '100%',
+    minWidth: 0,
+  },
+  addedCheck: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    color: c.accent,
+    flexShrink: 0,
   },
   closeBtn: {
     display: 'inline-flex',

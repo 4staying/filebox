@@ -11,6 +11,8 @@ import { PreviewWorkspace } from './PreviewWorkspace';
 import { WorkspaceSplit } from './WorkspaceSplit';
 import { FileEntryList, type FileEntryListRowModel } from './FileEntryList';
 import { fileListStyles, sortFileListRows, type FileListSortKey } from './fileListShared';
+import type { FileRowMenuAction } from './FileRowActionMenu';
+import { IconCheck, IconClipboard, IconFolder, IconTrash } from './icons';
 import type { PreviewControls } from '../state/previewTabs';
 import { useIsMobile } from '../state/useIsMobile';
 
@@ -439,6 +441,47 @@ export function CollectionsView({
     [handleOpenInFilesRow, handleRemoveRow],
   );
 
+  const getRowMenuActions = useCallback(
+    (
+      row: FileEntryListRowModel,
+      ctx: { copyPath: () => void; copied: boolean; close: () => void },
+    ): FileRowMenuAction[] => [
+      {
+        kind: 'button',
+        id: 'open-in-files',
+        label: 'Open in Files',
+        icon: <IconFolder style={{ width: 15, height: 15 }} />,
+        onSelect: () => {
+          ctx.close();
+          handleOpenInFilesRow(row);
+        },
+      },
+      {
+        kind: 'button',
+        id: 'copy-path',
+        label: ctx.copied ? 'Copied full path' : 'Copy full path',
+        icon: ctx.copied
+          ? <IconCheck style={{ width: 15, height: 15 }} />
+          : <IconClipboard style={{ width: 15, height: 15 }} />,
+        success: ctx.copied,
+        onSelect: ctx.copyPath,
+      },
+      {
+        kind: 'button',
+        id: 'remove',
+        label: 'Remove from collection',
+        icon: <IconTrash style={{ width: 15, height: 15 }} />,
+        danger: true,
+        disabled: busy,
+        onSelect: () => {
+          ctx.close();
+          handleRemoveRow(row);
+        },
+      },
+    ],
+    [busy, handleOpenInFilesRow, handleRemoveRow],
+  );
+
   // ← → flip through collection files (same affordance as Files directory nav).
   useEffect(() => {
     if (isMobile || hidePreview || !activeTab || activeTab.agentId !== agent.id) return;
@@ -550,6 +593,7 @@ export function CollectionsView({
               emptyMessage="Empty — add from Files."
               onRowClick={(row) => handleSelectRow(row)}
               renderNameHoverActions={renderNameHoverActions}
+              getRowMenuActions={getRowMenuActions}
               allowHoverActionsWhenBlocked
             />
           )}

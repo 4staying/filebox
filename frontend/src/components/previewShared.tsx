@@ -626,7 +626,7 @@ export const styles: Record<string, React.CSSProperties> = {
   toolbarBtn: {
     padding: '4px 10px', borderRadius: radius.sm, border: `1px solid ${c.border}`,
     background: 'transparent', color: c.textSecondary, cursor: 'pointer',
-    fontSize: 12, lineHeight: 1, transition: 'all 0.15s',
+    fontSize: 12, lineHeight: 1, transition: 'background 0.15s, border-color 0.15s, color 0.15s',
   },
   toolbarPath: {
     flex: 1, textAlign: 'right', color: c.textMuted, fontSize: 11,
@@ -660,7 +660,7 @@ export const styles: Record<string, React.CSSProperties> = {
   toolBtn: {
     padding: '3px 10px', borderRadius: radius.sm, border: `1px solid ${c.border}`,
     background: 'transparent', color: c.textSecondary, cursor: 'pointer',
-    fontSize: 11, lineHeight: 1, transition: 'all 0.15s',
+    fontSize: 11, lineHeight: 1, transition: 'background 0.15s, border-color 0.15s, color 0.15s',
   },
   toolBtnCopied: {
     padding: '3px 10px', borderRadius: radius.sm, border: `1px solid ${c.success}`,
@@ -683,7 +683,7 @@ export const styles: Record<string, React.CSSProperties> = {
   imgToolBtn: {
     padding: '4px 10px', borderRadius: radius.pill, border: 'none',
     background: 'transparent', color: c.textSecondary, cursor: 'pointer',
-    fontSize: 12, lineHeight: 1, minWidth: 28, transition: 'all 0.15s',
+    fontSize: 12, lineHeight: 1, minWidth: 28, transition: 'background 0.15s, border-color 0.15s, color 0.15s',
   },
   imgZoomLabel: {
     color: c.text, fontSize: 11, fontFamily: font.mono,
@@ -745,7 +745,7 @@ export const styles: Record<string, React.CSSProperties> = {
   retryBtn: {
     padding: '6px 16px', borderRadius: radius.md, border: `1px solid ${c.accent}`,
     background: 'transparent', color: c.accent, cursor: 'pointer', fontSize: 13,
-    fontWeight: 500, transition: 'all 0.15s',
+    fontWeight: 500, transition: 'background 0.15s, border-color 0.15s, color 0.15s',
   },
   // Loading overlay styles
   overlay: {
@@ -778,6 +778,6 @@ export const styles: Record<string, React.CSSProperties> = {
     padding: '6px 20px', borderRadius: radius.md,
     border: `1px solid ${c.border}`, background: 'transparent',
     color: c.textSecondary, cursor: 'pointer', fontSize: 13,
-    transition: 'all 0.15s',
+    transition: 'background 0.15s, border-color 0.15s, color 0.15s',
   },
 };

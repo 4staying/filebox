@@ -11,8 +11,10 @@ import * as api from '../api/client';
 import type { FsEntry, RootInfo } from '../api/client';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
+import { useIsCoarsePointer } from '../state/useTouchDevice';
 import { c, font, radius } from '../theme';
 import { formatDate, formatSize, getEntryIcon, IconFolder } from './fileListShared';
+import { FileRowActionMenu, type FileRowMenuAction } from './FileRowActionMenu';
 import {
   isSameOrDescendant, nodeKey, normalizePinPath, parentPath, splitNodeKey,
   type DirectoryState, type ExplorerIndex, type ExplorerRow, type ExplorerSortKey,
@@ -22,8 +24,18 @@ import { useExplorerExpansion } from './useExplorerExpansion';
 import { useExplorerViewport } from './useExplorerViewport';
 import { useExplorerNavigation } from './useExplorerNavigation';
 import { ExplorerTrail, OpenFolder, type ExplorerLayout } from './ExplorerTrail';
-import { IconPin } from './icons';
+import {
+  IconCheck,
+  IconClipboard,
+  IconCollection,
+  IconDownload,
+  IconMoreVertical,
+  IconPin,
+} from './icons';
 import { FileDownloadLink } from './FileDownloadLink';
+
+const LONG_PRESS_MS = 450;
+const LONG_PRESS_MOVE_SLOP = 8;
 
 interface Props {
   agentId: string;
@@ -44,7 +56,12 @@ interface Props {
    *  fallback). Mirrors the navRequest nonce pattern. */
   locateRequest?: { nonce: number } | null;
   onFileSelect: (root: string, path: string, entry: FsEntry) => void;
-  onAddToCollection?: (root: string, path: string, anchor: HTMLElement) => void;
+  onAddToCollection?: (
+    root: string,
+    path: string,
+    anchor?: HTMLElement | null,
+    point?: { x: number; y: number } | null,
+  ) => void;
   onRootsChange?: () => void | Promise<void>;
 }
 
@@ -77,6 +94,8 @@ function AgentExplorer({
   onRootsChange,
 }: Props) {
   const isMobile = useIsMobile();
+  const isCoarsePointer = useIsCoarsePointer();
+  const useRowMenuButton = isMobile || isCoarsePointer;
   const rowHeight = isMobile ? 38 : 30;
   const rootsSignature = JSON.stringify(roots.map((root) => [
     root.name,
@@ -117,9 +136,55 @@ function AgentExplorer({
   const pinQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
   const mountedRef = useRef(true);
   const noticeTimerRef = useRef<number | null>(null);
+  const [rowMenu, setRowMenu] = useState<{
+    row: Extract<ExplorerRow, { kind: 'node' }>;
+    anchorEl?: HTMLElement | null;
+    point?: { x: number; y: number };
+  } | null>(null);
+  const [rowMenuCopied, setRowMenuCopied] = useState(false);
+  const [rowMenuError, setRowMenuError] = useState<string | null>(null);
+  const rowMenuCloseTimerRef = useRef<number | null>(null);
+  const rowMenuSessionRef = useRef(0);
   const currentKey = currentDir ? nodeKey(currentDir.root, currentDir.path) : null;
   const locateNonce = locateRequest?.nonce ?? null;
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
+
+  const closeRowMenu = useCallback(() => {
+    rowMenuSessionRef.current += 1;
+    if (rowMenuCloseTimerRef.current !== null) {
+      window.clearTimeout(rowMenuCloseTimerRef.current);
+      rowMenuCloseTimerRef.current = null;
+    }
+    setRowMenu(null);
+    setRowMenuCopied(false);
+    setRowMenuError(null);
+  }, []);
+
+  const openRowMenu = useCallback(
+    (
+      row: Extract<ExplorerRow, { kind: 'node' }>,
+      trigger: { anchorEl?: HTMLElement | null; point?: { x: number; y: number } },
+    ) => {
+      if (rowMenuCloseTimerRef.current !== null) {
+        window.clearTimeout(rowMenuCloseTimerRef.current);
+        rowMenuCloseTimerRef.current = null;
+      }
+      rowMenuSessionRef.current += 1;
+      setRowMenuCopied(false);
+      setRowMenuError(null);
+      setRowMenu((prev) => {
+        if (prev && trigger.anchorEl && prev.anchorEl === trigger.anchorEl) {
+          return null;
+        }
+        return { row, anchorEl: trigger.anchorEl, point: trigger.point };
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!active) closeRowMenu();
+  }, [active, closeRowMenu]);
   useEffect(() => {
     try {
       localStorage.setItem(EXPLORER_SORT_KEY_STORAGE, sortBy);
@@ -376,9 +441,101 @@ function AgentExplorer({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      rowMenuSessionRef.current += 1;
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+      if (rowMenuCloseTimerRef.current !== null) window.clearTimeout(rowMenuCloseTimerRef.current);
     };
   }, []);
+
+  const rowMenuActions = useMemo<FileRowMenuAction[]>(() => {
+    if (!rowMenu) return [];
+    const target = rowMenu.row;
+    const actions: FileRowMenuAction[] = [
+      {
+        kind: 'button',
+        id: 'copy-path',
+        label: rowMenuCopied ? 'Copied full path' : 'Copy full path',
+        icon: rowMenuCopied
+          ? <IconCheck style={{ width: 15, height: 15 }} />
+          : <IconClipboard style={{ width: 15, height: 15 }} />,
+        success: rowMenuCopied,
+        onSelect: () => {
+          const session = rowMenuSessionRef.current;
+          setRowMenuError(null);
+          void copyToClipboard(target.fullPath, `explorer-menu-${target.id}`).then((ok) => {
+            if (rowMenuSessionRef.current !== session) return;
+            if (!ok) {
+              setRowMenuError('Could not copy path to clipboard.');
+              return;
+            }
+            setRowMenuCopied(true);
+            rowMenuCloseTimerRef.current = window.setTimeout(closeRowMenu, 450);
+          });
+        },
+      },
+    ];
+
+    if (target.entry?.entry_type === 'file' && !target.denied) {
+      if (onAddToCollection) {
+        actions.push({
+          kind: 'button',
+          id: 'add-collection',
+          label: 'Add to collection',
+          icon: <IconCollection style={{ width: 15, height: 15 }} />,
+          onSelect: () => {
+            let point = rowMenu.point ?? null;
+            if (!point && rowMenu.anchorEl && rowMenu.anchorEl.isConnected) {
+              const r = rowMenu.anchorEl.getBoundingClientRect();
+              point = { x: r.left, y: r.bottom };
+            }
+            closeRowMenu();
+            onAddToCollection(target.root, target.path, null, point);
+          },
+        });
+      }
+      actions.push({
+        kind: 'download',
+        id: 'download',
+        label: 'Download',
+        icon: <IconDownload style={{ width: 15, height: 15 }} />,
+        agentId,
+        root: target.root,
+        path: target.path,
+        onAfterClick: closeRowMenu,
+      });
+    }
+
+    if (target.isDirectory && !target.denied) {
+      const pinned = pinnedIds.has(target.id);
+      const pinBusy = pinBusyIds.has(target.id);
+      actions.push({
+        kind: 'button',
+        id: 'pin-folder',
+        label: pinBusy
+          ? (pinned ? 'Unpinning…' : 'Pinning…')
+          : (pinned ? 'Unpin from sidebar' : 'Pin to sidebar'),
+        icon: <IconPin style={{ width: 15, height: 15 }} />,
+        active: pinned,
+        disabled: pinBusy,
+        onSelect: () => {
+          closeRowMenu();
+          void handlePin(target);
+        },
+      });
+    }
+
+    return actions;
+  }, [
+    rowMenu,
+    rowMenuCopied,
+    copyToClipboard,
+    closeRowMenu,
+    onAddToCollection,
+    agentId,
+    pinnedIds,
+    pinBusyIds,
+    handlePin,
+  ]);
 
   const rowData = useMemo<ExplorerRowData>(() => ({
     agentId,
@@ -387,6 +544,8 @@ function AgentExplorer({
     layout,
     selectedId,
     isMobile,
+    useRowMenuButton,
+    activeMenuId: rowMenu?.row.id ?? null,
     copiedPath,
     pinnedIds,
     pinBusyIds,
@@ -397,6 +556,7 @@ function AgentExplorer({
     onCopy: handleCopy,
     onPin: handlePin,
     onAddToCollection,
+    onOpenRowMenu: openRowMenu,
   }), [
     activateNode,
     agentId,
@@ -405,7 +565,10 @@ function AgentExplorer({
     handleCopy,
     handlePin,
     isMobile,
+    useRowMenuButton,
+    rowMenu?.row.id,
     onAddToCollection,
+    openRowMenu,
     pinnedIds,
     pinBusyIds,
     nodes,
@@ -536,6 +699,24 @@ function AgentExplorer({
           </FixedSizeList>
         )}
       </div>
+      {rowMenu && rowMenuActions.length > 0 && (
+        <FileRowActionMenu
+          entry={rowMenu.row.entry ?? {
+            name: rowMenu.row.label,
+            entry_type: rowMenu.row.isDirectory ? 'directory' : 'file',
+            size: null,
+            modified: null,
+            denied: rowMenu.row.denied,
+          }}
+          fullPath={rowMenu.row.fullPath}
+          isMobile={isMobile}
+          anchorEl={rowMenu.anchorEl}
+          anchorPoint={rowMenu.point}
+          actions={rowMenuActions}
+          error={rowMenuError}
+          onClose={closeRowMenu}
+        />
+      )}
     </div>
   );
 }
@@ -547,6 +728,8 @@ interface ExplorerRowData {
   layout: ExplorerLayout;
   selectedId: string | null;
   isMobile: boolean;
+  useRowMenuButton: boolean;
+  activeMenuId: string | null;
   copiedPath: string | null;
   pinnedIds: Set<string>;
   pinBusyIds: Set<string>;
@@ -556,7 +739,16 @@ interface ExplorerRowData {
   onLoadMore: (root: string, path: string) => void;
   onCopy: (path: string, label: string) => void;
   onPin: (row: Extract<ExplorerRow, { kind: 'node' }>) => void;
-  onAddToCollection?: (root: string, path: string, anchor: HTMLElement) => void;
+  onAddToCollection?: (
+    root: string,
+    path: string,
+    anchor?: HTMLElement | null,
+    point?: { x: number; y: number } | null,
+  ) => void;
+  onOpenRowMenu: (
+    row: Extract<ExplorerRow, { kind: 'node' }>,
+    trigger: { anchorEl?: HTMLElement | null; point?: { x: number; y: number } },
+  ) => void;
 }
 
 function ExplorerVirtualRow({
@@ -565,6 +757,22 @@ function ExplorerVirtualRow({
   data,
 }: ListChildComponentProps<ExplorerRowData>) {
   const [hovered, setHovered] = useState(false);
+  const pressRef = useRef<{
+    timer: number | null;
+    startX: number;
+    startY: number;
+    pointerId: number;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  const cancelLongPress = useCallback(() => {
+    const p = pressRef.current;
+    if (p?.timer != null) window.clearTimeout(p.timer);
+    pressRef.current = null;
+  }, []);
+
+  useEffect(() => cancelLongPress, [cancelLongPress]);
+
   const row = data.rows.at(index)!;
   const wide = data.layout === 'wide';
   const indent = wide ? 20 : 16;
@@ -667,8 +875,11 @@ function ExplorerVirtualRow({
   }
 
   const selected = data.selectedId === row.id;
+  const menuActive = data.activeMenuId === row.id;
   const directory = row.expanded ? data.nodes.get(row.id) : null;
-  const showActions = !row.denied && (data.isMobile || selected || hovered);
+  const useMenuBtn = data.useRowMenuButton;
+  const showInlineActions = !useMenuBtn && !row.denied && (selected || hovered);
+  const canOpenMenu = !row.denied;
   const canPin = row.isDirectory && !row.denied;
   const pinned = data.pinnedIds.has(row.id);
   const pinBusy = data.pinBusyIds.has(row.id);
@@ -691,12 +902,47 @@ function ExplorerVirtualRow({
         ...styles.nodeRow,
         paddingLeft,
         ...(row.isRoot ? styles.rootRow : row.expanded ? styles.openRow : {}),
-        ...(selected ? styles.nodeSelected : hovered ? styles.nodeHovered : {}),
+        ...(selected ? styles.nodeSelected : (hovered || menuActive) ? styles.nodeHovered : {}),
         ...(row.denied ? styles.nodeDenied : {}),
       }}
-      onClick={() => data.onActivate(row)}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onClick={() => {
+        if (suppressClickRef.current) {
+          suppressClickRef.current = false;
+          return;
+        }
+        data.onActivate(row);
+      }}
+      onContextMenu={(event) => {
+        if (!canOpenMenu) return;
+        event.preventDefault();
+        data.onOpenRowMenu(row, { point: { x: event.clientX, y: event.clientY } });
+      }}
+      onPointerDown={(event) => {
+        suppressClickRef.current = false;
+        if (!canOpenMenu || event.pointerType !== 'touch') return;
+        cancelLongPress();
+        const startX = event.clientX;
+        const startY = event.clientY;
+        const pointerId = event.pointerId;
+        const timer = window.setTimeout(() => {
+          pressRef.current = null;
+          suppressClickRef.current = true;
+          try { navigator.vibrate?.(10); } catch { /* ignore */ }
+          data.onOpenRowMenu(row, { point: { x: startX, y: startY } });
+        }, LONG_PRESS_MS);
+        pressRef.current = { timer, startX, startY, pointerId };
+      }}
+      onPointerMove={(event) => {
+        const p = pressRef.current;
+        if (!p || event.pointerId !== p.pointerId) return;
+        if (Math.hypot(event.clientX - p.startX, event.clientY - p.startY) > LONG_PRESS_MOVE_SLOP) {
+          cancelLongPress();
+        }
+      }}
+      onPointerUp={cancelLongPress}
+      onPointerCancel={cancelLongPress}
+      onPointerEnter={(event) => { if (event.pointerType === 'mouse') setHovered(true); }}
+      onPointerLeave={(event) => { if (event.pointerType === 'mouse') setHovered(false); }}
       title={row.fullPath}
     >
       {guides}
@@ -738,9 +984,32 @@ function ExplorerVirtualRow({
           <span>{row.entry?.modified && Number.isFinite(Date.parse(row.entry.modified)) ? formatDate(row.entry.modified) : ''}</span>
         </span>
       )}
-      {(wide || showActions) && (
+      {useMenuBtn ? (
+        canOpenMenu && (
+          <span style={styles.actions}>
+            <button
+              type="button"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                data.onOpenRowMenu(row, { anchorEl: event.currentTarget });
+              }}
+              style={{
+                ...styles.rowMenuButton,
+                ...(menuActive ? styles.actionButtonActive : null),
+              }}
+              aria-label={`Actions for ${row.label}`}
+              aria-haspopup="menu"
+              aria-expanded={menuActive || undefined}
+              title="More actions"
+            >
+              <IconMoreVertical style={{ width: 14, height: 14 }} />
+            </button>
+          </span>
+        )
+      ) : (wide || showInlineActions) && (
         <span style={{ ...styles.actions, ...(wide ? styles.actionSlot : {}) }}>
-          {showActions && canDownload && (
+          {showInlineActions && canDownload && (
             <FileDownloadLink
               agentId={data.agentId}
               root={row.root}
@@ -752,7 +1021,7 @@ function ExplorerVirtualRow({
               <DownloadIcon />
             </FileDownloadLink>
           )}
-          {showActions && canPin && (
+          {showInlineActions && canPin && (
             <button
               type="button"
               onClick={(event) => {
@@ -776,7 +1045,7 @@ function ExplorerVirtualRow({
               {pinBusy ? <span style={styles.inlineSpinner} /> : <IconPin />}
             </button>
           )}
-          {showActions && canCollect && (
+          {showInlineActions && canCollect && (
             <button
               type="button"
               onClick={(event) => {
@@ -790,14 +1059,17 @@ function ExplorerVirtualRow({
               <AddIcon />
             </button>
           )}
-          {showActions && (
+          {showInlineActions && (
             <button
               type="button"
               onClick={(event) => {
                 event.stopPropagation();
                 void data.onCopy(row.fullPath, row.id);
               }}
-              style={styles.actionButton}
+              style={{
+                ...styles.actionButton,
+                ...(data.copiedPath === row.id ? { color: c.success } : null),
+              }}
               title={data.copiedPath === row.id ? 'Copied!' : 'Copy full path'}
               aria-label={`Copy full path for ${row.label}`}
             >
@@ -1025,6 +1297,8 @@ const styles: Record<string, CSSProperties> = {
     boxSizing: 'border-box',
     cursor: 'pointer',
     userSelect: 'none',
+    WebkitUserSelect: 'none',
+    WebkitTouchCallout: 'none',
   },
   rootRow: {
     background: c.bgSubtle, boxShadow: `inset 0 -1px ${c.border}`,
@@ -1100,7 +1374,7 @@ const styles: Record<string, CSSProperties> = {
     gap: 1,
     flexShrink: 0,
     paddingLeft: 4,
-    background: 'inherit',
+    background: 'transparent',
   },
   actionButton: {
     width: 26,
@@ -1108,7 +1382,20 @@ const styles: Record<string, CSSProperties> = {
     padding: 0,
     border: 'none',
     borderRadius: radius.sm,
-    background: c.bg,
+    background: 'transparent',
+    color: c.textMuted,
+    cursor: 'pointer',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rowMenuButton: {
+    width: 24,
+    height: 24,
+    padding: 0,
+    border: 'none',
+    borderRadius: radius.sm,
+    background: 'transparent',
     color: c.textMuted,
     cursor: 'pointer',
     display: 'flex',

@@ -58,6 +58,36 @@ describe('CollectionPicker', () => {
     });
     expect(onClose).toHaveBeenCalled();
   });
+
+  it('renders as a mobile bottom sheet without an anchor and stays open on keyboard resize', () => {
+    vi.stubGlobal('innerWidth', 390);
+    const onClose = vi.fn();
+    const agent = { id: 'a1', collections: [{ name: 'Saved', items: [] }] } as unknown as AgentInfo;
+    try {
+      act(() => {
+        root.render(
+          <CollectionPicker
+            agent={agent}
+            target={{ root: 'r', path: '/f.txt' }}
+            anchorEl={null}
+            onClose={onClose}
+            onChanged={() => {}}
+          />,
+        );
+      });
+      const panel = host.querySelector('[role="dialog"]');
+      expect(panel).not.toBeNull();
+      expect(panel!.getAttribute('aria-modal')).toBe('true');
+
+      act(() => { window.dispatchEvent(new Event('resize')); });
+      expect(onClose).not.toHaveBeenCalled();
+
+      act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('CollectionPicker mutations and dismissal', () => {

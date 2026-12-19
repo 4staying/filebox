@@ -1,7 +1,8 @@
 import { listDirectory } from '../api/filesystem';
-import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import * as api from '../api/client';
 import { c, radius, font } from '../theme';
+import { IconClose } from './icons';
 
 interface Props {
   selectedRoot: string | null;
@@ -19,6 +20,7 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  const scrollAreaRef = useRef<HTMLDivElement>(null);
   const cache = useRef<Map<string, api.FsEntry[]>>(new Map());
 
   const rootObj = useMemo(
@@ -43,16 +45,27 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
     }
   }, [editing]);
 
-  // Click outside → close
+  // Keep the tail (current folder) visible when navigating deep paths on narrow/touch screens.
+  useLayoutEffect(() => {
+    if (editing) return;
+    const el = scrollAreaRef.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  }, [editing, selectedRoot, currentPath]);
+
+  // Click / tap outside → close
   useEffect(() => {
     if (!editing) return;
-    const handler = (e: MouseEvent) => {
+    const handler = (e: Event) => {
       if (barRef.current && !barRef.current.contains(e.target as Node)) {
         setEditing(false);
       }
     };
+    document.addEventListener('pointerdown', handler, true);
     document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    return () => {
+      document.removeEventListener('pointerdown', handler, true);
+      document.removeEventListener('mousedown', handler);
+    };
   }, [editing]);
 
   // Parse typed path into parent dir + partial segment
@@ -200,7 +213,7 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
     return (
       <div style={styles.bar}>
         <span style={styles.rootChip} onClick={() => onNavigate(selectedRoot!, '/')} title="Go to root">{selectedRoot}</span>
-        <div style={styles.scrollArea}>
+        <div ref={scrollAreaRef} style={styles.scrollArea}>
           <span
             style={styles.crumb}
             onClick={() => onNavigate(selectedRoot!, '/')}
@@ -263,11 +276,15 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
                   ...styles.suggestion,
                   ...(i === selectedIdx ? styles.suggestionSelected : {}),
                 }}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  handleSuggestionClick(s);
+                onPointerDown={(e) => {
+                  // Keep input focused on desktop mouse clicks, but allow touch
+                  // scrolling inside the suggestion list without accidental navigation.
+                  if (e.pointerType === 'mouse') e.preventDefault();
                 }}
-                onMouseEnter={() => setSelectedIdx(i)}
+                onClick={() => handleSuggestionClick(s)}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse') setSelectedIdx(i);
+                }}
               >
                 <span style={styles.suggestionIcon}>
                   <svg style={{ display: 'block', width: 14, height: 14 }} viewBox="0 0 16 16" fill="none">
@@ -281,6 +298,15 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
           </div>
         )}
       </div>
+      <button
+        type="button"
+        onClick={() => setEditing(false)}
+        style={styles.editBtn}
+        title="Cancel editing"
+        aria-label="Cancel editing path"
+      >
+        <IconClose style={{ width: 14, height: 14 }} />
+      </button>
     </div>
   );
 }

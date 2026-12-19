@@ -28,7 +28,8 @@ export default function App() {
   const [collectionPicker, setCollectionPicker] = useState<{
     root: string;
     path: string;
-    anchor: HTMLElement;
+    anchor?: HTMLElement | null;
+    point?: { x: number; y: number } | null;
   } | null>(null);
   const { location, preview, drawer, search, browser, openPin, openTransfer } =
     useWorkspaceNavigation(agents, isMobile);
@@ -51,9 +52,12 @@ export default function App() {
   const activeGuide = installGuideOpen ? pwaInstall.installGuide : null;
   const closeGuide = () => setInstallGuideOpen(false);
   const closeAbout = () => setAboutOpen(false);
-  const openCollectionPicker = useCallback((root: string, path: string, anchor: HTMLElement) => {
-    setCollectionPicker({ root, path, anchor });
-  }, []);
+  const openCollectionPicker = useCallback(
+    (root: string, path: string, anchor?: HTMLElement | null, point?: { x: number; y: number } | null) => {
+      setCollectionPicker({ root, path, anchor: anchor ?? null, point: point ?? null });
+    },
+    [],
+  );
   const closeCollectionPicker = useCallback(() => {
     setCollectionPicker(null);
   }, []);
@@ -143,6 +147,7 @@ export default function App() {
           agent={selectedAgent}
           target={{ root: collectionPicker.root, path: collectionPicker.path }}
           anchorEl={collectionPicker.anchor}
+          anchorPoint={collectionPicker.point}
           onClose={closeCollectionPicker}
           onChanged={invalidate}
         />

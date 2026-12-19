@@ -221,6 +221,7 @@ const CH_PX = 7.2;
 /** Reference font for meta column width — must match measureMetaChPx. */
 const META_GRID_FONT_SIZE = 12;
 const LIST_ICON_PX = 20;
+const LIST_MENU_COL_PX = 24;
 const LIST_H_PAD_PX = 24;
 const LIST_COL_GAP_PX = 8;
 /** Hide optional columns when the split list pane is too narrow. */
@@ -244,9 +245,9 @@ function resolveFileListColumns(opts: {
   };
 }
 
-function listFixedOverheadPx(columnCount: number): number {
+function listFixedOverheadPx(columnCount: number, hasMenuColumn = false): number {
   const gapCount = Math.max(0, columnCount - 1);
-  return LIST_ICON_PX + LIST_H_PAD_PX + LIST_COL_GAP_PX * gapCount;
+  return LIST_ICON_PX + LIST_H_PAD_PX + LIST_COL_GAP_PX * gapCount + (hasMenuColumn ? LIST_MENU_COL_PX : 0);
 }
 
 const metaChPxCache = new Map<number, number>();
@@ -297,13 +298,14 @@ function allocateMetaColumnWidths(
   listWidth: number,
   nameMinPx: number,
   cols: MetaColumnSpec[],
+  hasMenuColumn = false,
 ): Record<'root' | 'date' | 'size', number> {
   const out: Record<'root' | 'date' | 'size', number> = { root: 0, date: 0, size: 0 };
   for (const col of cols) out[col.key] = col.idealCh;
 
   if (listWidth <= 0 || cols.length === 0) return out;
 
-  const fixedPx = listFixedOverheadPx(cols.length + 2);
+  const fixedPx = listFixedOverheadPx(cols.length + 2 + (hasMenuColumn ? 1 : 0), hasMenuColumn);
   let budgetPx = listWidth - nameMinPx - fixedPx;
   if (budgetPx >= 0) {
     const totalIdealPx = cols.reduce((sum, col) => sum + measureMetaChPx(out[col.key]), 0);
@@ -381,9 +383,12 @@ export function fileListGridColumns(opts: {
   sizeColWidth: string;
   /** Measured list container width; 0 before first layout. */
   listWidth: number;
+  /** Reserve a compact 24px trailing action-menu column on touch/mobile. */
+  showMenuColumn?: boolean;
 }): string {
   const {
     showRootColumn, isMobile, rootColWidth, dateColWidth, sizeColWidth, listWidth: w,
+    showMenuColumn = false,
   } = opts;
 
   const visible = resolveFileListColumns({ showRootColumn, isMobile, listWidth: w });
@@ -418,21 +423,21 @@ export function fileListGridColumns(opts: {
     });
   }
 
-  let allocated = allocateMetaColumnWidths(w, nameMin, metaCols);
+  let allocated = allocateMetaColumnWidths(w, nameMin, metaCols, showMenuColumn);
 
   if (w > 0) {
     const metaPx = metaCols.reduce(
       (sum, col) => sum + measureMetaChPx(allocated[col.key]),
       0,
     );
-    let total = listFixedOverheadPx(metaCols.length + 2) + nameMin + metaPx;
+    let total = listFixedOverheadPx(metaCols.length + 2 + (showMenuColumn ? 1 : 0), showMenuColumn) + nameMin + metaPx;
     if (total > w) {
       const overflow = total - w;
       const nameCanLose = Math.max(0, nameMin - NAME_MIN_NARROW);
       const nameLose = Math.min(overflow, nameCanLose);
       nameMin -= nameLose;
       if (nameLose < overflow) {
-        allocated = allocateMetaColumnWidths(w, nameMin, metaCols);
+        allocated = allocateMetaColumnWidths(w, nameMin, metaCols, showMenuColumn);
       }
     }
   }
@@ -445,13 +450,17 @@ export function fileListGridColumns(opts: {
   if (visible.showSize) {
     parts.push(metaColTrack(allocated.size));
   }
+  if (showMenuColumn) {
+    parts.push(`${LIST_MENU_COL_PX}px`);
+  }
 
   return parts.join(' ');
 }
 
-/** Padding for filename when hover action overlay is visible (24px per icon button). */
+/** Padding for filename when hover action overlay is visible (24px buttons + 2px gaps + 4px clearance). */
 export function fileListHoverNamePad(extraActionCount: number): number {
-  return 24 * (1 + extraActionCount);
+  const count = 1 + extraActionCount;
+  return count * 24 + Math.max(0, count - 1) * 2 + 4;
 }
 
 export interface FileListLayoutRow {
@@ -470,6 +479,8 @@ export function useFileListLayout(
     hasRows: boolean;
     /** Extra hover icon buttons besides copy (Collections: 2). */
     extraHoverActions: number;
+    /** Reserve a trailing 24px action-menu column on touch/mobile. */
+    showMenuColumn?: boolean;
   },
   /** When set, height is measured here (header is a sibling above this node). */
   bodyRef?: RefObject<HTMLDivElement | null>,
@@ -572,8 +583,9 @@ export function useFileListLayout(
       dateColWidth,
       sizeColWidth,
       listWidth: layoutWidth,
+      showMenuColumn: opts.showMenuColumn,
     }),
-    [opts.showRootColumn, opts.isMobile, rootColWidth, dateColWidth, sizeColWidth, layoutWidth],
+    [opts.showRootColumn, opts.isMobile, rootColWidth, dateColWidth, sizeColWidth, layoutWidth, opts.showMenuColumn],
   );
 
   const visibleColumns = useMemo(
@@ -662,12 +674,15 @@ export const fileListStyles: Record<string, CSSProperties> = {
   colDate: { textAlign: 'right', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   colSize: { textAlign: 'right', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   colSource: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  colMenu: { width: LIST_MENU_COL_PX, minWidth: 0 },
   listContainer: { flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' },
   entry: {
     display: 'grid', alignItems: 'center', columnGap: 8,
     padding: '0 12px', boxSizing: 'border-box',
     minHeight: 32, minWidth: 0, borderRadius: radius.sm,
-    transition: 'background 0.1s',
+    userSelect: 'none',
+    WebkitUserSelect: 'none',
+    WebkitTouchCallout: 'none',
   },
   entryHover: {
     background: c.bgMuted,
@@ -685,8 +700,7 @@ export const fileListStyles: Record<string, CSSProperties> = {
   entryNameHoverActions: {
     position: 'absolute', right: 0, top: '50%', transform: 'translateY(-50%)',
     display: 'flex', alignItems: 'center', gap: 2,
-    paddingLeft: 20,
-    background: `linear-gradient(to right, transparent, ${c.bgMuted} 55%, ${c.bgMuted})`,
+    background: 'transparent',
     borderRadius: radius.sm,
   },
   entrySource: {
@@ -721,7 +735,14 @@ export const fileListStyles: Record<string, CSSProperties> = {
     background: 'transparent', color: c.textMuted, cursor: 'pointer',
     lineHeight: 1, width: 24, height: 24, flexShrink: 0,
     display: 'flex', alignItems: 'center', justifyContent: 'center',
-    boxSizing: 'border-box', transition: 'color 0.15s',
+    boxSizing: 'border-box',
+  },
+  rowMenuBtn: {
+    padding: 0, borderRadius: radius.sm, border: 'none',
+    background: 'transparent', color: c.textMuted, cursor: 'pointer',
+    lineHeight: 1, width: LIST_MENU_COL_PX, height: LIST_MENU_COL_PX, flexShrink: 0,
+    display: 'flex', alignItems: 'center', justifyContent: 'center',
+    boxSizing: 'border-box',
   },
   empty: { padding: 16, color: c.textMuted, fontSize: 13 },
 };

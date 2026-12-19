@@ -32,18 +32,16 @@ export function WorkspaceSplit({
   const release = useRef<(() => void) | null>(null);
   useLayoutEffect(() => () => release.current?.(), [showPreview]);
 
-  const startSplitDrag = useCallback((e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
+  const beginDrag = useCallback((initialClientX: number, pointerId?: number) => {
     release.current?.();
     const el = container.current;
     if (!el) return;
     const { cursor, userSelect } = document.body.style;
     const wasResizing = document.body.classList.contains('split-resizing');
     let rafId: number | null = null;
-    let lastClientX = e.clientX;
-    const onMove = (ev: MouseEvent) => {
-      lastClientX = ev.clientX;
+    let lastClientX = initialClientX;
+    const scheduleMove = (clientX: number) => {
+      lastClientX = clientX;
       if (rafId !== null) return;
       rafId = requestAnimationFrame(() => {
         rafId = null;
@@ -53,12 +51,27 @@ export function WorkspaceSplit({
         onSplitRatioChange(Math.max(0.2, Math.min(0.8, ratio)));
       });
     };
+    const onMouseMove = (ev: MouseEvent) => scheduleMove(ev.clientX);
+    const onPointerMove = (ev: PointerEvent) => {
+      if (pointerId != null && ev.pointerId !== pointerId) return;
+      scheduleMove(ev.clientX);
+    };
+    const onPointerUp = (ev: PointerEvent) => {
+      if (pointerId != null && ev.pointerId !== pointerId) return;
+      onUp();
+    };
+    const onPointerCancel = (ev: PointerEvent) => {
+      if (pointerId != null && ev.pointerId !== pointerId) return;
+      onUp();
+    };
     const onUp = () => {
       if (release.current !== onUp) return;
       release.current = null;
       window.removeEventListener('blur', onUp);
-      document.removeEventListener('pointercancel', onUp);
-      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('pointercancel', onPointerCancel);
+      document.removeEventListener('pointermove', onPointerMove);
+      document.removeEventListener('pointerup', onPointerUp);
+      document.removeEventListener('mousemove', onMouseMove);
       document.removeEventListener('mouseup', onUp);
       if (rafId !== null) cancelAnimationFrame(rafId);
       if (!wasResizing) document.body.classList.remove('split-resizing');
@@ -67,13 +80,30 @@ export function WorkspaceSplit({
     };
     release.current = onUp;
     window.addEventListener('blur', onUp);
-    document.addEventListener('pointercancel', onUp);
+    document.addEventListener('pointercancel', onPointerCancel);
     document.body.classList.add('split-resizing');
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    if (pointerId != null) {
+      document.addEventListener('pointermove', onPointerMove);
+      document.addEventListener('pointerup', onPointerUp);
+    } else {
+      document.addEventListener('mousemove', onMouseMove);
+      document.addEventListener('mouseup', onUp);
+    }
   }, [container, onSplitRatioChange]);
+
+  const startSplitDrag = useCallback((e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    beginDrag(e.clientX);
+  }, [beginDrag]);
+
+  const startTouchSplitDrag = useCallback((e: React.PointerEvent) => {
+    if (e.pointerType === 'mouse') return;
+    e.preventDefault();
+    beginDrag(e.clientX, e.pointerId);
+  }, [beginDrag]);
 
   return (
     <div ref={container as RefObject<HTMLDivElement>} style={{ ...styles.root, ...style }}>
@@ -89,8 +119,9 @@ export function WorkspaceSplit({
         <>
           <div
             onMouseDown={startSplitDrag}
-            onMouseEnter={() => setSplitterHover(true)}
-            onMouseLeave={() => setSplitterHover(false)}
+            onPointerDown={startTouchSplitDrag}
+            onPointerEnter={(e) => { if (e.pointerType === 'mouse') setSplitterHover(true); }}
+            onPointerLeave={(e) => { if (e.pointerType === 'mouse') setSplitterHover(false); }}
             style={{ ...styles.splitter, ...(splitterHover ? styles.splitterHover : {}) }}
             title="Drag to resize"
           />
@@ -113,6 +144,7 @@ const styles: Record<string, CSSProperties> = {
   splitter: {
     width: 4, cursor: 'col-resize', background: c.border,
     flexShrink: 0, transition: 'background 0.15s',
+    touchAction: 'none',
   },
   splitterHover: {
     background: c.accent,

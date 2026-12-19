@@ -14,7 +14,10 @@ interface Props {
   style?: CSSProperties;
   className?: string;
   title?: string;
+  role?: string;
   'aria-label'?: string;
+  /** Optional callback fired once the download anchor has been triggered. */
+  onTriggered?: () => void;
 }
 
 // Undoes UA <button> chrome (border/background/padding/font) so callers'
@@ -51,7 +54,7 @@ const buttonDisabled: CSSProperties = {
  * that. The timer is cleared on unmount.
  */
 export function FileDownloadLink({
-  agentId, tempTargetId, root, path, children, style, className, title, 'aria-label': ariaLabel,
+  agentId, tempTargetId, root, path, children, style, className, title, role, 'aria-label': ariaLabel, onTriggered,
 }: Props) {
   const [coolingDown, setCoolingDown] = useState(false);
   const timerRef = useRef<number | null>(null);
@@ -79,6 +82,7 @@ export function FileDownloadLink({
       document.body.appendChild(a);
       a.click();
       a.remove();
+      onTriggered?.();
     } catch (err) {
       // Surface via alert only as a last resort — download is a one-shot action.
       window.alert(friendlyMessage(err));
@@ -93,6 +97,7 @@ export function FileDownloadLink({
       style={{ ...buttonReset, ...(coolingDown ? buttonDisabled : null), ...style }}
       className={className}
       title={title}
+      role={role}
       aria-label={ariaLabel}
     >
       {children ?? 'Download'}
