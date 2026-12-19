@@ -107,8 +107,8 @@ export const styles = {
     padding: '2px 0 6px',
   },
   sectionHeader: {
-    fontSize: 10, textTransform: 'uppercase', color: c.textMuted,
-    letterSpacing: '0.05em', marginBottom: 4, fontWeight: 600,
+    fontSize: 11, color: c.textMuted,
+    marginBottom: 4, fontWeight: 500,
     padding: '0 6px 0 8px',
   },
   nav: { display: 'flex', flexDirection: 'column', gap: 1 },

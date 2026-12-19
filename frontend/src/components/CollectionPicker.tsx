@@ -385,11 +385,9 @@ const styles: Record<string, React.CSSProperties> = {
     gap: 8,
     padding: '8px 8px 4px 12px',
     flexShrink: 0,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: 600,
-    color: c.textMuted,
-    letterSpacing: '0.02em',
-    textTransform: 'uppercase',
+    color: c.textSecondary,
   },
   headerMobile: {
     padding: '6px 10px 4px 14px',

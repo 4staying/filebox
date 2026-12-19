@@ -128,9 +128,9 @@ export function TextPreview({ url, ext, agentId, root, path, stateKey }: Props) 
     <div style={styles.monacoContainer}>
       <div style={styles.codeToolbar}>
         <span style={styles.metaInfo}>
-          {totalLines.toLocaleString()} lines · {raw.length.toLocaleString()} chars · {lang}
+          {totalLines.toLocaleString()} lines, {raw.length.toLocaleString()} chars ({lang})
         </span>
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexShrink: 0 }}>
           <button onClick={openFind} style={styles.toolBtn} title="Find (Ctrl/Cmd+F)">
             Find
           </button>

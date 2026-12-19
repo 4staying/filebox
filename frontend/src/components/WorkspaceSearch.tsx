@@ -214,10 +214,10 @@ export function WorkspaceSearch({
       : mode === 'folders'
         ? (queryTrim
           ? <>Folders named like <code style={styles.planCode}>{queryTrim}</code></>
-          : <>Folders · <span style={styles.planPlaceholder}>any name</span></>)
+          : <>Folders (<span style={styles.planPlaceholder}>any name</span>)</>)
         : (queryTrim
           ? <>Files named like <code style={styles.planCode}>{queryTrim}</code></>
-          : <>Files · <span style={styles.planPlaceholder}>any name</span></>);
+          : <>Files (<span style={styles.planPlaceholder}>any name</span>)</>);
     return { modePart, scope, constraintParts, ready: planReady };
   }, [
     root, folderNorm, mode, queryTrim, parsedExts, parsedDepth,
@@ -353,11 +353,11 @@ export function WorkspaceSearch({
             title="Live preview of the search that will run"
           >
             <span style={styles.planPrimary}>{planExpression.modePart}</span>
-            <span style={styles.planSep}>·</span>
+            <span style={styles.planSep}>in</span>
             <code style={styles.planCode}>{planExpression.scope}</code>
             {planExpression.constraintParts.map((part) => (
               <span key={part} style={styles.planConstraint}>
-                <span style={styles.planSep}>·</span>
+                <span style={styles.planComma}>,</span>
                 {part}
               </span>
             ))}
@@ -456,7 +456,7 @@ export function WorkspaceSearch({
             <span style={styles.progressLabel}>
               {progressText || 'Searching…'}
               {scannedLive != null && !progressText?.startsWith('Scanned ')
-                ? ` · ${scannedLive.toLocaleString()} ${runningMode === 'folders' ? 'folders' : 'files'}`
+                ? ` (${scannedLive.toLocaleString()} ${runningMode === 'folders' ? 'folders' : 'files'})`
                 : ''}
             </span>
             <button type="button" onClick={() => void handleCancel()} style={styles.cancelInline}>
@@ -482,9 +482,9 @@ export function WorkspaceSearch({
                   ? `${result.hits.length} hit${result.hits.length === 1 ? '' : 's'}`
                   : `${filteredHits.length} of ${result.hits.length}`}
               </span>
-              {result.truncated ? <span style={styles.metaBadge}>truncated</span> : null}
+              {result.truncated ? <span style={styles.metaBadge}>Truncated</span> : null}
               <span style={styles.metaMuted}>
-                · scanned {result.scanned.toLocaleString()}
+                scanned {result.scanned.toLocaleString()}
               </span>
             </div>
             <input
@@ -959,8 +959,13 @@ const styles: Record<string, CSSProperties> = {
     fontStyle: 'italic' as const,
   },
   planSep: {
-    margin: '0 6px',
-    color: c.textFaint,
+    margin: '0 5px',
+    color: c.textMuted,
+    flexShrink: 0,
+  },
+  planComma: {
+    marginRight: 5,
+    color: c.textMuted,
     flexShrink: 0,
   },
   planConstraint: {
@@ -1094,15 +1099,13 @@ const styles: Record<string, CSSProperties> = {
     color: c.textMuted,
   },
   metaBadge: {
-    fontSize: 10,
-    fontWeight: 600,
+    fontSize: 11,
+    fontWeight: 500,
     color: c.warning,
     background: c.warningBg,
     borderRadius: radius.pill,
     padding: '1px 6px',
     lineHeight: '14px',
-    textTransform: 'uppercase' as const,
-    letterSpacing: '0.03em',
   },
   filterInput: {
     flex: '1 1 180px',

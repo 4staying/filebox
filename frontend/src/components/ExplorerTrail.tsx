@@ -42,9 +42,7 @@ export function ExplorerTrail({ id, openCount, rootCount, layout, onJump, onColl
   if (!id) {
     return (
       <div style={styles.bar}>
-        <span>{rootCount} {rootCount === 1 ? 'root' : 'roots'}</span>
-        <span style={{ color: c.textMuted }}>·</span>
-        <span>{openCount} open</span>
+        <span>{rootCount} {rootCount === 1 ? 'root' : 'roots'}, {openCount} open</span>
       </div>
     );
   }

@@ -86,7 +86,7 @@ export function NoAgentSelected({
             <p style={styles.subtitle}>
               {onlineCount > 0
                 ? `${agents.length} available`
-                : `${agents.length} registered · none online`}
+                : `${agents.length} registered, none online`}
             </p>
 
             <ul style={styles.agentList} aria-label="Available agents">

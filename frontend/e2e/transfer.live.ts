@@ -50,7 +50,7 @@ test('two browsers reconcile real uploads and cleanup across an Agent restart', 
       FILEBOX_AGENT_PORT_FORWARD: 'off', FILEBOX_AGENT_NAME: 'isolated-test', FILEBOX_AGENT_TOKEN: 'dev-token',
     },
   });
-  const online = (p: Page) => p.getByTitle(/^isolated-test · Online/);
+  const online = (p: Page) => p.getByTitle(/^isolated-test \(Online/);
   let agent: ChildProcess | undefined;
   let observer: Page | undefined;
   try {
@@ -89,8 +89,8 @@ test('two browsers reconcile real uploads and cleanup across an Agent restart', 
     download.searchParams.set('path', '/roundtrip.txt');
     expect(await (await page.request.get(download.href, { headers })).text()).toBe('fixture');
     await stop(agent);
-    await expect(page.getByTitle(/^isolated-test · Offline/)).toBeVisible({ timeout: 12000 });
-    await expect(observer.getByTitle(/^isolated-test · Offline/)).toBeVisible({ timeout: 12000 });
+    await expect(page.getByTitle(/^isolated-test \(Offline/)).toBeVisible({ timeout: 12000 });
+    await expect(observer.getByTitle(/^isolated-test \(Offline/)).toBeVisible({ timeout: 12000 });
     agent = startAgent();
     await expect(online(observer)).toBeVisible({ timeout: 12000 });
     await expect(online(page)).toBeVisible();

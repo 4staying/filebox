@@ -70,6 +70,7 @@ function TreeSplitter({ active, onStart, onReset }: {
 
 interface Props {
   agentId: string;
+  active?: boolean;
   offline?: boolean;
   registrationId?: string;
   roots: api.RootInfo[];
@@ -111,7 +112,7 @@ function normalizePinPath(p: string) {
   return s;
 }
 
-export function FileBrowser({ agentId, offline = false, registrationId, roots, onFileSelect, onEntriesChange, onRootsChange, selectedRoot, currentPath, onApplyNav, onSwitchRoot, onAddToCollection }: Props) {
+export function FileBrowser({ agentId, active = true, offline = false, registrationId, roots, onFileSelect, onEntriesChange, onRootsChange, selectedRoot, currentPath, onApplyNav, onSwitchRoot, onAddToCollection }: Props) {
   const isMobile = useIsMobile();
   const isCoarsePointer = useIsCoarsePointer();
   const showMenuColumn = isMobile || isCoarsePointer;
@@ -658,6 +659,7 @@ export function FileBrowser({ agentId, offline = false, registrationId, roots, o
     // Desktop hover shows [+ or Pin] + [Copy] + [⋯] (2 extra buttons besides Copy).
     extraHoverActions: 2,
     showMenuColumn,
+    active,
     // Header is a sibling above containerRef — pass bodyRef so we do not
     // incorrectly subtract FILE_LIST_COL_HEADER_HEIGHT from the list height.
   }, containerRef);
@@ -1512,7 +1514,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   // Mobile-only full-viewport dimmer behind the fixed tree drawer.
   // z-index ladder (mobile overlays):
-  //   300 backdrop · 310 tree · 320 date backdrop · 330 date sheet
+  //   300 backdrop / 310 tree / 320 date backdrop / 330 date sheet
   // Tree/date are mutual-exclusive in handlers so they never stack.
   treeBackdrop: {
     position: 'fixed',
@@ -1538,7 +1540,7 @@ const styles: Record<string, React.CSSProperties> = {
   colHeader: {
     display: 'flex', alignItems: 'center', gap: 8,
     padding: '6px 12px', borderBottom: `1px solid ${c.border}`,
-    fontSize: 11, color: c.textMuted, textTransform: 'uppercase', letterSpacing: 0.5,
+    fontSize: 11.5, color: c.textMuted,
     userSelect: 'none', flexShrink: 0, fontWeight: 500, background: c.bgSubtle,
   },
   colIcon: { width: 20, flexShrink: 0 },

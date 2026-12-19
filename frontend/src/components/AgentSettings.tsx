@@ -222,11 +222,9 @@ const styles: Record<string, React.CSSProperties> = {
   },
   propLabel: {
     margin: 0,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: 500,
     color: c.textMuted,
-    letterSpacing: '0.02em',
-    textTransform: 'uppercase' as const,
   },
   propValue: {
     margin: '6px 0 0',

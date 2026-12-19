@@ -102,7 +102,7 @@ export function MarkdownPreview({ url, agentId, root, path, stateKey }: Props) {
   return (
     <div ref={scrollRef} style={styles.markdownContainer}>
       <div style={styles.codeToolbar}>
-        <span style={styles.metaInfo}>{raw.length.toLocaleString()} chars{isTruncated ? ' · truncated' : ''}</span>
+        <span style={styles.metaInfo}>{raw.length.toLocaleString()} chars{isTruncated ? ' (truncated)' : ''}</span>
         <CopyButton text={raw} />
       </div>
       <div className="markdown" style={{ ...styles.markdown, marginTop: 0 }}>

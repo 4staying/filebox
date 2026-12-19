@@ -39,7 +39,7 @@ export function MobileTopBar({ selectedAgent, view, onBack, onMenu, onSearch, on
             />
             <span style={styles.mobileTelemetry}>
               {selectedAgent.status}
-              {selectedAgent.rtt_ms !== null ? ` · ${selectedAgent.rtt_ms} ms` : ''}
+              {selectedAgent.rtt_ms !== null ? ` (${selectedAgent.rtt_ms} ms)` : ''}
             </span>
           </span>
         )}

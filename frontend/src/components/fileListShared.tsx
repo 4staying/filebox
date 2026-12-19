@@ -1,5 +1,5 @@
 import type { CSSProperties, HTMLAttributes, RefObject } from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FsEntry } from '../api/client';
 import { c, radius, font, fileType } from '../theme';
 
@@ -481,10 +481,13 @@ export function useFileListLayout(
     extraHoverActions: number;
     /** Reserve a trailing 24px action-menu column on touch/mobile. */
     showMenuColumn?: boolean;
+    /** Pause ResizeObservers while the list is hidden behind another view. */
+    active?: boolean;
   },
   /** When set, height is measured here (header is a sibling above this node). */
   bodyRef?: RefObject<HTMLDivElement | null>,
 ) {
+  const active = opts.active ?? true;
   const [listWidth, setListWidth] = useState(0);
   const [listHeight, setListHeight] = useState(400);
   const [scrollClientWidth, setScrollClientWidth] = useState(0);
@@ -492,11 +495,20 @@ export function useFileListLayout(
   const [scrollPad, setScrollPad] = useState(0);
   const headerInsidePanel = bodyRef == null;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!active) return;
     const widthEl = (bodyRef ?? widthRef).current;
     const heightEl = (bodyRef ?? widthRef).current;
     if (!widthEl || !heightEl) return;
     let raf = 0;
+    if (widthEl.clientWidth > 0) {
+      const width = widthEl.clientWidth;
+      setListWidth((prev) => (Math.abs(prev - width) < 1 ? prev : width));
+    }
+    if (heightEl.clientHeight > 0) {
+      const height = heightEl.clientHeight;
+      setListHeight((prev) => (Math.abs(prev - height) < 1 ? prev : height));
+    }
     const obs = new ResizeObserver((entries) => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
@@ -518,7 +530,7 @@ export function useFileListLayout(
       cancelAnimationFrame(raf);
       obs.disconnect();
     };
-  }, [widthRef, bodyRef]);
+  }, [active, widthRef, bodyRef]);
 
   useEffect(() => {
     if (!opts.hasRows) {
@@ -526,6 +538,7 @@ export function useFileListLayout(
       setScrollClientWidth(0);
       return;
     }
+    if (!active) return;
     let ro: ResizeObserver | null = null;
     let raf = 0;
     let cancelled = false;
@@ -554,7 +567,7 @@ export function useFileListLayout(
       cancelAnimationFrame(raf);
       ro?.disconnect();
     };
-  }, [opts.hasRows, opts.rows.length, listHeight]);
+  }, [active, opts.hasRows, opts.rows.length, listHeight]);
 
   // Row grid lives inside the scroll body; budget columns on that width.
   const layoutWidth = useMemo(() => {
@@ -665,7 +678,7 @@ export const fileListStyles: Record<string, CSSProperties> = {
   colHeader: {
     display: 'grid', alignItems: 'center', columnGap: 8,
     padding: '6px 12px', borderBottom: `1px solid ${c.border}`,
-    fontSize: 11, color: c.textMuted, textTransform: 'uppercase', letterSpacing: 0.5,
+    fontSize: 11.5, color: c.textMuted,
     userSelect: 'none', flexShrink: 0, fontWeight: 500, background: c.bgSubtle,
     width: '100%', boxSizing: 'border-box',
   },

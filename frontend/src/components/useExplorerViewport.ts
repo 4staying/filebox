@@ -50,6 +50,7 @@ function anchoredOffset(old: Snapshot, rows: ExplorerIndex, selectedId: string |
 export function useExplorerViewport(
   rows: ExplorerIndex, selectedId: string | null, rowHeight: number,
   visibleRef: RefObject<VisibleRange | null>,
+  active = true,
 ) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<FixedSizeList>(null);
@@ -59,6 +60,7 @@ export function useExplorerViewport(
   const [trailId, setTrailId] = useState<string | null>(null);
 
   useLayoutEffect(() => {
+    if (!active) return;
     const viewport = viewportRef.current;
     if (!viewport) return;
     const measure = () => {
@@ -70,7 +72,7 @@ export function useExplorerViewport(
     const observer = new ResizeObserver(measure);
     observer.observe(viewport);
     return () => observer.disconnect();
-  }, []);
+  }, [active]);
 
   const track = useCallback((offset: number) => {
     if (!height) return;

@@ -547,8 +547,8 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex', flexDirection: 'column',
   },
   popoverHeader: {
-    fontSize: 10, textTransform: 'uppercase', color: c.textMuted,
-    letterSpacing: '0.05em', fontWeight: 600, padding: '7px 10px',
+    fontSize: 11.5, color: c.textMuted,
+    fontWeight: 600, padding: '7px 10px',
     borderBottom: `1px solid ${c.border}`, background: c.bgSubtle,
     fontFamily: font.sans,
   },

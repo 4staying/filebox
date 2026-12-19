@@ -54,7 +54,16 @@ export default function App() {
   const closeAbout = () => setAboutOpen(false);
   const openCollectionPicker = useCallback(
     (root: string, path: string, anchor?: HTMLElement | null, point?: { x: number; y: number } | null) => {
-      setCollectionPicker({ root, path, anchor: anchor ?? null, point: point ?? null });
+      const nextAnchor = anchor ?? null;
+      setCollectionPicker((prev) => (
+        prev
+        && prev.root === root
+        && prev.path === path
+        && nextAnchor !== null
+        && prev.anchor === nextAnchor
+          ? null
+          : { root, path, anchor: nextAnchor, point: point ?? null }
+      ));
     },
     [],
   );
@@ -124,6 +133,7 @@ export default function App() {
           onOpenSidebar={drawer.show}
           onOpenTransfer={openTransfer}
           pickerOpen={!!collectionPicker}
+          previewPickerOpen={collectionPicker?.anchor?.dataset.collectionTrigger === 'preview'}
           onAddToCollection={openCollectionPicker}
           onRefresh={invalidate}
         />

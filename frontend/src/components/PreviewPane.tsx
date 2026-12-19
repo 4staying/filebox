@@ -165,7 +165,7 @@ export const PreviewPane = memo(function PreviewPane({
     const label = ext === 'ipynb' ? 'Loading notebook preview...' : 'Loading HTML viewer...';
     return (
       <Suspense fallback={<SuspenseFallback label={label} />}>
-        <HtmlPreview agentId={agentId} root={root} path={path} url={url} />
+        <HtmlPreview agentId={agentId} root={root} path={path} />
       </Suspense>
     );
   }

@@ -296,7 +296,7 @@ function UsersTab({ stats }: { stats: SysStats }) {
                   background: barColor(pct),
                 }} />
               </div>
-              <span style={styles.gaugeValue}>{formatBytes(u.mem_bytes)} · {pct.toFixed(0)}% of RAM</span>
+              <span style={styles.gaugeValue}>{formatBytes(u.mem_bytes)} ({pct.toFixed(0)}% of RAM)</span>
             </div>
           );
         })}
@@ -314,7 +314,7 @@ function UsersTab({ stats }: { stats: SysStats }) {
                 <ThSortable<UserSortKey> label="CPU share" k="cpu_share" sortKey={sortKey} onSort={setSortKey} />
                 <ThSortable<UserSortKey> label="Memory" k="mem_bytes" sortKey={sortKey} onSort={setSortKey} />
                 <ThSortable<UserSortKey> label="Mem share" k="mem_share" sortKey={sortKey} onSort={setSortKey} />
-                <ThSortable<UserSortKey> label="CPU·time" k="accumulated_cpu_ms" sortKey={sortKey} onSort={setSortKey} />
+                <ThSortable<UserSortKey> label="CPU time" k="accumulated_cpu_ms" sortKey={sortKey} onSort={setSortKey} />
                 <ThSortable<UserSortKey> label="Procs" k="process_count" sortKey={sortKey} onSort={setSortKey} />
               </tr>
             </thead>
@@ -533,7 +533,7 @@ function ProcessesTab({ stats }: { stats: SysStats }) {
           </label>
         </div>
         <span style={styles.procCount}>
-          Showing {formatCount(procs.length)} / {formatCount(sortedProcs.length)} matched · {formatCount(stats.total_processes)} total
+          Showing {formatCount(procs.length)} / {formatCount(sortedProcs.length)} matched ({formatCount(stats.total_processes)} total)
         </span>
       </div>
 
@@ -567,7 +567,7 @@ function ProcessesTab({ stats }: { stats: SysStats }) {
             <span
               style={{ ...styles.procColCputime, cursor: 'pointer', userSelect: 'none' }}
               {...sortOnKey('accumulated_cpu_ms')}
-            >CPU·time{sortKey === 'accumulated_cpu_ms' ? ' ▾' : ''}</span>
+            >CPU time{sortKey === 'accumulated_cpu_ms' ? ' ▾' : ''}</span>
             <span
               style={{ ...styles.procColRun, cursor: 'pointer', userSelect: 'none' }}
               {...sortOnKey('run_time_secs')}
@@ -611,9 +611,9 @@ function ProcDetail({ proc, onClose }: { proc: ProcessInfo; onClose: () => void 
     ['User', proc.user],
     ['Memory', formatBytes(proc.mem_bytes)],
     ['CPU%', proc.cpu_usage.toFixed(1)],
-    ['CPU·time', formatCpuMs(proc.accumulated_cpu_ms)],
+    ['CPU time', formatCpuMs(proc.accumulated_cpu_ms)],
     ['Run', formatDuration(proc.run_time_secs)],
-    ['State', `${proc.state} · ${stateLabel(proc.state)}`],
+    ['State', `${proc.state} (${stateLabel(proc.state)})`],
     ...(proc.parent_pid != null ? [['PPID', String(proc.parent_pid)] as [string, string]] : []),
     ...(proc.nproc != null ? [['Nproc', `${proc.nproc}`] as [string, string]] : []),
   ];
@@ -894,7 +894,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   procToolbarLeft: { display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' },
   toolbarField: { display: 'inline-flex', alignItems: 'center', gap: 6 },
-  toolbarLabel: { fontSize: 11, textTransform: 'uppercase', color: c.textMuted, letterSpacing: 0.5 },
+  toolbarLabel: { fontSize: 12, color: c.textMuted, fontWeight: 500 },
   toolbarCheck: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: c.textSecondary, cursor: 'pointer' },
   select: {
     padding: '4px 8px', borderRadius: radius.md, border: `1px solid ${c.border}`,
@@ -906,15 +906,15 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '8px 12px', background: c.bgSubtle, borderRadius: radius.md,
     border: `1px solid ${c.border}`,
   },
-  chipLabel: { fontSize: 10, textTransform: 'uppercase', color: c.textMuted, letterSpacing: 0.5 },
+  chipLabel: { fontSize: 11.5, color: c.textMuted, fontWeight: 500 },
   chipValue: { fontSize: 15, fontWeight: 600, color: c.text },
   card: {
     background: c.surface, border: `1px solid ${c.border}`, borderRadius: radius.lg,
     padding: '14px 18px', marginBottom: 12, boxShadow: shadow.xs,
   },
   cardTitle: {
-    fontSize: 11, textTransform: 'uppercase', color: c.textMuted,
-    letterSpacing: 0.5, marginBottom: 10, fontWeight: 500,
+    fontSize: 12, color: c.textMuted,
+    marginBottom: 10, fontWeight: 500,
   },
   gaugeRow: { display: 'flex', alignItems: 'center', gap: 12 },
   // Label for a per-user share bar (the username). Fixed width + ellipsis so the
@@ -942,7 +942,7 @@ const styles: Record<string, React.CSSProperties> = {
   tableScroll: { overflowX: 'auto' },
   th: {
     textAlign: 'right', padding: '8px 8px', borderBottom: `1px solid ${c.border}`,
-    color: c.textMuted, fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.5,
+    color: c.textMuted, fontSize: 11.5,
     fontWeight: 500, whiteSpace: 'nowrap',
   },
   tr: { borderBottom: `1px solid ${c.borderSubtle}`, transition: 'background 0.1s' },
@@ -970,13 +970,13 @@ const styles: Record<string, React.CSSProperties> = {
   // it absorbs whatever width is left after the fixed columns. If the header
   // had different side padding than the body rows, the header's Name column
   // would be a few px narrower/wider than the body's, and EVERY column from
-  // State rightward (St, Memory, CPU%, CPU·time, Run) would shift sideways
+  // State rightward (St, Memory, CPU%, CPU time, Run) would shift sideways
   // relative to the body — the "St header sits over the Name column" bug.
   // Do NOT add padding here without adding the same padding to procRow.
   procHeaderRow: {
     display: 'flex', alignItems: 'center', gap: 0,
     borderBottom: `1px solid ${c.border}`, color: c.textMuted,
-    fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.5, fontWeight: 500,
+    fontSize: 11.5, fontWeight: 500,
     height: 30, whiteSpace: 'nowrap', flexShrink: 0,
   },
   // Header cells. Fixed-width metric columns + a flex Name column that absorbs
@@ -1030,7 +1030,7 @@ const styles: Record<string, React.CSSProperties> = {
     background: c.surface, border: `1px solid ${c.border}`, borderRadius: radius.sm,
     padding: '2px 8px', fontSize: 11,
   },
-  procDetailChipK: { color: c.textMuted, textTransform: 'uppercase', letterSpacing: 0.3, fontSize: 10 },
+  procDetailChipK: { color: c.textMuted, fontSize: 11 },
   procDetailChipV: { color: c.text, fontFamily: font.mono },
   procDetailCmd: {
     margin: 0, padding: '8px 10px', background: c.surface, border: `1px solid ${c.border}`,

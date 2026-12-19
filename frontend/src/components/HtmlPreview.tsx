@@ -1,11 +1,9 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import type { CSSProperties } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { createPreviewSession } from '../api/client';
 import { retryAsync } from '../api/retry';
 import { c } from '../theme';
 
 import {
-  useFetchText,
   useFileGate,
   FileGateError,
   LargeFileWarning,
@@ -13,7 +11,6 @@ import {
   useMounted,
   LoadingOverlay,
   gateLoadingMessage,
-  previewLoadingMessage,
   styles,
 } from './previewShared';
 import { FileDownloadLink } from './FileDownloadLink';
@@ -22,7 +19,6 @@ interface Props {
   agentId: string;
   root: string;
   path: string;
-  url: string;
 }
 
 const HTML_SANDBOX = 'allow-scripts allow-downloads';
@@ -51,24 +47,11 @@ iframe{border:0;width:100%;height:100%;}
 </html>`;
 }
 
-const docWarningBanner: CSSProperties = {
-  display: 'flex', alignItems: 'flex-start', gap: 12,
-  padding: '10px 14px', background: c.warningBg,
-  borderBottom: `1px solid ${c.border}`, flexShrink: 0,
-};
-const docWarningTitle: CSSProperties = {
-  color: c.warning, fontWeight: 600, fontSize: 12.5, marginBottom: 2,
-};
-const docWarningBody: CSSProperties = {
-  color: c.textSecondary, fontSize: 12, lineHeight: 1.5,
-};
-const docWarningClose: CSSProperties = {
-  flexShrink: 0, border: 'none', background: 'transparent',
-  color: c.textMuted, cursor: 'pointer', fontSize: 16, lineHeight: 1,
-  padding: '0 2px', alignSelf: 'flex-start',
-};
-
-export function HtmlPreview({ agentId, root, path, url }: Props) {
+// Raw HTML source view is intentionally disabled: modern HTML reports and
+// notebooks routinely embed megabytes of single-line base64 PNG/data URIs
+// which freeze the browser when laid out in a text node. Users can download
+// the file from the preview header or inspect it via "Open in new window".
+export function HtmlPreview({ agentId, root, path }: Props) {
   const isNotebook = path.toLowerCase().endsWith('.ipynb');
   const gate = useFileGate({
     agentId,
@@ -77,17 +60,6 @@ export function HtmlPreview({ agentId, root, path, url }: Props) {
     threshold: isNotebook ? PREVIEW_SIZE_THRESHOLDS.ipynb : PREVIEW_SIZE_THRESHOLDS.html,
   });
   const shouldLoad = !gate.sizeUnknown && !gate.error && (!gate.isLarge || gate.bypassed);
-  const [showSource, setShowSource] = useState(false);
-  const [sourceWanted, setSourceWanted] = useState(false);
-
-  useEffect(() => {
-    setShowSource(false);
-    setSourceWanted(false);
-  }, [url]);
-  const {
-    text, error, loading, retrying, cancel, retry, received, total, slow,
-  } = useFetchText(url, shouldLoad && sourceWanted, agentId);
-  const previewShouldLoad = shouldLoad;
   const [documentUrl, setDocumentUrl] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -96,23 +68,15 @@ export function HtmlPreview({ agentId, root, path, url }: Props) {
   const [iframeKey, setIframeKey] = useState(0);
   const [iframeLoading, setIframeLoading] = useState(true);
   const [slowRendering, setSlowRendering] = useState(false);
-  const [dismissedFileKey, setDismissedFileKey] = useState<string | null>(null);
   const mounted = useMounted();
   const previewCancelRef = useRef<AbortController | null>(null);
   const previewSetupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const slowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wrapperUrlRef = useRef<string | null>(null);
   const wrapperRevokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const missingHtml = useMemo(() => {
-    if (!text) return false;
-    return !/<html[\s>]/i.test(text);
-  }, [text]);
-
-  const fileKey = `${root}:${path}`;
-  const docWarningHidden = dismissedFileKey === fileKey;
 
   useEffect(() => {
-    if (!previewShouldLoad) {
+    if (!shouldLoad) {
       previewCancelRef.current?.abort();
       previewCancelRef.current = null;
       if (previewSetupTimerRef.current) clearTimeout(previewSetupTimerRef.current);
@@ -175,17 +139,17 @@ export function HtmlPreview({ agentId, root, path, url }: Props) {
       if (previewCancelRef.current === controller) previewCancelRef.current = null;
       if (previewSetupTimerRef.current) clearTimeout(previewSetupTimerRef.current);
     };
-  }, [agentId, root, path, isNotebook, previewShouldLoad, previewRetryToken, mounted]);
+  }, [agentId, root, path, isNotebook, shouldLoad, previewRetryToken, mounted]);
 
   useEffect(() => {
-    if (!iframeLoading || showSource || !documentUrl) return;
+    if (!iframeLoading || !documentUrl) return;
     slowTimerRef.current = setTimeout(() => {
       if (mounted.current) setSlowRendering(true);
     }, 8000);
     return () => {
       if (slowTimerRef.current) clearTimeout(slowTimerRef.current);
     };
-  }, [iframeLoading, showSource, documentUrl, mounted]);
+  }, [iframeLoading, documentUrl, mounted]);
 
   useEffect(() => () => {
     previewCancelRef.current?.abort();
@@ -266,7 +230,7 @@ export function HtmlPreview({ agentId, root, path, url }: Props) {
     );
   }
 
-  if (previewLoading || (!showSource && !documentUrl && !previewError && shouldLoad)) {
+  if (previewLoading || (!documentUrl && !previewError && shouldLoad)) {
     return (
       <div style={styles.container}>
         <LoadingOverlay
@@ -296,45 +260,13 @@ export function HtmlPreview({ agentId, root, path, url }: Props) {
         <button onClick={handleRefresh} style={styles.toolbarBtn} title="Reload preview">
           &#x21bb;
         </button>
-        <button
-          onClick={() => {
-            setShowSource((prev) => {
-              if (prev) setIframeLoading(true);
-              else setSourceWanted(true);
-              return !prev;
-            });
-          }}
-          style={styles.toolbarBtn}
-          title="Toggle source"
-        >
-          {showSource ? 'Preview' : 'Source'}
-        </button>
         <button onClick={openInNewWindow} style={styles.toolbarBtn} title="Open in new window">
           &#x2197;
         </button>
       </div>
 
-      {missingHtml && !docWarningHidden && (
-        <div style={docWarningBanner}>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={docWarningTitle}>Non-standard HTML structure</div>
-            <div style={docWarningBody}>
-              The file is missing an <code>{'<html>'}</code> element. Browsers handle this gracefully, but you can{' '}
-              <FileDownloadLink agentId={agentId} root={root} path={path} style={styles.downloadLink}>download</FileDownloadLink> the original file if needed.
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setDismissedFileKey(fileKey)}
-            style={docWarningClose}
-            aria-label="Dismiss warning"
-            title="Dismiss"
-          >&times;</button>
-        </div>
-      )}
-
       <div style={styles.htmlContent}>
-        {!showSource && iframeLoading && (
+        {iframeLoading && (
           <LoadingOverlay
             message={slowRendering
               ? 'Still loading HTML — the agent may be slow or reconnecting...'
@@ -342,21 +274,7 @@ export function HtmlPreview({ agentId, root, path, url }: Props) {
             onCancel={handlePreviewSetupCancel}
           />
         )}
-        {showSource && loading && (
-          <LoadingOverlay
-            message={previewLoadingMessage(retrying, 'Loading HTML source...', { received, total }, slow)}
-            onCancel={cancel}
-          />
-        )}
-        {showSource && error && (
-          <div style={styles.largeImageWarning}>
-            <p style={styles.errorText}>{error}</p>
-            <button onClick={retry} style={styles.retryBtn}>Retry</button>
-          </div>
-        )}
-        {showSource && text !== null && !loading && !error ? (
-          <pre style={styles.sourceCode}>{text}</pre>
-        ) : !showSource && documentUrl ? (
+        {documentUrl && (
           <iframe
             key={iframeKey}
             src={documentUrl}
@@ -366,7 +284,7 @@ export function HtmlPreview({ agentId, root, path, url }: Props) {
             onLoad={handleIframeLoad}
             onError={handleIframeError}
           />
-        ) : null}
+        )}
       </div>
     </div>
   );

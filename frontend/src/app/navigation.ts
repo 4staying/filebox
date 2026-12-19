@@ -7,6 +7,8 @@ import type { View } from './views';
 export interface WorkspaceLocation {
   selectedAgent: AgentInfo | null;
   view: View;
+  /** Bumps when the user explicitly clicks the already-active view in Sidebar. */
+  sameViewTick: number;
   selectAgent: (id: string) => void;
   navigate: (view: View) => void;
 }

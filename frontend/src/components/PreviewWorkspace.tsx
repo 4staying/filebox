@@ -10,6 +10,7 @@ import {
   viewerStateKey,
 } from './previewKeepAlive';
 import PinIcon from './PinIcon';
+import { IconCollapse, IconExpand } from './icons';
 import { c, radius, font, shadow, menuList, menuListItemStyle, menuListSubStyle } from '../theme';
 import type { PreviewControls } from '../state/previewTabs';
 import type { AgentInfo } from '../api/client';
@@ -43,6 +44,10 @@ interface Props {
   onRevealInBrowser?: (root: string, dirPath: string) => void;
   /** Open the collection picker for the active previewed file. */
   onAddToCollection?: (root: string, path: string, anchor?: HTMLElement | null) => void;
+  collectionPickerOpen?: boolean;
+  /** Desktop Focus mode: left navigator pane is collapsed so preview spans 100%. */
+  expanded?: boolean;
+  onToggleExpand?: () => void;
 }
 
 /** Scroll `el` into view inside a horizontal scroller without touching ancestors. */
@@ -78,7 +83,7 @@ function scrollChildIntoList(list: HTMLElement, el: HTMLElement) {
 // Agent and tab references stay stable during splitter drags, so the preview
 // subtree skips those renders even as the parent resizes each frame.
 export const PreviewWorkspace = memo(function PreviewWorkspace({
-  agent, previewTabs, onRevealInBrowser, onAddToCollection,
+  agent, previewTabs, onRevealInBrowser, onAddToCollection, collectionPickerOpen = false, expanded = false, onToggleExpand,
 }: Props) {
   const { id: agentId, roots } = agent;
   const officeCapable = !!agent.capabilities?.office_pdf_preview;
@@ -93,6 +98,8 @@ export const PreviewWorkspace = memo(function PreviewWorkspace({
   const [hoveredPinId, setHoveredPinId] = useState<string | null>(null);
   // Path-in-header hover: inline styles have no :hover.
   const [pathHovered, setPathHovered] = useState(false);
+  const [hoveredPaneBtn, setHoveredPaneBtn] = useState<'expand' | 'close' | null>(null);
+  const [pressedPaneBtn, setPressedPaneBtn] = useState<'expand' | 'close' | null>(null);
   // Jump-to-tab dropdown: shown when 2+ tabs are open so a long strip can be
   // navigated without horizontal scrolling. Closed by outside click / Esc /
   // selecting a tab (or when the multi-tab strip itself unmounts).
@@ -357,9 +364,17 @@ export const PreviewWorkspace = memo(function PreviewWorkspace({
         <div style={styles.tabBarRow}>
           <div
             ref={tabStripRef}
+            className="filebox-tab-bar"
             style={styles.tabBar}
             role="tablist"
             aria-label="Open previews"
+            onWheel={(e) => {
+              const strip = tabStripRef.current;
+              if (!strip || strip.scrollWidth <= strip.clientWidth) return;
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                strip.scrollLeft += e.deltaY;
+              }
+            }}
           >
             {tabs.map((tab) => {
               const active = tab.id === activeTabId;
@@ -556,12 +571,49 @@ export const PreviewWorkspace = memo(function PreviewWorkspace({
                 roots={roots}
                 onRefresh={onRefresh}
                 onAddToCollection={onAddToCollection}
+                collectionPickerOpen={collectionPickerOpen}
               />
+              <span style={styles.actionDivider} aria-hidden />
+              {onToggleExpand && (
+                <button
+                  type="button"
+                  onClick={onToggleExpand}
+                  onMouseEnter={() => setHoveredPaneBtn('expand')}
+                  onMouseLeave={() => { setHoveredPaneBtn(null); setPressedPaneBtn(null); }}
+                  onPointerDown={() => setPressedPaneBtn('expand')}
+                  onPointerUp={() => setPressedPaneBtn(null)}
+                  onPointerCancel={() => setPressedPaneBtn(null)}
+                  aria-pressed={expanded}
+                  style={{
+                    ...styles.paneBtn,
+                    ...(hoveredPaneBtn === 'expand' ? styles.paneBtnHover : {}),
+                    ...(expanded ? styles.paneBtnActive : {}),
+                    ...(pressedPaneBtn === 'expand' ? styles.paneBtnPressed : {}),
+                  }}
+                  title={expanded ? 'Restore split view' : 'Expand preview'}
+                  aria-label={expanded ? 'Restore split view' : 'Expand preview'}
+                >
+                  {expanded
+                    ? <IconCollapse style={{ width: 14, height: 14 }} />
+                    : <IconExpand style={{ width: 14, height: 14 }} />}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onClose(activeTab.id)}
-                style={styles.closeBtn}
+                onMouseEnter={() => setHoveredPaneBtn('close')}
+                onMouseLeave={() => { setHoveredPaneBtn(null); setPressedPaneBtn(null); }}
+                onPointerDown={() => setPressedPaneBtn('close')}
+                onPointerUp={() => setPressedPaneBtn(null)}
+                onPointerCancel={() => setPressedPaneBtn(null)}
+                style={{
+                  ...styles.paneBtn,
+                  ...styles.closeBtn,
+                  ...(hoveredPaneBtn === 'close' ? styles.paneBtnHover : {}),
+                  ...(pressedPaneBtn === 'close' ? styles.paneBtnPressed : {}),
+                }}
                 title="Close (Esc)"
+                aria-label="Close preview"
               >
                 &times;
               </button>
@@ -690,6 +742,7 @@ const styles: Record<string, React.CSSProperties> = {
   tabBar: {
     display: 'flex', alignItems: 'stretch', flex: 1, minWidth: 0,
     overflowX: 'auto', overflowY: 'hidden',
+    scrollbarWidth: 'none',
   },
   tab: {
     display: 'flex', alignItems: 'center', gap: 6,
@@ -774,13 +827,13 @@ const styles: Record<string, React.CSSProperties> = {
   tabPickerHeader: {
     display: 'flex', alignItems: 'center', justifyContent: 'space-between',
     gap: 8, padding: '8px 12px 6px', flexShrink: 0,
-    fontSize: 11, fontWeight: 600, fontFamily: font.sans,
-    color: c.textMuted, letterSpacing: '0.02em', textTransform: 'uppercase' as const,
+    fontSize: 11.5, fontWeight: 600, fontFamily: font.sans,
+    color: c.textMuted,
     borderBottom: `1px solid ${c.borderSubtle}`,
   },
   tabPickerHeaderCount: {
     fontVariantNumeric: 'tabular-nums',
-    fontWeight: 500, textTransform: 'none' as const, letterSpacing: 0,
+    fontWeight: 500,
     color: c.textFaint,
   },
   tabPickerList: {
@@ -790,9 +843,9 @@ const styles: Record<string, React.CSSProperties> = {
   },
   // ── Active tab header ──
   header: {
-    display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12,
-    padding: '8px 16px', borderBottom: `1px solid ${c.border}`, background: c.bgSubtle,
-    flexShrink: 0,
+    display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8,
+    padding: '6px 10px 6px 12px', borderBottom: `1px solid ${c.border}`, background: c.bgSubtle,
+    flexShrink: 0, minWidth: 0, overflow: 'hidden',
   },
   path: {
     color: c.textMuted, fontSize: 12, fontFamily: font.mono,
@@ -811,10 +864,29 @@ const styles: Record<string, React.CSSProperties> = {
   pathBtnHover: {
     color: c.accent,
   },
-  actions: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 },
+  actions: { display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 },
+  actionDivider: {
+    width: 1, height: 14, background: c.border, margin: '0 4px', flexShrink: 0,
+  },
+  paneBtn: {
+    display: 'flex', alignItems: 'center', justifyContent: 'center',
+    width: 26, height: 26, padding: 0, flexShrink: 0,
+    borderWidth: 1, borderStyle: 'solid', borderColor: 'transparent', borderRadius: radius.sm,
+    background: 'transparent', color: c.textSecondary, cursor: 'pointer',
+    transition: 'background 0.12s, border-color 0.12s, box-shadow 0.12s, color 0.12s, transform 0.08s',
+  },
+  paneBtnHover: {
+    background: c.surface, borderColor: c.border, boxShadow: shadow.xs, color: c.text,
+  },
+  paneBtnActive: {
+    background: c.accentBg, borderColor: c.accent, color: c.accent,
+  },
+  paneBtnPressed: {
+    background: c.border, borderColor: c.border, boxShadow: 'none', color: c.text,
+    transform: 'scale(0.93)',
+  },
   closeBtn: {
-    background: 'none', border: 'none', color: c.textMuted, fontSize: 18,
-    cursor: 'pointer', padding: '0 4px', borderRadius: radius.sm,
+    fontSize: 18, lineHeight: 1, color: c.textMuted,
   },
   // ── Preview host ──
   // Active pane fills the body. Parked keep-alives use keepAliveParkStyle

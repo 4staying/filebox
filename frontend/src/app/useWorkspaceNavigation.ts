@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentInfo } from '../api/client';
 import type { FolderNavigation, PanelControls, SearchControls, WorkspaceLocation } from './navigation';
 import { useBrowsePosition } from './useBrowsePosition';
@@ -24,10 +24,14 @@ export function useWorkspaceNavigation(agents: AgentInfo[], isMobile: boolean) {
   const panel = usePanel();
   const { close: closeSearch } = panel;
   const [explorerLocate, setExplorerLocate] = useState<{ nonce: number } | null>(null);
+  const [sameViewTick, setSameViewTick] = useState(0);
+  const viewRef = useRef(view);
+  useLayoutEffect(() => { viewRef.current = view; }, [view]);
 
   const location: WorkspaceLocation = {
     selectedAgent,
     view,
+    sameViewTick,
     selectAgent(id) {
       setSelectedAgentId(id);
       setView('files');
@@ -36,6 +40,7 @@ export function useWorkspaceNavigation(agents: AgentInfo[], isMobile: boolean) {
     },
     navigate(next) {
       if (isMobile && next !== view) closeAll();
+      if (next === view) setSameViewTick(n => n + 1);
       setView(next);
       if (isMobile) drawer.close();
     },
@@ -58,20 +63,21 @@ export function useWorkspaceNavigation(agents: AgentInfo[], isMobile: boolean) {
     },
   };
 
-  // Keep this callback stable across splitter drags and tab changes.
+  // Keep this callback stable across view switches, splitter drags and tab changes
+  // so memoized PreviewWorkspace never re-renders on navigation.
   const revealFolder = useCallback((root: string, path: string) => {
     if (isMobile) {
       closeSearch();
       closeAll();
     }
-    if (view === 'explorer') {
+    if (viewRef.current === 'explorer') {
       // Repeated reveals of the same directory must re-arm the notice.
       setExplorerLocate(previous => ({ nonce: (previous?.nonce ?? 0) + 1 }));
     } else {
       setView('files');
     }
     applyNav(root, path);
-  }, [isMobile, closeSearch, closeAll, view, setView, applyNav]);
+  }, [isMobile, closeSearch, closeAll, setView, applyNav]);
 
   const browser: FolderNavigation = { ...position, revealFolder, explorerLocate };
 
