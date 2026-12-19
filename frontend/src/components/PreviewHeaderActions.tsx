@@ -1,9 +1,9 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { FileDownloadLink } from './FileDownloadLink';
-import { IconCheck, IconClipboard, IconCollection, IconRefresh } from './icons';
+import { IconCheck, IconClipboard, IconCollection, IconDownload, IconRefresh } from './icons';
 import { fullServerAddress } from './fullServerAddress';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
-import { c, radius } from '../theme';
+import { c, radius, shadow } from '../theme';
 import type { PreviewTab } from '../state/previewTabs';
 import type { RootInfo } from '../api/client';
 
@@ -13,30 +13,46 @@ interface Props {
   roots: RootInfo[];
   onRefresh: (tabId: string) => void;
   onAddToCollection?: (root: string, path: string, anchor?: HTMLElement | null) => void;
+  collectionPickerOpen?: boolean;
 }
 
 // ── Preview header actions ───────────────────────────────────────────────
-// The shared action row of a preview header: manual refresh (remounts the
-// preview body so viewers re-fetch), copy file address (full server-side
-// path), and download. Used by both the desktop tabbed header
-// (PreviewWorkspace) and the mobile single-tab header (MobilePreview), so behavior
-// and "Copied!" feedback stay identical on both layouts. The close button
-// stays with each layout (tab strip vs mobile Back bar).
+// Compact tactile ghost icon buttons shared by the desktop tabbed header
+// (PreviewWorkspace) and the mobile single-tab header (MobilePreview).
 export const PreviewHeaderActions = memo(function PreviewHeaderActions({
-  agentId, tab, roots, onRefresh, onAddToCollection,
+  agentId, tab, roots, onRefresh, onAddToCollection, collectionPickerOpen = false,
 }: Props) {
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [pressed, setPressed] = useState<string | null>(null);
   // Label is unique per file so the "Copied!" feedback only lights up on
   // the button that copied it (same convention as search hit rows).
   const copyLabel = `preview-${agentId}:${tab.root}:${tab.path}`;
   const copied = copiedPath === copyLabel;
   const canCollect = !!onAddToCollection && tab.entry.entry_type === 'file' && !tab.entry.denied;
+  const btnStyle = (id: string, active = false): React.CSSProperties => ({
+    ...styles.iconBtn,
+    ...(hovered === id ? styles.iconBtnHover : {}),
+    ...(active ? styles.iconBtnActive : {}),
+    ...(pressed === id ? styles.iconBtnPressed : {}),
+  });
+  const bindInteraction = (id: string) => ({
+    onMouseEnter: () => setHovered(id),
+    onMouseLeave: () => {
+      setHovered((prev) => (prev === id ? null : prev));
+      setPressed((prev) => (prev === id ? null : prev));
+    },
+    onPointerDown: () => setPressed(id),
+    onPointerUp: () => setPressed((prev) => (prev === id ? null : prev)),
+    onPointerCancel: () => setPressed((prev) => (prev === id ? null : prev)),
+  });
   return (
     <>
       <button
         type="button"
         onClick={() => onRefresh(tab.id)}
-        style={styles.iconBtn}
+        {...bindInteraction('refresh')}
+        style={btnStyle('refresh')}
         title="Refresh preview"
         aria-label={`Refresh preview of ${tab.title}`}
       >
@@ -45,8 +61,11 @@ export const PreviewHeaderActions = memo(function PreviewHeaderActions({
       {canCollect && (
         <button
           type="button"
+          data-collection-trigger="preview"
           onClick={(e) => onAddToCollection(tab.root, tab.path, e.currentTarget)}
-          style={styles.iconBtn}
+          {...bindInteraction('collect')}
+          aria-expanded={collectionPickerOpen}
+          style={btnStyle('collect', collectionPickerOpen)}
           title="Add to collection"
           aria-label={`Add ${tab.title} to collection`}
         >
@@ -56,38 +75,50 @@ export const PreviewHeaderActions = memo(function PreviewHeaderActions({
       <button
         type="button"
         onClick={() => void copyToClipboard(fullServerAddress(roots, tab.root, tab.path), copyLabel)}
-        style={styles.iconBtn}
+        {...bindInteraction('copy')}
+        style={btnStyle('copy', copied)}
         title={copied ? 'Copied!' : 'Copy file address'}
         aria-label="Copy file address"
       >
         {copied
-          ? <IconCheck style={{ width: 14, height: 14, color: c.accent }} />
+          ? <IconCheck style={{ width: 14, height: 14 }} />
           : <IconClipboard style={{ width: 14, height: 14 }} />}
       </button>
-      <FileDownloadLink
-        agentId={agentId}
-        root={tab.root}
-        path={tab.path}
-        style={styles.downloadLink}
-      />
+      <span
+        {...bindInteraction('download')}
+        style={{ display: 'flex' }}
+      >
+        <FileDownloadLink
+          agentId={agentId}
+          root={tab.root}
+          path={tab.path}
+          title="Download"
+          aria-label={`Download ${tab.title}`}
+          style={{ ...btnStyle('download'), cursor: undefined }}
+        >
+          <IconDownload style={{ width: 14, height: 14 }} />
+        </FileDownloadLink>
+      </span>
     </>
   );
 });
 
 const styles: Record<string, React.CSSProperties> = {
-  // Icon-only action (refresh / copy): bordered chrome shared with the
-  // download link so the header's action row reads as one unit.
   iconBtn: {
     display: 'flex', alignItems: 'center', justifyContent: 'center',
-    width: 28, height: 28, padding: 0,
-    border: `1px solid ${c.border}`, borderRadius: radius.sm,
+    width: 26, height: 26, padding: 0, flexShrink: 0,
+    borderWidth: 1, borderStyle: 'solid', borderColor: 'transparent', borderRadius: radius.sm,
     background: 'transparent', color: c.textSecondary, cursor: 'pointer',
-    transition: 'background 0.15s, border-color 0.15s, color 0.15s',
+    transition: 'background 0.12s, border-color 0.12s, box-shadow 0.12s, color 0.12s, transform 0.08s',
   },
-  downloadLink: {
-    color: c.textSecondary, fontSize: 12, textDecoration: 'none',
-    padding: '4px 10px', borderRadius: radius.sm,
-    border: `1px solid ${c.border}`, background: 'transparent',
-    transition: 'background 0.15s, border-color 0.15s, color 0.15s',
+  iconBtnHover: {
+    background: c.surface, borderColor: c.border, boxShadow: shadow.xs, color: c.text,
+  },
+  iconBtnActive: {
+    background: c.accentBg, borderColor: c.accent, color: c.accent,
+  },
+  iconBtnPressed: {
+    background: c.border, borderColor: c.border, boxShadow: 'none', color: c.text,
+    transform: 'scale(0.93)',
   },
 };

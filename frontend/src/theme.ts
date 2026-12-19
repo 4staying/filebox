@@ -215,11 +215,9 @@ export const settingsLayout = {
     flex: 1,
   },
   eyebrow: {
-    margin: '0 0 4px',
-    fontSize: 11,
-    fontWeight: 600,
-    letterSpacing: '0.04em',
-    textTransform: 'uppercase' as const,
+    margin: '0 0 3px',
+    fontSize: 12,
+    fontWeight: 500,
     color: c.textMuted,
   },
   pageTitle: {

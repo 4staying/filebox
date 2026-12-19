@@ -1523,11 +1523,9 @@ const styles: Record<string, CSSProperties> = {
     fontFamily: font.sans,
   },
   boundChipLabel: {
-    fontSize: 9.5,
-    fontWeight: 600,
+    fontSize: 10.5,
+    fontWeight: 500,
     color: c.textMuted,
-    letterSpacing: '0.04em',
-    textTransform: 'uppercase',
     lineHeight: 1.2,
   },
   boundChipValue: {

@@ -596,10 +596,8 @@ const styles: Record<string, React.CSSProperties> = {
   },
   disabledTag: {
     flexShrink: 0,
-    fontSize: 10.5,
-    fontWeight: 600,
-    letterSpacing: '0.03em',
-    textTransform: 'uppercase' as const,
+    fontSize: 11,
+    fontWeight: 500,
     color: c.textMuted,
     background: c.bgMuted,
     padding: '2px 6px',
@@ -755,11 +753,9 @@ const styles: Record<string, React.CSSProperties> = {
     flex: '2 1 200px',
   },
   fieldLabel: {
-    fontSize: 11,
-    fontWeight: 600,
-    color: c.textMuted,
-    letterSpacing: '0.02em',
-    textTransform: 'uppercase' as const,
+    fontSize: 12,
+    fontWeight: 500,
+    color: c.textSecondary,
   },
   input: {
     padding: '9px 12px',

@@ -179,7 +179,7 @@ export function FileRowActionMenu({
   if (entry.modified && Number.isFinite(Date.parse(entry.modified))) {
     metaParts.push(formatDate(entry.modified));
   }
-  const metaLabel = metaParts.join(' · ');
+  const metaLabel = metaParts.join(', ');
 
   const itemStyle = (opts: {
     hovered?: boolean;

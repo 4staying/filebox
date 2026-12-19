@@ -249,7 +249,7 @@ export function AboutDialog({ open, health, agents, healthError, isLikelyDev, on
                 const components = ['hub', 'agent', 'frontend']
                   .filter((component) => row.components.includes(component))
                   .map((component) => component === 'hub' ? 'Hub' : component === 'agent' ? 'Agent' : 'Frontend')
-                  .join(' · ');
+                  .join(', ');
                 return (
                   <div key={row.id} style={styles.licenseEntry}>
                     <button
@@ -362,8 +362,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   row: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   label: {
-    fontSize: 12, color: c.textMuted, fontWeight: 500,
-    textTransform: 'uppercase', letterSpacing: '0.04em',
+    fontSize: 12.5, color: c.textMuted, fontWeight: 500,
   },
   value: {
     fontSize: 13, color: c.text, fontFamily: font.mono, fontWeight: 600,
@@ -430,8 +429,8 @@ const styles: Record<string, React.CSSProperties> = {
   },
   divider: { height: 1, background: c.border, margin: '4px 0' },
   sectionTitle: {
-    fontSize: 11, textTransform: 'uppercase', color: c.textMuted,
-    letterSpacing: 0.8, fontWeight: 600,
+    fontSize: 12, color: c.textSecondary,
+    fontWeight: 600,
   },
   errorBanner: {
     background: c.dangerBg, border: `1px solid ${c.danger}20`, borderRadius: radius.md,
@@ -443,8 +442,8 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 8,
   },
   diagCardTitle: {
-    fontSize: 11, textTransform: 'uppercase', color: c.textMuted,
-    letterSpacing: 0.5, fontWeight: 500,
+    fontSize: 12, color: c.textMuted,
+    fontWeight: 500,
   },
   agentList: { display: 'flex', flexDirection: 'column' },
   agentEntry: { padding: '10px 0', borderTop: `1px solid ${c.borderSubtle}` },

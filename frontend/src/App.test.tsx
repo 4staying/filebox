@@ -15,8 +15,12 @@ import App from './App';
 vi.mock('./state/session', () => ({ useSession: () => ({ loggedIn: true }) }));
 vi.mock('./state/health', () => ({ useHealth: () => ({ agents, confirmedAgents: agents, invalidate: refresh }) }));
 vi.mock('./components/LoginAudit', () => ({ LoginAudit: () => <div id="audit" /> }));
+let previewRenderCount = 0;
 vi.mock('./components/PreviewPane', () => ({
-  PreviewPane: ({ path }: { path: string }) => <div id="preview">{path}</div>,
+  PreviewPane: ({ path }: { path: string }) => {
+    previewRenderCount++;
+    return <div id="preview">{path}</div>;
+  },
 }));
 vi.mock('./components/FileBrowser', () => ({
   FileBrowser: function Files({ selectedRoot, currentPath, onApplyNav, onSwitchRoot, onFileSelect,
@@ -74,6 +78,7 @@ const render = () => act(async () => root.render(<App />));
 beforeEach(() => {
   rotateSession();
   streams.length = 0;
+  previewRenderCount = 0;
   refresh.mockClear();
   agents = [agent('A'), agent('B')];
   localStorage.clear();
@@ -154,10 +159,10 @@ it('restores each root and agent independently and prunes tabs on root removal',
   await render();
   expect(find('#preview')).toBeNull();
   expect(find('#position')?.textContent).toBe('data:/work');
-  click('B · Online');
+  click('B (Online)');
   expect(find('#position')?.textContent).toBe('data:/');
   click('Open');
-  click('A · Online');
+  click('A (Online)');
   expect(find('#preview')).toBeNull();
   expect(find('#position')?.textContent).toBe('data:/work');
 });
@@ -234,7 +239,7 @@ it('never probes another agent’s path or lets an aborted restore overwrite a n
   vi.mocked(api.fsStat).mockReturnValueOnce(probe).mockRejectedValue(new Error('offline'));
   await render();
   const signal = vi.mocked(api.fsStat).mock.calls[0][3];
-  await act(async () => find('[title="B · Online"]')!.click());
+  await act(async () => find('[title="B (Online)"]')!.click());
   expect(signal?.aborted).toBe(true);
   expect(vi.mocked(api.fsStat).mock.calls.map(([id, , path]) => [id, path])).toEqual([
     ['A', '/old'], ['B', '/other'],
@@ -317,27 +322,108 @@ it('hands a window drop to the selected destination exactly once in StrictMode',
   };
   await act(async () => { expect(drop()).toBe(true); });
   expect(upload).toHaveBeenCalledExactlyOnceWith({ agentId: 'A', targetId: 'original' }, file, expect.any(Function), expect.any(AbortSignal));
-  click('B · Online');
+  click('B (Online)');
   expect(find('[title="Transfer"]')).toBeNull();
   expect(drop()).toBe(false);
 });
 
-it('reuses desktop tabs in Collections and keeps preview hosts out of hidden panels', async () => {
+it('keeps one persistent PreviewWorkspace across Files, Explorer, Collections and parked non-file views', async () => {
   agents[0].collections = [{ name: 'notes', items: [] }];
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   await render();
   click('Open');
+  const initialBody = find('#preview');
+  const rendersAfterOpen = previewRenderCount;
+  expect(initialBody?.textContent).toBe('/a.txt');
+
+  // Switching across file navigators never unmounts or re-renders PreviewWorkspace.
   click('Collections');
   expect(host.querySelectorAll('#preview')).toHaveLength(1);
+  expect(find('#preview')).toBe(initialBody);
   expect(find('#preview')?.closest('[style*="visibility: hidden"]')).toBeNull();
-  const body = find('#preview');
-  click('Refresh preview');
-  expect(find('#preview')).not.toBe(body);
-  click('Audit');
-  expect(find('#preview')).toBeNull();
+
   click('Explorer');
+  expect(find('#preview')).toBe(initialBody);
+  expect(previewRenderCount).toBe(rendersAfterOpen);
+
+  // Health telemetry churn (rtt_ms / last_seen) does not re-render PreviewWorkspace.
+  agents = [{ ...agents[0], rtt_ms: 42, last_seen: 999 }, agents[1]];
+  await render();
+  expect(find('#preview')).toBe(initialBody);
+  expect(previewRenderCount).toBe(rendersAfterOpen);
+
+  // Manual refresh intentionally remounts the preview body.
+  click('Refresh preview');
+  const refreshedBody = find('#preview');
+  expect(refreshedBody).not.toBe(initialBody);
+
+  // Visiting a non-file view parks the workbench offscreen (inert, no visibility:hidden)
+  // instead of tearing down active PDFs/iframes, and returning unparks the same DOM node.
+  click('Audit');
+  expect(find('#audit')).toBeTruthy();
+  expect(find('#preview')).toBe(refreshedBody);
+  expect(find('[data-workbench-state]')?.getAttribute('data-workbench-state')).toBe('parked');
+  expect(find('#preview')?.closest('[inert]')).toBeTruthy();
+  expect(find('#preview')?.closest('[aria-hidden="true"]')).toBeTruthy();
+  expect(find('#preview')?.closest('[style*="visibility: hidden"]')).toBeNull();
+
+  click('Explorer');
+  expect(find('#preview')).toBe(refreshedBody);
+  expect(find('[data-workbench-state]')?.getAttribute('data-workbench-state')).toBe('visible');
+  expect(find('#preview')?.closest('[inert]')).toBeNull();
   expect(find('#preview')?.textContent).toBe('/a.txt');
+});
+
+it('expands preview into Focus mode without unmounting navigators and restores on navigator switch or reveal', async () => {
+  agents[0].collections = [{ name: 'notes', items: [] }];
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  await render();
+  const files = find('#files');
+  const tree = find('#tree');
+  click('Open');
+  const preview = find('#preview');
+
+  // Expand preview to 100%: left pane parks cleanly, preview & lists stay mounted.
+  click('Expand preview');
+  expect(find('#preview')).toBe(preview);
+  expect(find('#files')).toBe(files);
+  expect(find('#tree')).toBe(tree);
+  expect(find('#files')?.closest('[inert]')).toBeTruthy();
+  expect(find('[title="Restore split view"]')).toBeTruthy();
+
+  // Visiting a non-file view and coming back to the same file view keeps Focus mode.
+  click('Audit');
+  click('Files');
+  expect(find('#preview')).toBe(preview);
+  expect(find('[title="Restore split view"]')).toBeTruthy();
+
+  // Re-clicking the already-active file navigator in Sidebar restores the split view.
+  click('Files');
+  expect(find('#preview')).toBe(preview);
+  expect(find('[title="Expand preview"]')).toBeTruthy();
+
+  // Switching to a different navigator automatically restores the split view.
+  click('Expand preview');
+  expect(find('[title="Restore split view"]')).toBeTruthy();
+  click('Explorer');
+  expect(find('#preview')).toBe(preview);
+  expect(find('#tree')?.dataset.active).toBe('true');
+  expect(find('[title="Expand preview"]')).toBeTruthy();
+
+  // Clicking the preview path breadcrumb also restores the split view.
+  click('Expand preview');
+  expect(find('#tree')?.dataset.active).toBe('false');
+  click('Show containing folder in file browser');
+  expect(find('#preview')).toBe(preview);
+  expect(find('[title="Expand preview"]')).toBeTruthy();
+
+  // Clicking the Add-to-collection trigger toggles the picker open and closed.
+  click('Add to collection');
+  expect(find('[role="dialog"]')).toBeTruthy();
+  click('Add to collection');
+  expect(find('[role="dialog"]')).toBeNull();
 });
 
 it('commits sidebar width once and recovers when transitionend is skipped', async () => {
@@ -367,12 +453,12 @@ it('keeps A’s preferred root through a temporary fallback and navigation on B'
   agents[0].roots[1].enabled = false;
   await render();
   expect(find('#position')?.textContent).toBe('data:/');
-  click('B · Online');
+  click('B (Online)');
   click('Browse');
   expect(JSON.parse(localStorage.getItem('filebox.navPos')!).A.root).toBe('alt');
   agents = [agent('A'), agent('B')];
   await render();
-  click('A · Online');
+  click('A (Online)');
   expect(find('#position')?.textContent).toBe('alt:/');
 });
 
@@ -419,8 +505,8 @@ it('keeps the preferred path on Agent overload and validates again on return', a
   await render();
   expect(JSON.parse(localStorage.getItem('filebox.navPos')!).A.path).toBe('/work/good');
   expect(api.fsStat).toHaveBeenCalledTimes(1);
-  click('B · Online');
-  await act(async () => find('[title="A · Online"]')!.click());
+  click('B (Online)');
+  await act(async () => find('[title="A (Online)"]')!.click());
   expect(vi.mocked(api.fsStat).mock.calls.map(call => call[2])).toEqual(['/work/good', '/work/good']);
 });
 
@@ -467,8 +553,8 @@ it('cancels the old collection open across A → B → A, even if the transport 
   click('Collections');
   click('data/delayed.txt');
   const signal = vi.mocked(api.fsStat).mock.lastCall![3];
-  click('B · Online');
-  click('A · Online');
+  click('B (Online)');
+  click('A (Online)');
   click('Open');
   await act(async () => finish());
   expect(find('#preview')?.textContent).toBe('/a.txt');

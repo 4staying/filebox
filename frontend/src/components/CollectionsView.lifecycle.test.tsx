@@ -7,7 +7,6 @@ import type { PreviewControls } from '../state/previewTabs';
 import { CollectionsView } from './CollectionsView';
 
 vi.mock('../state/useIsMobile', () => ({ useIsMobile: () => false }));
-vi.mock('./PreviewWorkspace', () => ({ PreviewWorkspace: () => null }));
 
 const path = '/recovered.txt';
 const stat = { path, entry_type: 'file' as const, size: 1, modified: null, denied: false };
@@ -22,9 +21,9 @@ let root: Root;
 let host: HTMLDivElement;
 const select = vi.fn();
 const show = (visible = true) => act(async () => root.render(visible && (
-  <CollectionsView agent={agent} onFileSelect={select} hidePreview
+  <CollectionsView agent={agent} onFileSelect={select}
     previewTabs={{ activeTab: null, activeTabId: null } as PreviewControls}
-    splitRatio={0.5} onSplitRatioChange={vi.fn()} onOpenInFiles={vi.fn()} onRefresh={vi.fn()} />
+    onOpenInFiles={vi.fn()} onRefresh={vi.fn()} />
 )));
 const click = () => act(async () => host.querySelector<HTMLElement>('[title="data/recovered.txt"]')!.click());
 

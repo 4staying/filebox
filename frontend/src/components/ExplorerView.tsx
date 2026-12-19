@@ -226,7 +226,7 @@ function AgentExplorer({
     useExplorerExpansion(agentId, enabledRoots, active, showNotice, sortBy, sortAsc);
   const selectedNode = useMemo(() => rows.find(selectedId), [rows, selectedId]);
   const { viewportRef, listRef, height, layout, trailId, onScroll } =
-    useExplorerViewport(rows, selectedId, rowHeight, visible);
+    useExplorerViewport(rows, selectedId, rowHeight, visible, active);
   const { navigateHere, stop, cancel, finding } = useExplorerNavigation({
     currentKey, nonce: locateNonce, ready: active && height > 0, rows, nodes, actions,
     listRef, select: setSelectedId, onNavigateDir, showNotice,

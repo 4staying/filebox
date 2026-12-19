@@ -626,21 +626,16 @@ export const styles: Record<string, React.CSSProperties> = {
   toolbarBtn: {
     padding: '4px 10px', borderRadius: radius.sm, border: `1px solid ${c.border}`,
     background: 'transparent', color: c.textSecondary, cursor: 'pointer',
-    fontSize: 12, lineHeight: 1, transition: 'background 0.15s, border-color 0.15s, color 0.15s',
+    fontSize: 12, lineHeight: 1, whiteSpace: 'nowrap', flexShrink: 0,
+    transition: 'background 0.15s, border-color 0.15s, color 0.15s',
   },
   toolbarPath: {
-    flex: 1, textAlign: 'right', color: c.textMuted, fontSize: 11,
+    flex: 1, minWidth: 0, textAlign: 'right', color: c.textMuted, fontSize: 11,
     fontFamily: font.mono, overflow: 'hidden', textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
   htmlContent: {
     flex: 1, position: 'relative', overflow: 'hidden',
-  },
-  sourceCode: {
-    margin: 0, padding: 16, height: '100%', overflow: 'auto',
-    background: c.surface, color: c.text, fontSize: 13,
-    fontFamily: font.mono,
-    lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-all',
   },
   code: {
     fontFamily: font.mono,
@@ -650,22 +645,24 @@ export const styles: Record<string, React.CSSProperties> = {
   },
   codeToolbar: {
     display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-    padding: '6px 12px', gap: 12,
+    padding: '5px 10px', gap: 8, minWidth: 0, overflow: 'hidden',
     borderBottom: `1px solid ${c.border}`, background: c.bgSubtle,
+    flexShrink: 0,
   },
   metaInfo: {
     color: c.textMuted, fontSize: 11, fontFamily: font.mono,
-    flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+    flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
   },
   toolBtn: {
-    padding: '3px 10px', borderRadius: radius.sm, border: `1px solid ${c.border}`,
+    padding: '3px 8px', borderRadius: radius.sm, border: `1px solid ${c.border}`,
     background: 'transparent', color: c.textSecondary, cursor: 'pointer',
-    fontSize: 11, lineHeight: 1, transition: 'background 0.15s, border-color 0.15s, color 0.15s',
+    fontSize: 11, lineHeight: 1.2, whiteSpace: 'nowrap', flexShrink: 0,
+    transition: 'background 0.15s, border-color 0.15s, color 0.15s',
   },
   toolBtnCopied: {
-    padding: '3px 10px', borderRadius: radius.sm, border: `1px solid ${c.success}`,
+    padding: '3px 8px', borderRadius: radius.sm, border: `1px solid ${c.success}`,
     background: c.successBg, color: c.success, cursor: 'default',
-    fontSize: 11, lineHeight: 1,
+    fontSize: 11, lineHeight: 1.2, whiteSpace: 'nowrap', flexShrink: 0,
   },
   imageStage: {
     flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',

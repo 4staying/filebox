@@ -22,6 +22,9 @@ Browser ──HTTPS──▶ Hub ◀──WSS (outbound)── Agent ──▶ l
 - **Frontend is the control surface.** Roots, pins, collections, and forwards are managed from the UI; CLI is bootstrap/recovery only.
 - **Aesthetics & compactness first.** Keep buttons, fields, options, and panels compact and refined on every client. Do not enlarge controls or add hidden touch-target padding.
 - **Styling & icons.** All UI tokens come from `frontend/src/theme.ts` (no hardcoded colors). Inline styles only (no CSS modules, no Tailwind). Custom 16×16 SVG icons only — **no emojis in the frontend**.
+- **UI design blacklist (never do these):**
+  - **No forced all-caps UI labels** (`textTransform: 'uppercase'` / shouting ALL CAPS on section headers, column headers, popovers, field labels, or status tags). Use natural Sentence/Title case; preserve uppercase only for genuine acronyms and file-type badges (`PDF`, `CSV`, `CPU`, `IP`, etc.).
+  - **No middot (`·` / ` · `) separators** in UI text or metadata strings. Separate items with layout spacing (`gap`), commas, parentheses, slashes, or subtle hairline dividers instead.
 - **Reconnect forever & never freeze silently.** Long operations must show progress, support cancel, bound memory/queues, and report clear failed / stalled / retryable states (stalled = no progress, not slow).
 - **No drive-by formatting.** Do not run `cargo fmt`, `rustfmt`, or Prettier unless explicitly asked.
 

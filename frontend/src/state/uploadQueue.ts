@@ -190,7 +190,7 @@ export function createUploadQueue() {
       controller.abort();
     }
     publish(rows.map(row => row.target === target && row.state === 'uploading'
-      ? { ...row, state: 'error', pct: null, message: row.id === uncertain ? 'Stopped · Check the original folder for the final result' : 'Cancelled' } : row));
+      ? { ...row, state: 'error', pct: null, message: row.id === uncertain ? 'Stopped — Check the original folder for the final result' : 'Cancelled' } : row));
     for (const listener of changes) listener(target);
     void drain();
   }

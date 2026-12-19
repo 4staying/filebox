@@ -7,8 +7,6 @@ import type { AgentInfo, CollectionInfo, CollectionItem, FsEntry } from '../api/
 import * as api from '../api/client';
 import { statToFsEntry } from '../api/client';
 import { c, radius, font } from '../theme';
-import { PreviewWorkspace } from './PreviewWorkspace';
-import { WorkspaceSplit } from './WorkspaceSplit';
 import { FileEntryList, type FileEntryListRowModel } from './FileEntryList';
 import { fileListStyles, sortFileListRows, type FileListSortKey } from './fileListShared';
 import type { FileRowMenuAction } from './FileRowActionMenu';
@@ -20,14 +18,10 @@ interface Props {
   agent: AgentInfo;
   previewTabs: PreviewControls;
   onFileSelect: (root: string, path: string, entry: FsEntry) => void;
-  splitRatio: number;
-  onSplitRatioChange: (ratio: number) => void;
   onOpenInFiles: (root: string, path: string) => void;
   onRefresh: () => void;
-  /** Mobile: hide file list while MobilePreview is fullscreen. */
-  hideList?: boolean;
-  /** Mobile: WorkspaceContent renders the preview separately. */
-  hidePreview?: boolean;
+  /** False when parked behind mobile preview or another view. */
+  active?: boolean;
 }
 
 type ItemStatus = 'ok' | 'missing' | 'denied' | 'unknown';
@@ -52,6 +46,7 @@ interface CachedMeta {
 
 const MAX_META_ENTRIES = 4096;
 const sessionCaches = new WeakMap<AbortSignal, Map<string, CachedMeta>>();
+const sessionSelectedCollections = new WeakMap<AbortSignal, Map<string, string>>();
 
 function metadataCache() {
   const session = currentSession();
@@ -59,6 +54,16 @@ function metadataCache() {
   if (!store) {
     store = new Map();
     sessionCaches.set(session, store);
+  }
+  return store;
+}
+
+function selectedCollectionStore() {
+  const session = currentSession();
+  let store = sessionSelectedCollections.get(session);
+  if (!store) {
+    store = new Map();
+    sessionSelectedCollections.set(session, store);
   }
   return store;
 }
@@ -85,16 +90,17 @@ export function CollectionsView({
   agent,
   previewTabs,
   onFileSelect,
-  splitRatio,
-  onSplitRatioChange,
   onOpenInFiles,
   onRefresh,
-  hideList = false,
-  hidePreview = false,
+  active = true,
 }: Props) {
   const isMobile = useIsMobile();
   const collections = agent.collections ?? [];
-  const [selectedName, setSelectedName] = useState<string | null>(collections[0]?.name ?? null);
+  const [selectedName, setSelectedName] = useState<string | null>(() => {
+    const remembered = selectedCollectionStore().get(agent.id);
+    if (remembered && collections.some((c) => c.name === remembered)) return remembered;
+    return collections[0]?.name ?? null;
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [newOpen, setNewOpen] = useState(false);
@@ -112,14 +118,23 @@ export function CollectionsView({
   }, [sortBy]);
 
   useEffect(() => {
+    const store = selectedCollectionStore();
     if (collections.length === 0) {
       setSelectedName(null);
+      store.delete(agent.id);
       return;
     }
     if (!selectedName || !collections.some((c) => c.name === selectedName)) {
-      setSelectedName(collections[0].name);
+      const remembered = store.get(agent.id);
+      const next = remembered && collections.some((c) => c.name === remembered)
+        ? remembered
+        : collections[0].name;
+      setSelectedName(next);
+      store.set(agent.id, next);
+      return;
     }
-  }, [collections, selectedName]);
+    store.set(agent.id, selectedName);
+  }, [agent.id, collections, selectedName]);
 
   const selected = useMemo(
     () => collections.find((c) => c.name === selectedName) ?? null,
@@ -152,7 +167,6 @@ export function CollectionsView({
   }, [agent.id, mappings]);
 
   const activeTab = previewTabs.activeTab;
-  const showInlinePreview = !hidePreview && !!activeTab && activeTab.agentId === agent.id;
 
   const rawListRows: FileEntryListRowModel[] = useMemo(() => {
     if (!selected) return [];
@@ -484,7 +498,7 @@ export function CollectionsView({
 
   // ← → flip through collection files (same affordance as Files directory nav).
   useEffect(() => {
-    if (isMobile || hidePreview || !activeTab || activeTab.agentId !== agent.id) return;
+    if (isMobile || !active || !activeTab || activeTab.agentId !== agent.id) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       const target = e.target as HTMLElement | null;
@@ -505,7 +519,7 @@ export function CollectionsView({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [isMobile, hidePreview, activeTab, agent.id, listRows, openItem]);
+  }, [isMobile, active, activeTab, agent.id, listRows, openItem]);
 
   if (collections.length === 0) {
     return (
@@ -577,50 +591,40 @@ export function CollectionsView({
       )}
       {error && <div style={styles.errorBar}>{error}</div>}
 
-      {!hideList && (
-        <WorkspaceSplit
-          splitRatio={splitRatio}
-          onSplitRatioChange={onSplitRatioChange}
-          showPreview={showInlinePreview}
-          style={{ flex: 1 }}
-          list={(
-            <FileEntryList
-              rows={listRows}
-              sortBy={sortBy}
-              sortAsc={sortAsc}
-              onToggleSort={toggleSort}
-              showRootColumn
-              emptyMessage="Empty — add from Files."
-              onRowClick={(row) => handleSelectRow(row)}
-              renderNameHoverActions={renderNameHoverActions}
-              getRowMenuActions={getRowMenuActions}
-              allowHoverActionsWhenBlocked
-            />
-          )}
-          preview={(
-            <PreviewWorkspace agent={agent} previewTabs={previewTabs} onRevealInBrowser={onOpenInFiles} />
-          )}
+      <div style={styles.listWrap}>
+        <FileEntryList
+          rows={listRows}
+          sortBy={sortBy}
+          sortAsc={sortAsc}
+          onToggleSort={toggleSort}
+          showRootColumn
+          emptyMessage="Empty — add from Files."
+          onRowClick={(row) => handleSelectRow(row)}
+          renderNameHoverActions={renderNameHoverActions}
+          getRowMenuActions={getRowMenuActions}
+          allowHoverActionsWhenBlocked
         />
-      )}
+      </div>
     </div>
   );
 }
 
 const styles: Record<string, React.CSSProperties> = {
-  wrap: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
+  wrap: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, flex: 1, minWidth: 0 },
+  listWrap: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' },
   toolbar: {
-    display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px',
-    borderBottom: `1px solid ${c.border}`, flexShrink: 0,
+    display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, padding: '8px 10px',
+    borderBottom: `1px solid ${c.border}`, flexShrink: 0, minWidth: 0,
   },
   select: {
     fontSize: 13, padding: '4px 8px', borderRadius: radius.sm,
     border: `1px solid ${c.border}`, background: c.bgSubtle, color: c.text,
-    fontFamily: font.sans, minWidth: 140,
+    fontFamily: font.sans, flex: '1 1 110px', minWidth: 0, maxWidth: 220,
   },
   btn: {
     padding: '4px 10px', borderRadius: radius.sm, border: `1px solid ${c.border}`,
     background: c.bgSubtle, color: c.text, cursor: 'pointer', fontSize: 12,
-    fontFamily: font.sans,
+    fontFamily: font.sans, whiteSpace: 'nowrap', flexShrink: 0,
   },
   btnPrimary: {
     padding: '6px 14px', borderRadius: radius.sm, border: 'none',
@@ -630,18 +634,18 @@ const styles: Record<string, React.CSSProperties> = {
   btnDanger: {
     padding: '4px 10px', borderRadius: radius.sm, border: `1px solid ${c.border}`,
     background: 'transparent', color: c.danger, cursor: 'pointer', fontSize: 12,
-    fontFamily: font.sans,
+    fontFamily: font.sans, whiteSpace: 'nowrap', flexShrink: 0,
   },
   pendingBadge: {
     fontSize: 11, color: c.warning, background: c.warningBg,
-    padding: '2px 8px', borderRadius: radius.pill,
+    padding: '2px 8px', borderRadius: radius.pill, whiteSpace: 'nowrap', flexShrink: 0,
   },
   newBar: {
-    display: 'flex', gap: 8, padding: '6px 12px', borderBottom: `1px solid ${c.border}`,
+    display: 'flex', gap: 6, padding: '6px 10px', borderBottom: `1px solid ${c.border}`, minWidth: 0,
   },
   newRow: { display: 'flex', gap: 8, marginTop: 28 },
   input: {
-    flex: 1, fontSize: 13, padding: '6px 8px', borderRadius: radius.sm,
+    flex: 1, minWidth: 0, fontSize: 13, padding: '6px 8px', borderRadius: radius.sm,
     border: `1px solid ${c.border}`, background: c.bgSubtle, color: c.text,
     fontFamily: font.sans,
   },

@@ -154,9 +154,9 @@ export function CsvPreview({ url, ext, agentId, root, path, downloadPath = path,
     <div ref={scrollRef} style={styles.codeContainer}>
       <div style={styles.codeToolbar}>
         <span style={styles.metaInfo}>
-          {parsed.totalRecords.toLocaleString()} rows{isTruncated ? ` · showing first ${CSV_PREVIEW_ROWS}` : ''} · delim: {delimLabel}
+          {parsed.totalRecords.toLocaleString()} rows{isTruncated ? ` (showing first ${CSV_PREVIEW_ROWS})` : ''}, delim: {delimLabel}
         </span>
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexShrink: 0 }}>
           <button
             onClick={() => setView(view === 'table' ? 'raw' : 'table')}
             style={styles.toolBtn}

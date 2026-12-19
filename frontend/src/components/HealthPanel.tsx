@@ -104,8 +104,8 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '14px 18px', marginBottom: 12, boxShadow: shadow.xs,
   },
   cardTitle: {
-    fontSize: 11, textTransform: 'uppercase', color: c.textMuted,
-    letterSpacing: 0.5, marginBottom: 10, fontWeight: 500,
+    fontSize: 12, color: c.textMuted,
+    marginBottom: 10, fontWeight: 500,
   },
   row: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 },
   label: { color: c.textMuted, fontSize: 13, minWidth: 60 },

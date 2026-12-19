@@ -16,7 +16,7 @@ function statusMeta(status: AgentInfo['status']) {
   return { color: c.textMuted, label: 'Offline' };
 }
 
-/** Compact meta: latency · root inventory · pending (status via the green/amber dot). */
+/** Compact meta: latency, root inventory, pending (status via the green/amber dot). */
 function agentMeta(a: AgentInfo): string {
   const roots = a.roots.filter((r) => r.enabled).length;
   const parts: string[] = [];
@@ -24,7 +24,7 @@ function agentMeta(a: AgentInfo): string {
   if (a.rtt_ms !== null) parts.push(`${a.rtt_ms} ms`);
   parts.push(`${roots} root${roots === 1 ? '' : 's'}`);
   if (a.pending_resource_update) parts.push('pending');
-  return parts.join(' · ');
+  return parts.join(', ');
 }
 
 export function BackendList({ agents, selectedId, onSelect, collapsed = false, compact = false }: Props) {
@@ -89,7 +89,7 @@ function AgentRow({
       onClick={() => onSelect(a.id)}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      title={`${a.name} · ${statusLabel}${a.rtt_ms !== null ? ` · ${a.rtt_ms}ms` : ''}`}
+      title={`${a.name} (${statusLabel}${a.rtt_ms !== null ? `, ${a.rtt_ms}ms` : ''})`}
       style={{
         ...styles.item,
         ...(compact ? styles.itemCompact : null),
@@ -127,7 +127,7 @@ function CollapsedAgentItem({
       onClick={() => onSelect(a.id)}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      title={`${a.name} · ${statusLabel}${a.rtt_ms !== null ? ` · ${a.rtt_ms}ms` : ''}`}
+      title={`${a.name} (${statusLabel}${a.rtt_ms !== null ? `, ${a.rtt_ms}ms` : ''})`}
       style={{
         ...styles.collapsedItem,
         ...(selected ? styles.collapsedItemSelected : hovered ? styles.collapsedItemHover : null),

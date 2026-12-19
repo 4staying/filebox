@@ -320,16 +320,13 @@ export function Login({ onLogin, onInstallApp }: Props) {
         <p style={styles.footerNote}>
           Read-only remote file browser
           {onInstallApp && (
-            <>
-              {' · '}
-              <button
-                type="button"
-                onClick={onInstallApp}
-                style={styles.installLink}
-              >
-                Install app
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={onInstallApp}
+              style={{ ...styles.installLink, marginLeft: 10 }}
+            >
+              Install app
+            </button>
           )}
         </p>
       </div>
