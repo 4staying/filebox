@@ -2,6 +2,19 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v3.8.0
+
+### Added
+- Single-host persistent preview workbench across `Files`, `Explorer`, and `Collections` with focus-preview expansion, direct-DOM splitter dragging, and WebKit-safe offscreen parking so active and pinned tabs stay alive across view switches. (#169)
+- Unified touch and desktop row actions (`FileRowActionMenu`) with touch long-press, right-click menu, trailing action trigger, and a mobile bottom-sheet `CollectionPicker`. (#168)
+
+### Changed
+- Redesign `Ports` and `Transfer` views on the unified card layout, polish preview headers and toolbars, and standardize UI typography across the frontend. (#169)
+- Remove raw HTML source mode from `HtmlPreview` to avoid browser stalls on large HTML reports with embedded base64 images. (#169)
+
+### Upgrade notes
+- Upgrade the Hub and its bundled frontend together, then reload existing browser tabs. Agents running v3.7.0 do not require an update.
+
 ## v3.7.0
 
 ### Security
