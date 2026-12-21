@@ -108,6 +108,7 @@ export function FileRowActionMenu({
   onClose,
 }: FileRowActionMenuProps) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [popoverPos, setPopoverPos] = useState<PopoverPos | null>(() =>
     isMobile ? null : computePopoverPos(anchorEl, anchorPoint),
@@ -132,6 +133,10 @@ export function FileRowActionMenu({
       const target = event.target as Node | null;
       if (panelRef.current && target && panelRef.current.contains(target)) return;
       if (anchorEl && target && anchorEl.contains(target)) return;
+      // The mobile backdrop dismisses on click (after pointerup). Closing on
+      // pointerdown would unmount it mid-tap, so the follow-up click could
+      // land on the file row underneath instead of being swallowed.
+      if (backdropRef.current && target && backdropRef.current.contains(target)) return;
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -201,8 +206,14 @@ export function FileRowActionMenu({
     <>
       {isMobile && (
         <div
+          ref={backdropRef}
           style={styles.backdrop}
-          onClick={onClose}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
+          }}
+          data-testid="row-action-menu-backdrop"
           aria-hidden
         />
       )}

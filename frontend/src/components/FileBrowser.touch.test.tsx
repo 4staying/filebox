@@ -115,6 +115,27 @@ describe('FileBrowser touch & contextual row actions', () => {
     expect(host.querySelector('[role="menu"]')).toBeNull();
   });
 
+  it('dismisses the sheet from the dim backdrop without the tap clicking through', async () => {
+    await mount({ width: 390, coarse: true });
+    const fileBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Actions for analysis.pdf"]')!;
+    act(() => { fileBtn.click(); });
+    expect(host.querySelector('[role="menu"]')).not.toBeNull();
+
+    const backdrop = host.querySelector<HTMLDivElement>('[data-testid="row-action-menu-backdrop"]')!;
+    expect(backdrop).not.toBeNull();
+
+    // The tap's pointerdown must leave the backdrop mounted. Dismissing here
+    // would unmount it before pointerup, so the tap's click could hit the row.
+    act(() => {
+      backdrop.dispatchEvent(pointerEvent('pointerdown', { pointerType: 'touch', clientX: 20, clientY: 20 }));
+    });
+    expect(host.querySelector('[role="menu"]')).not.toBeNull();
+
+    act(() => { backdrop.click(); });
+    expect(host.querySelector('[role="menu"]')).toBeNull();
+    expect(onFileSelect).not.toHaveBeenCalled();
+  });
+
   it('copies full path with confirmation feedback and auto-closes', async () => {
     vi.useFakeTimers();
     const writeText = vi.fn().mockResolvedValue(undefined);
