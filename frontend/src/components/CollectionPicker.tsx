@@ -31,6 +31,7 @@ const PANEL_WIDTH = 280;
 export function CollectionPicker({ agent, target, anchorEl, anchorPoint, onClose, onChanged }: Props) {
   const isMobile = useIsMobile();
   const panelRef = useRef<HTMLDivElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
 
   const [panelPos, setPanelPos] = useState<PanelPos | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -126,6 +127,9 @@ export function CollectionPicker({ agent, target, anchorEl, anchorPoint, onClose
       const t = event.target as Node | null;
       if (panelRef.current && t && panelRef.current.contains(t)) return;
       if (anchorEl && t && anchorEl.contains(t)) return;
+      // The mobile backdrop dismisses on click; closing on pointerdown would
+      // unmount it mid-tap and let the follow-up click hit content underneath.
+      if (backdropRef.current && t && backdropRef.current.contains(t)) return;
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -199,8 +203,14 @@ export function CollectionPicker({ agent, target, anchorEl, anchorPoint, onClose
     <>
       {isMobile && (
         <div
+          ref={backdropRef}
           style={styles.backdrop}
-          onClick={onClose}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
+          }}
+          data-testid="collection-picker-backdrop"
           aria-hidden
         />
       )}

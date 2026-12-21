@@ -88,6 +88,35 @@ describe('CollectionPicker', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('keeps the mobile backdrop mounted on pointerdown so a backdrop tap only closes the sheet', () => {
+    vi.stubGlobal('innerWidth', 390);
+    const onClose = vi.fn();
+    const agent = { id: 'a1', collections: [] } as unknown as AgentInfo;
+    try {
+      act(() => {
+        root.render(
+          <CollectionPicker
+            agent={agent}
+            target={{ root: 'r', path: '/f.txt' }}
+            anchorEl={null}
+            onClose={onClose}
+            onChanged={() => {}}
+          />,
+        );
+      });
+      const backdrop = host.querySelector<HTMLDivElement>('[data-testid="collection-picker-backdrop"]')!;
+      expect(backdrop).not.toBeNull();
+
+      act(() => { backdrop.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+      expect(onClose).not.toHaveBeenCalled();
+
+      act(() => { backdrop.click(); });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('CollectionPicker mutations and dismissal', () => {
