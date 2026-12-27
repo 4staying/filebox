@@ -19,7 +19,7 @@ Agent 装在每台要浏览的机器上，主动出站连 Hub。安装步骤见 
 | `FILEBOX_AGENT_NAME` | 侧栏显示名 |
 | `FILEBOX_AGENT_DATA_DIR` | 状态目录 |
 | `FILEBOX_AGENT_TRUSTED_PORTS` | Agent 本地的可信 Web 端口；覆盖 TOML `trusted_ports`，包括空值覆盖（全部拒绝）；重启后生效 |
-| `FILEBOX_AGENT_PORT_FORWARD` | 设为 `off` / `false` / `0` 同时关闭 Web 端口转发和本机接线板，重启后生效 |
+| `FILEBOX_AGENT_PORT_FORWARD` | 设为 `off` / `false` / `0` 可关闭 Web 端口转发，重启后生效。本机接线板仍可用。 |
 | `FILEBOX_ALLOW_INSECURE_HUB` | 允许明文 Hub（仅开发） |
 | `FILEBOX_AGENT_SOFFICE` / `_DIR` | LibreOffice（可选） |
 | `FILEBOX_AGENT_STATS_TTL_SECS` | sysinfo 缓存 TTL（默认 60） |
@@ -35,7 +35,9 @@ Web 转发默认拒绝所有端口。在 Agent 机器的 `agent.toml` 中添加�
 trusted_ports = "3080,8888,9000-9010"
 ```
 
-也可设置 `FILEBOX_AGENT_TRUSTED_PORTS="3080,8888,9000-9010"`。环境变量覆盖 TOML，包括空值；修改后需重启 Agent。语法为逗号分隔的十进制端口（1–65535）或包含两端的升序范围，允许空白。未设置或为空时拒绝所有端口；格式错误会阻止启动。不区分大小写的 `"all"` 允许所有回环端口，会记录警告且**不推荐**，请优先指定明确列表。不支持 TOML 数组。
+也可设置 `FILEBOX_AGENT_TRUSTED_PORTS="3080,8888,9000-9010"`。环境变量覆盖 TOML，包括空值。修改后需重启 Agent。支持逗号分隔的十进制端口（1–65535）和包含两端的升序范围，允许空白，不支持 TOML 数组。未设置或为空时不授权任何 Web 端口。
+
+**升级前**，请将 `all` 或合计覆盖 1–65535 的配置改为实际需要的端口。Agent 会在连接 Hub 前拒绝全开或格式错误的配置并停止启动。
 
 策略仅保留在 Agent 本地，不向 Hub 公布。Agent 会无损拒绝不可信的转发更新，并拒绝打开不可信的隧道。已有转发仍保存在 `agent_state.json`；Ports 将其标记为 **Not trusted by agent**，禁用 Open，并展示 Agent 拒绝消息。不可信转发的代理请求返回 403。Hub 只能获取每个已配置转发的信任标记，无法获知允许的端口列表。请同时升级 Agent 和 Hub：旧 Agent 无法执行该策略，新 Hub 将缺失的信任标记视为不可信。
 

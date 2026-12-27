@@ -503,9 +503,68 @@ it('keeps Web forwards separate and reserves an automatically chosen local outle
   expect(host.querySelector<HTMLInputElement>('[aria-label="Port"]')?.value).toBe('9876');
 });
 
+it('opens Switchboard directly when Web forwarding is disabled and follows capability changes', async () => {
+  vi.mocked(api.getSwitchboard).mockResolvedValue({ revision: 1, outlets: [outlet] });
+  const localOnly = { ...agent, capabilities: { port_forward: false, switchboard: true } };
+  await render(localOnly);
+  expect(host.querySelector('h2')?.textContent).toBe('Switchboard');
+  expect(host.querySelector('[role=tablist]')).toBeNull();
+  expect(host.querySelector('article')).not.toBeNull();
+  expect(host.querySelector('[aria-label="Port"]')).toBeNull();
+  expect(host.textContent).not.toContain('unavailable');
+  expect(api.getSwitchboard).toHaveBeenCalledOnce();
+  await render(agent);
+  expect(host.querySelector('article')).toBeNull();
+  expect(host.querySelector('[aria-label="Port"]')).not.toBeNull();
+  await render({ ...localOnly, status: 'offline' });
+  expect(host.textContent).toContain('Agent offline');
+  expect(api.getSwitchboard).toHaveBeenCalledOnce();
+});
+
+it('ignores all Web records for shortcuts and lets the Agent decide whether a historical port is available', async () => {
+  vi.mocked(api.getSwitchboard).mockResolvedValue({ revision: 1, outlets: [outlet] });
+  const saved = { ...outlet, port: 48698, target: 4321 };
+  vi.mocked(api.updateSwitchboard).mockResolvedValue({ revision: 2, outlets: [outlet, saved] });
+  await render({ ...localAgent, pending_forwards_update: true, forwards: [
+    { name: 'Web app', port: 48697, trusted: true },
+    { name: 'Historical', port: 48698, trusted: false },
+    { name: 'Pending', port: 48699 },
+  ] });
+  await clickButton('Switchboard');
+  expect(host.querySelector('[title^="Route "]')).toBeNull();
+  expect(host.textContent).not.toMatch(/Web app|Historical|Pending|4869[789]/);
+  await clickButton('Add outlet');
+  input('Fixed port', '48698');
+  input('Target port', '4321');
+  await submit();
+  expect(api.updateSwitchboard).toHaveBeenCalledWith('a1', 1,
+    { kind: 'reserve', port: 48698, target: 4321 }, expect.any(AbortSignal));
+  expect(host.querySelector('[title="Route 12480 to 4321"]')).not.toBeNull();
+  expect(api.addForward).not.toHaveBeenCalled();
+  expect(api.deleteForward).not.toHaveBeenCalled();
+});
+
+it('never suggests an unavailable saved target even after disconnecting it', async () => {
+  const blocked = { ...outlet, port: 12481, target: 48697, listen_error: 'Port unavailable.' };
+  vi.mocked(api.getSwitchboard).mockResolvedValue({ revision: 1, outlets: [outlet, blocked] });
+  vi.mocked(api.updateSwitchboard).mockResolvedValue({ revision: 2,
+    outlets: [outlet, { ...blocked, listen_error: null, target: null }] });
+  await render(localAgent);
+  await clickButton('Switchboard');
+  expect(host.querySelector('[title="Route 12480 to 48697"]')).toBeNull();
+  expect(host.querySelector('[aria-label="Check target 48697"]')).toBeNull();
+  const card = host.querySelector('[aria-label="Outlet 12481"]')!;
+  const clear = [...card.querySelectorAll('button')].find(button => button.textContent === 'Disconnect');
+  await act(async () => clear!.click());
+  expect(api.updateSwitchboard).toHaveBeenCalledWith('a1', 1,
+    { kind: 'disconnect', port: 12481 }, expect.any(AbortSignal));
+  expect(host.querySelector('[title$="to 48697"]')).toBeNull();
+  expect(host.querySelector('[aria-label="New target for 12481"]')).not.toBeNull();
+});
+
 it('blocks collisions in both outlet fields and keeps the route intact on rejection', async () => {
   vi.mocked(api.getSwitchboard).mockResolvedValue({ revision: 4, outlets: [outlet] });
-  vi.mocked(api.updateSwitchboard).mockRejectedValue({ message: 'Port reserved for Web forwarding.' });
+  vi.mocked(api.updateSwitchboard).mockRejectedValue({ message: 'Port unavailable on this Agent.' });
   await render({ ...localAgent, forwards: [{ name: 'IDE', port: 8000 }] });
   await clickButton('Switchboard');
   for (const invalid of ['12480', 'host:1234', '0', '65536']) {
@@ -514,13 +573,13 @@ it('blocks collisions in both outlet fields and keeps the route intact on reject
     expect(host.querySelector('[role=alert]')).not.toBeNull();
   }
   await clickButton('Add outlet');
-  input('Fixed port', '8000');
+  input('Fixed port', '3000');
   await submit();
   expect(api.updateSwitchboard).not.toHaveBeenCalled();
   input('Fixed port', '8500');
   await submit();
   expect(api.updateSwitchboard).toHaveBeenCalledOnce();
-  expect(host.querySelector('[role=alert]')?.textContent).toContain('Port reserved for Web forwarding.');
+  expect(host.querySelector('[role=alert]')?.textContent).toContain('Port unavailable on this Agent.');
   expect(host.textContent).toContain('127.0.0.1:12480');
 });
 

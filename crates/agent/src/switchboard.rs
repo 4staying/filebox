@@ -2,7 +2,6 @@
 //! A bounded worker serializes edits and persists them off the WS reader.
 use std::collections::HashSet;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +12,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinHandle;
 
+use crate::config_store::ConfigStore;
 use crate::trusted_ports::TrustedPorts;
 use relay::{Counters, Target};
 
@@ -21,30 +21,26 @@ mod relay;
 pub struct Request {
     pub req_id: String,
     pub update: Option<SwitchboardUpdate>,
-    pub forwards: Vec<u16>,
     pub reply: mpsc::OwnedPermit<AgentMessage>,
 }
 
-pub fn start(data_dir: PathBuf, trusted: TrustedPorts, mut forwards: Vec<u16>) -> mpsc::Sender<Request> {
+pub fn start(store: ConfigStore, trusted: TrustedPorts) -> mpsc::Sender<Request> {
     let (tx, mut rx) = mpsc::channel::<Request>(8);
     tokio::spawn(async move {
-        let mut board = Board::load(data_dir.join("switchboard.json"), trusted, &forwards).await;
+        let mut board = Board::load(store, trusted).await;
         if let Err(error) = &board { tracing::error!(%error, "Cannot start switchboard"); }
         let mut retry = tokio::time::interval(Duration::from_secs(5));
         retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = retry.tick() => {
-                    if let Ok(board) = &mut board { board.restore(&forwards).await; }
+                    if let Ok(board) = &mut board { board.restore().await; }
                 }
                 request = rx.recv() => {
-                    let Some(Request { req_id, update, forwards: current, reply }) = request else { break; };
-                    // The trust policy is immutable, but a legacy untrusted
-                    // Web forward may have been removed since startup.
-                    forwards = current;
+                    let Some(Request { req_id, update, reply }) = request else { break; };
                     let result = match &mut board {
                         Err(error) => Err(error.clone()),
-                        Ok(board) => board.handle(update, &forwards).await,
+                        Ok(board) => board.handle(update).await,
                     };
                     let (board, error) = match result {
                         Ok(state) => (Some(state), None),
@@ -62,6 +58,26 @@ pub fn start(data_dir: PathBuf, trusted: TrustedPorts, mut forwards: Vec<u16>) -
 struct Wire {
     port: u16,
     target: Option<u16>,
+}
+
+// Keep the Agent's Web policy private. Report the same error as a busy port.
+const UNAVAILABLE: &str = "Port unavailable on this Agent. Choose another port.";
+const NO_FREE_PORT: &str = "No free outlet found. Try a specific port.";
+
+fn validate_port(port: u16, trusted: &TrustedPorts) -> Result<(), String> {
+    if port == 0 { return Err("Enter a port from 1 to 65535.".into()); }
+    if trusted.allows(port) { return Err(UNAVAILABLE.into()); }
+    Ok(())
+}
+
+impl Wire {
+    fn validate(&self, trusted: &TrustedPorts) -> Result<(), String> {
+        validate_port(self.port, trusted)?;
+        if let Some(target) = self.target {
+            validate_port(target, trusted)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -95,6 +111,21 @@ impl Outlet {
         Wire { port: self.port, target: self.route.borrow().as_ref().map(|t| t.port) }
     }
 
+    // Retain a conflicting saved route for repair without opening a socket.
+    // One unavailable outlet must not interrupt any of the others.
+    async fn restore(&mut self, trusted: &TrustedPorts, slots: &Arc<Semaphore>) {
+        if self.listener.as_ref().is_some_and(|listener| !listener.task.is_finished()) { return; }
+        match bind(self.wire(), trusted).await {
+            Ok(socket) => self.listen(socket, slots.clone()).await,
+            Err(error) => {
+                if self.error.as_ref() != Some(&error) {
+                    tracing::warn!(port = self.port, %error, "Switchboard outlet unavailable");
+                    self.error = Some(error);
+                }
+            }
+        }
+    }
+
     async fn listen(&mut self, socket: TcpListener, slots: Arc<Semaphore>) {
         self.error = None;
         if let Some(listener) = &self.listener {
@@ -122,7 +153,7 @@ impl Drop for Outlet {
 }
 
 struct Board {
-    path: PathBuf,
+    store: ConfigStore,
     trusted: TrustedPorts,
     revision: u64,
     outlets: Vec<Outlet>,
@@ -130,63 +161,48 @@ struct Board {
 }
 
 impl Board {
-    async fn load(path: PathBuf, trusted: TrustedPorts, forwards: &[u16]) -> Result<Self, String> {
-        let saved: Saved = match tokio::fs::read(&path).await {
-            Ok(data) => serde_json::from_slice(&data).map_err(|e| format!("Invalid switchboard.json: {e}"))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
-            Err(e) => return Err(format!("Cannot load switchboard.json: {e}")),
-        };
+    async fn load(store: ConfigStore, trusted: TrustedPorts) -> Result<Self, String> {
+        let value = store.load_switchboard().map_err(|e| e.to_string())?;
+        let saved: Saved = value.map(serde_json::from_value).transpose()
+            .map_err(|_| "Invalid saved wiring")?.unwrap_or_default();
         let ports: HashSet<_> = saved.outlets.iter().map(|wire| wire.port).collect();
         if ports.len() != saved.outlets.len() || ports.contains(&0) || saved.outlets.iter().any(|w| {
             w.target.is_some_and(|port| port == 0 || ports.contains(&port))
         }) {
-            return Err("Invalid outlets in switchboard.json".into());
+            return Err("Invalid saved outlets".into());
         }
         let mut board = Self {
-            path, trusted, revision: saved.revision, slots: Arc::new(Semaphore::new(256)),
+            store, trusted, revision: saved.revision, slots: Arc::new(Semaphore::new(256)),
             outlets: saved.outlets.into_iter().map(Outlet::new).collect(),
         };
-        board.restore(forwards).await;
+        board.restore().await;
         Ok(board)
     }
 
     // Never substitute a different port on restart. Recheck the current
     // Agent-local Web policy before even attempting to bind a saved socket.
-    async fn restore(&mut self, forwards: &[u16]) {
+    async fn restore(&mut self) {
         for outlet in &mut self.outlets {
-            if outlet.listener.as_ref().is_some_and(|listener| !listener.task.is_finished()) { continue; }
-            match bind(outlet.port, &self.trusted, forwards).await {
-                Ok(socket) => outlet.listen(socket, self.slots.clone()).await,
-                Err(error) => {
-                    if outlet.error.as_ref() != Some(&error) {
-                        tracing::warn!(%error, "Switchboard outlet unavailable");
-                    }
-                    outlet.error = Some(error);
-                }
-            }
+            outlet.restore(&self.trusted, &self.slots).await;
         }
     }
 
     async fn save(&mut self, outlets: Vec<Wire>) -> Result<(), String> {
         let revision = self.revision.checked_add(1).ok_or("Switchboard revision overflow")?;
-        let path = self.path.clone();
+        let store = self.store.clone();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-            serde_json::to_writer(&mut tmp, &Saved { revision, outlets })?;
-            tmp.as_file().sync_all()?;
-            tmp.persist(path)?;
-            Ok(())
-        }).await.map_err(|e| e.to_string())?.map_err(|e| format!("Cannot save switchboard.json: {e}"))?;
+            store.save_switchboard(serde_json::to_value(Saved { revision, outlets })?)
+        }).await.map_err(|e| e.to_string())?.map_err(|e| format!("Cannot save Agent state: {e}"))?;
         self.revision = revision;
         Ok(())
     }
 
-    async fn handle(&mut self, update: Option<SwitchboardUpdate>, forwards: &[u16]) -> Result<SwitchboardState, String> {
+    async fn handle(&mut self, update: Option<SwitchboardUpdate>) -> Result<SwitchboardState, String> {
         if let Some(update) = update {
             if update.revision != self.revision {
                 return Err("The wiring changed elsewhere. Review the latest routes and try again.".into());
             }
-            self.apply(update.action, forwards).await?;
+            self.apply(update.action).await?;
         }
         Ok(SwitchboardState {
             revision: self.revision,
@@ -196,7 +212,7 @@ impl Board {
         })
     }
 
-    async fn apply(&mut self, action: SwitchboardAction, forwards: &[u16]) -> Result<(), String> {
+    async fn apply(&mut self, action: SwitchboardAction) -> Result<(), String> {
         use SwitchboardAction::*;
         let mut wires: Vec<_> = self.outlets.iter().map(Outlet::wire).collect();
         let target = match action {
@@ -210,7 +226,7 @@ impl Board {
         let find = |port| self.outlets.iter().position(|o| o.port == port).ok_or("Outlet no longer exists.");
         match action {
             Reserve { port, target } => {
-                let socket = self.reserve(port, target, forwards, &wires).await?;
+                let socket = self.reserve(port, target, &wires).await?;
                 let wire = Wire { port: socket.local_addr().map_err(|e| e.to_string())?.port(), target };
                 wires.push(wire);
                 self.save(wires).await?;
@@ -220,10 +236,10 @@ impl Board {
             }
             Rebind { port, new_port } => {
                 let index = find(port)?;
-                if port == new_port { return Ok(()); }
+                if port == new_port { return wires[index].validate(&self.trusted); }
                 // Both bind and persistence must succeed before the live
                 // listener changes. Retain the target, sessions and counters.
-                let socket = self.reserve(Some(new_port), None, forwards, &wires).await?;
+                let socket = self.reserve(Some(new_port), wires[index].target, &wires).await?;
                 wires[index].port = new_port;
                 self.save(wires).await?;
                 let outlet = &mut self.outlets[index];
@@ -242,25 +258,32 @@ impl Board {
             }
             Check { port } => {
                 let index = find(port)?;
-                let current = self.outlets[index].route.borrow().clone().ok_or("No service connected.")?;
+                wires[index].validate(&self.trusted)?;
+                let outlet = &self.outlets[index];
+                if let Some(error) = &outlet.error { return Err(error.clone()); }
+                let current = outlet.route.borrow().clone().ok_or("No service connected.")?;
                 let _ = current.dial().await;
             }
             Connect { port, .. } | Disconnect { port } => {
                 let index = find(port)?;
+                // Disconnect and release must remain possible even if a
+                // previously saved endpoint is now reserved for the Web.
+                if target.is_some() {
+                    Wire { port, target }.validate(&self.trusted)?;
+                }
                 if wires[index].target != target {
                     wires[index].target = target;
                     self.save(wires).await?;
-                    self.outlets[index].route.send_replace(target.map(Target::new));
+                    let outlet = &mut self.outlets[index];
+                    outlet.route.send_replace(target.map(Target::new));
+                    outlet.restore(&self.trusted, &self.slots).await;
                 }
             }
         }
         Ok(())
     }
 
-    async fn reserve(&self, port: Option<u16>, target: Option<u16>, forwards: &[u16], wires: &[Wire]) -> Result<TcpListener, String> {
-        if self.trusted == TrustedPorts::All {
-            return Err("No outlet is available because trusted_ports = all reserves every port for Web forwarding.".into());
-        }
+    async fn reserve(&self, port: Option<u16>, target: Option<u16>, wires: &[Wire]) -> Result<TcpListener, String> {
         let mut occupied = HashSet::new();
         occupied.extend(target);
         for wire in wires {
@@ -269,26 +292,25 @@ impl Board {
         }
         if let Some(port) = port {
             if occupied.contains(&port) { return Err(format!("Port {port} is already an outlet or a target.")); }
-            return bind(port, &self.trusted, forwards).await;
+            return bind(Wire { port, target }, &self.trusted).await;
         }
+        if let Some(target) = target { validate_port(target, &self.trusted)?; }
         // Prefer memorable consecutive numbers. Bind directly, without a
         // separate availability probe or any change to the Web allowlist.
         let candidates = (12480..=u16::MAX).chain(1024..12480)
-            .filter(|&p| !self.trusted.allows(p) && !forwards.contains(&p) && !occupied.contains(&p));
+            .filter(|&p| !self.trusted.allows(p) && !occupied.contains(&p));
         for candidate in candidates.take(64) {
-            if let Ok(socket) = bind(candidate, &self.trusted, forwards).await { return Ok(socket); }
+            if let Ok(socket) = bind(Wire { port: candidate, target }, &self.trusted).await { return Ok(socket); }
         }
-        Err("No free outlet found outside trusted_ports. Try a specific port.".into())
+        Err(NO_FREE_PORT.into())
     }
 }
 
-async fn bind(port: u16, trusted: &TrustedPorts, forwards: &[u16]) -> Result<TcpListener, String> {
-    if port == 0 { return Err("Enter a port from 1 to 65535.".into()); }
-    if trusted.allows(port) || forwards.contains(&port) {
-        return Err(format!("Port {port} is reserved for Web forwarding. Choose an outlet outside trusted_ports and saved forwards."));
-    }
+async fn bind(wire: Wire, trusted: &TrustedPorts) -> Result<TcpListener, String> {
+    wire.validate(trusted)?;
+    let port = wire.port;
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await
-        .map_err(|e| format!("Cannot listen on 127.0.0.1:{port} ({e})."))
+        .map_err(|_| UNAVAILABLE.to_string())
 }
 
 #[cfg(test)]

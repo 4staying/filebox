@@ -4,6 +4,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
+fn store(dir: &tempfile::TempDir) -> ConfigStore {
+    crate::resources::ResourceManager::new(dir.path().to_path_buf()).store
+}
+
+fn failed_store(dir: &tempfile::TempDir) -> ConfigStore {
+    ConfigStore::new(dir.path().join("missing"), &crate::config_store::PersistedConfig::new("test".into()))
+}
+
 async fn local() -> TcpListener {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap()
 }
@@ -16,30 +24,118 @@ async fn exchange(stream: &mut TcpStream, peer: &mut TcpStream, data: &[u8]) {
 }
 
 #[tokio::test]
+async fn agent_state_keeps_identity_and_independent_revisions_during_concurrent_edits() {
+    use crate::resources::ResourceManager;
+    use filebox_protocol::forwards::ForwardConfig;
+    use filebox_protocol::resources::{CollectionConfig, RootConfig};
+
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().to_path_buf();
+    let path = data_dir.join("agent_state.json");
+    let mut manager = ResourceManager::new(data_dir.clone());
+    let id = manager.agent_id().to_owned();
+    manager.trusted_ports = TrustedPorts::parse("9000-9010").unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let mut board = Board::load(manager.store.clone(), manager.trusted_ports.clone()).await.unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    board.apply(Reserve { port: None, target: None }).await.unwrap();
+    let port = board.outlets[0].port;
+    let resources = tokio::task::spawn_blocking(move || {
+        for revision in 1..=8 {
+            manager.apply_desired(revision, vec![RootConfig {
+                name: "root".into(), path: data_dir.display().to_string(), enabled: true,
+                pinned_folders: vec![format!("/folder-{revision}")],
+            }]).unwrap();
+            manager.apply_collections_desired(revision, vec![CollectionConfig {
+                name: format!("collection-{revision}"), items: vec![],
+            }]).unwrap();
+            manager.apply_forwards_desired(revision, vec![ForwardConfig {
+                port: 9000, name: format!("app-{revision}"), keep_prefix: true, trusted: false,
+            }]).unwrap();
+        }
+    });
+    for target in 3001..=3016 {
+        board.apply(Connect { port, target }).await.unwrap();
+    }
+    resources.await.unwrap();
+    drop(board);
+    tokio::task::yield_now().await;
+
+    let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(entries, [path.clone()]);
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("trusted_ports"));
+    let manager = ResourceManager::new(dir.path().into());
+    assert_eq!(manager.agent_id(), id);
+    assert_eq!(manager.resource_revision(), 8);
+    assert_eq!(manager.roots()[0].pinned_folders, ["/folder-8"]);
+    assert_eq!(manager.collections_revision(), 8);
+    assert_eq!(manager.collections()[0].name, "collection-8");
+    assert_eq!(manager.config.forwards_revision, 8);
+    assert_eq!(manager.config.forwards[0].name, "app-8");
+    assert!(manager.config.forwards[0].keep_prefix);
+    let mut board = Board::load(manager.store, TrustedPorts::default()).await.unwrap();
+    assert_eq!(board.revision, 17);
+    assert_eq!(board.outlets[0].port, port);
+    assert_eq!(board.outlets[0].wire().target, Some(3016));
+    board.apply(Release { port }).await.unwrap();
+    let empty = Board::load(store(&dir), TrustedPorts::default()).await.unwrap();
+    assert_eq!(empty.revision, 18);
+    assert!(empty.outlets.is_empty());
+}
+
+#[tokio::test]
+async fn malformed_wiring_cannot_reset_the_agent_or_block_resource_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("agent_state.json");
+    for bad in [
+        serde_json::json!({"outlets": "invalid"}),
+        serde_json::json!({"revision": 1, "outlets": [{"port": 5000}, {"port": 5000}]}),
+        serde_json::json!({"revision": 1, "outlets": [{"port": 5000, "target": 5000}]}),
+    ] {
+        let state = serde_json::json!({
+            "agent_id": "stable", "resource_revision": 23, "roots": [],
+            "forwards_revision": 7, "forwards": [{"port": 9000, "name": "old"}],
+            "switchboard": bad,
+        });
+        std::fs::write(&file, state.to_string()).unwrap();
+        let mut manager = crate::resources::ResourceManager::new(dir.path().into());
+        assert!(Board::load(manager.store.clone(), TrustedPorts::default()).await.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), state.to_string());
+        assert_eq!(manager.agent_id(), "stable");
+        assert_eq!(manager.resource_revision(), 23);
+        assert_eq!(manager.config.forwards[0].port, 9000);
+        manager.apply_desired(24, vec![]).unwrap();
+        let disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(disk["switchboard"], bad);
+        assert_eq!(disk["resource_revision"], 24);
+    }
+}
+
+#[tokio::test]
 async fn rewiring_and_unplugging_preserve_live_sessions_and_reservation() {
     timeout(Duration::from_secs(5), async {
         let dir = tempfile::tempdir().unwrap();
-        let mut board = Board::load(dir.path().join("board"), TrustedPorts::default(), &[]).await.unwrap();
+        let mut board = Board::load(store(&dir), TrustedPorts::default()).await.unwrap();
         let first = local().await;
         let second = local().await;
         let first_port = first.local_addr().unwrap().port();
         let second_port = second.local_addr().unwrap().port();
-        board.apply(Reserve { port: None, target: Some(first_port) }, &[]).await.unwrap();
+        board.apply(Reserve { port: None, target: Some(first_port) }).await.unwrap();
         let port = board.outlets[0].port;
         let addr = (Ipv4Addr::LOCALHOST, port);
         let mut old = TcpStream::connect(addr).await.unwrap();
         let (mut a, _) = first.accept().await.unwrap();
-        board.apply(Connect { port, target: second_port }, &[]).await.unwrap();
+        board.apply(Connect { port, target: second_port }).await.unwrap();
         let mut new = TcpStream::connect(addr).await.unwrap();
         let (mut b, _) = second.accept().await.unwrap();
         exchange(&mut old, &mut a, b"old").await;
         exchange(&mut new, &mut b, b"new").await;
-        let state = board.handle(None, &[]).await.unwrap();
+        let state = board.handle(None).await.unwrap();
         let s = &state.outlets[0];
         assert_eq!((s.active, s.previous, s.total, s.bytes_up), (2, 1, 2, 6));
         assert_eq!(s.reachable, Some(true));
 
-        board.apply(Disconnect { port }, &[]).await.unwrap();
+        board.apply(Disconnect { port }).await.unwrap();
         assert!(TcpListener::bind(addr).await.is_err());
         let mut unplugged = TcpStream::connect(addr).await.unwrap();
         assert_eq!(unplugged.read(&mut [0]).await.unwrap(), 0);
@@ -47,75 +143,151 @@ async fn rewiring_and_unplugging_preserve_live_sessions_and_reservation() {
         assert_eq!(a.read(&mut [0]).await.unwrap(), 0);
         exchange(&mut a, &mut old, b"reply").await;
         exchange(&mut b, &mut new, b"live").await;
-        let state = board.handle(None, &[]).await.unwrap();
+        let state = board.handle(None).await.unwrap();
         assert_eq!(state.outlets[0].bytes_down, 9);
         assert_eq!(state.outlets[0].previous, 2);
 
-        board.apply(Release { port }, &[]).await.unwrap();
+        board.apply(Release { port }).await.unwrap();
         assert_eq!(new.read(&mut [0]).await.unwrap(), 0);
         assert!(TcpListener::bind(addr).await.is_ok());
     }).await.unwrap();
 }
 
 #[tokio::test]
-async fn excludes_the_entire_web_policy_and_saved_forwards_but_allows_any_local_service() {
+async fn excludes_all_web_ports_from_both_endpoints_and_preserves_valid_routes() {
     let dir = tempfile::tempdir().unwrap();
-    let mut board = Board::load(dir.path().join("board"), TrustedPorts::parse("12480-12482,8888").unwrap(), &[]).await.unwrap();
-    for port in [12480, 12481, 12482, 8888, 12483] {
+    let mut board = Board::load(store(&dir), TrustedPorts::parse("12480-12482,8888").unwrap()).await.unwrap();
+    for port in [12480, 12481, 12482, 8888] {
         let action = Reserve { port: Some(port), target: None };
-        assert!(board.apply(action, &[12483]).await.unwrap_err().contains("Web forwarding"));
+        assert_eq!(board.apply(action).await.unwrap_err(), UNAVAILABLE);
+        for fixed in [None, Some(12485)] {
+            let action = Reserve { port: fixed, target: Some(port) };
+            assert_eq!(board.apply(action).await.unwrap_err(), UNAVAILABLE);
+        }
     }
-    for target in [None, Some(8888), Some(8888)] {
-        board.apply(Reserve { port: None, target }, &[12483]).await.unwrap();
+    assert_eq!(board.revision, 0);
+    assert!(board.store.load_switchboard().unwrap().is_none());
+    for target in [None, Some(8889), Some(8889)] {
+        board.apply(Reserve { port: None, target }).await.unwrap();
     }
     let port = board.outlets[0].port;
-    assert!(port >= 12484);
-    board.apply(Reserve { port: None, target: None }, &[12483]).await.unwrap();
-    for target in [0, port, board.outlets[1].port] {
-        assert!(board.apply(Connect { port, target }, &[]).await.is_err());
+    assert!(port >= 12483);
+    let saved = tokio::fs::read(dir.path().join("agent_state.json")).await.unwrap();
+    for blocked in [12480, 12481, 12482, 8888] {
+        assert_eq!(board.apply(Connect { port, target: blocked }).await.unwrap_err(), UNAVAILABLE);
+        assert_eq!(board.apply(Rebind { port, new_port: blocked }).await.unwrap_err(), UNAVAILABLE);
     }
-    board.apply(Connect { port, target: 5432 }, &[]).await.unwrap();
+    assert_eq!(tokio::fs::read(dir.path().join("agent_state.json")).await.unwrap(), saved);
+    assert_eq!(board.outlets[0].wire().target, None);
+    board.apply(Reserve { port: None, target: None }).await.unwrap();
+    for target in [0, port, board.outlets[1].port] {
+        assert!(board.apply(Connect { port, target }).await.is_err());
+    }
+    board.apply(Connect { port, target: 5432 }).await.unwrap();
     assert_eq!(board.outlets[0].wire().target, Some(5432));
     assert_eq!(board.revision, 5);
     let update = SwitchboardUpdate { revision: 4, action: Release { port } };
-    assert!(board.handle(Some(update), &[]).await.is_err());
+    assert!(board.handle(Some(update)).await.is_err());
     assert_eq!(board.outlets.len(), 4);
 
-    let mut all = Board::load(dir.path().join("all"), TrustedPorts::All, &[]).await.unwrap();
-    assert!(all.apply(Reserve { port: None, target: None }, &[]).await.is_err());
-    assert!(all.apply(Reserve { port: Some(8080), target: None }, &[]).await.is_err());
+    let other = tempfile::tempdir().unwrap();
+    let policy = TrustedPorts::parse("1024-65535").unwrap();
+    let mut restricted = Board::load(store(&other), policy).await.unwrap();
+    assert_eq!(restricted.apply(Reserve { port: None, target: None }).await.unwrap_err(), NO_FREE_PORT);
+    assert_eq!(restricted.apply(Reserve { port: Some(8080), target: None }).await.unwrap_err(), UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn restart_quarantines_web_endpoints_without_dialing_or_losing_saved_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent_state.json");
+    let service = local().await;
+    let web = local().await;
+    let target = service.local_addr().unwrap().port();
+    let web_target = web.local_addr().unwrap().port();
+    let mut original = Board::load(store(&dir), TrustedPorts::default()).await.unwrap();
+    for destination in [web_target, target, target, web_target] {
+        let fixed = local().await.local_addr().unwrap().port();
+        original.apply(Reserve { port: Some(fixed), target: Some(destination) }).await.unwrap();
+    }
+    let blocked = original.outlets[0].port;
+    let web_outlet = original.outlets[1].port;
+    let healthy = original.outlets[2].port;
+    let both = original.outlets[3].port;
+    let bytes = tokio::fs::read(&path).await.unwrap();
+    drop(original);
+    tokio::task::yield_now().await;
+
+    let policy = TrustedPorts::parse(&format!("{web_target},{web_outlet},{both}")).unwrap();
+    let mut board = Board::load(store(&dir), policy).await.unwrap();
+    board.restore().await;
+    let state = board.handle(None).await.unwrap();
+    assert_eq!(state.outlets[0].listen_error.as_deref(), Some(UNAVAILABLE));
+    assert_eq!(state.outlets[1].listen_error.as_deref(), Some(UNAVAILABLE));
+    assert!(state.outlets[2].listen_error.is_none());
+    for port in [blocked, web_outlet, both] {
+        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.is_ok());
+        assert!(board.apply(Check { port }).await.is_err());
+    }
+    let _web_guard = TcpListener::bind((Ipv4Addr::LOCALHOST, web_outlet)).await.unwrap();
+    let _both_guard = TcpListener::bind((Ipv4Addr::LOCALHOST, both)).await.unwrap();
+    assert!(board.apply(Connect { port: web_outlet, target }).await.is_err());
+    assert!(board.apply(Connect { port: healthy, target: web_target }).await.is_err());
+    assert!(board.apply(Rebind { port: blocked, new_port: 12475 }).await.is_err());
+    assert!(timeout(Duration::from_millis(50), web.accept()).await.is_err());
+    assert!(timeout(Duration::from_millis(50), service.accept()).await.is_err());
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), bytes);
+    assert_eq!(board.revision, 4);
+
+    // Repair via the same operations exposed by the UI, including a route
+    // where both the fixed port and the target are now reserved for Web.
+    board.apply(Disconnect { port: blocked }).await.unwrap();
+    assert!(board.outlets[0].error.is_none());
+    board.apply(Connect { port: blocked, target }).await.unwrap();
+    let replacement = local().await.local_addr().unwrap().port();
+    board.apply(Rebind { port: web_outlet, new_port: replacement }).await.unwrap();
+    board.apply(Disconnect { port: both }).await.unwrap();
+    assert!(board.outlets[3].listener.is_none());
+    board.apply(Release { port: both }).await.unwrap();
+    for port in [healthy, blocked, replacement] {
+        timeout(Duration::from_secs(3), async {
+            let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+            let (mut peer, _) = service.accept().await.unwrap();
+            exchange(&mut client, &mut peer, b"ok").await;
+        }).await.unwrap();
+    }
 }
 
 #[tokio::test]
 async fn failed_edits_are_atomic_and_restart_rechecks_policy_and_retries_same_address() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("board");
     let busy = local().await;
     let busy_port = busy.local_addr().unwrap().port();
-    let mut board = Board::load(path.clone(), TrustedPorts::default(), &[]).await.unwrap();
+    let mut board = Board::load(store(&dir), TrustedPorts::default()).await.unwrap();
     // Avoid contending with concurrent tests doing automatic reservations
     // while this test deliberately drops and rebinds the same address.
     let port = local().await.local_addr().unwrap().port();
-    board.apply(Reserve { port: Some(port), target: Some(8080) }, &[]).await.unwrap();
+    board.apply(Reserve { port: Some(port), target: Some(8080) }).await.unwrap();
+    assert_eq!(board.apply(Reserve { port: Some(busy_port), target: None }).await.unwrap_err(), UNAVAILABLE);
     for candidate in [0, port, 8080, busy_port] {
-        assert!(board.apply(Reserve { port: Some(candidate), target: None }, &[]).await.is_err());
+        assert!(board.apply(Reserve { port: Some(candidate), target: None }).await.is_err());
     }
-    board.path = dir.path().join("missing/board");
-    assert!(board.apply(Connect { port, target: 9000 }, &[]).await.is_err());
+    board.store = failed_store(&dir);
+    assert!(board.apply(Connect { port, target: 9000 }).await.is_err());
     assert_eq!(board.outlets[0].wire().target, Some(8080));
     assert_eq!(board.revision, 1);
     drop(board);
     tokio::task::yield_now().await;
-    let blocked = Board::load(path.clone(), TrustedPorts::parse(&port.to_string()).unwrap(), &[]).await.unwrap();
-    assert!(blocked.outlets[0].error.as_ref().unwrap().contains("Web forwarding"));
+    let blocked = Board::load(store(&dir), TrustedPorts::parse(&port.to_string()).unwrap()).await.unwrap();
+    assert_eq!(blocked.outlets[0].error.as_ref().unwrap(), UNAVAILABLE);
     assert!(blocked.outlets[0].listener.is_none());
     drop(blocked);
     let conflict = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.unwrap();
-    let mut restored = Board::load(path, TrustedPorts::default(), &[]).await.unwrap();
+    let mut restored = Board::load(store(&dir), TrustedPorts::default()).await.unwrap();
     assert!(restored.outlets[0].error.is_some());
     drop(conflict);
-    restored.restore(&[]).await;
-    let status = restored.handle(None, &[]).await.unwrap();
+    restored.restore().await;
+    let status = restored.handle(None).await.unwrap();
     assert_eq!(status.revision, 1);
     assert!(status.outlets[0].listen_error.is_none());
     assert_eq!(status.outlets[0].port, port);
@@ -125,17 +297,17 @@ async fn failed_edits_are_atomic_and_restart_rechecks_policy_and_retries_same_ad
 #[tokio::test]
 async fn checking_and_failed_dials_do_not_disturb_other_routes() {
     let dir = tempfile::tempdir().unwrap();
-    let mut board = Board::load(dir.path().join("board"), TrustedPorts::default(), &[]).await.unwrap();
+    let mut board = Board::load(store(&dir), TrustedPorts::default()).await.unwrap();
     let service = local().await;
     let target = service.local_addr().unwrap().port();
-    board.apply(Reserve { port: None, target: Some(target) }, &[]).await.unwrap();
+    board.apply(Reserve { port: None, target: Some(target) }).await.unwrap();
     let port = board.outlets[0].port;
-    board.apply(Check { port }, &[]).await.unwrap();
-    assert_eq!(board.handle(None, &[]).await.unwrap().outlets[0].reachable, Some(true));
+    board.apply(Check { port }).await.unwrap();
+    assert_eq!(board.handle(None).await.unwrap().outlets[0].reachable, Some(true));
     drop(service);
     let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
     assert_eq!(timeout(Duration::from_secs(4), client.read(&mut [0])).await.unwrap().unwrap(), 0);
-    let status = board.handle(None, &[]).await.unwrap();
+    let status = board.handle(None).await.unwrap();
     assert_eq!(status.revision, 1);
     assert_eq!(status.outlets[0].reachable, Some(false));
     assert_eq!(status.outlets[0].failed, 1);
@@ -145,46 +317,45 @@ async fn checking_and_failed_dials_do_not_disturb_other_routes() {
 async fn edit_fixed_port_preserves_sessions_and_rolls_back_failed_changes() {
     timeout(Duration::from_secs(6), async {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("board");
         let trusted = TrustedPorts::parse("12460-12469").unwrap();
-        let mut board = Board::load(path.clone(), trusted.clone(), &[]).await.unwrap();
+        let mut board = Board::load(store(&dir), trusted.clone()).await.unwrap();
         let service = local().await;
         let target = service.local_addr().unwrap().port();
         let busy = local().await;
         for _ in 0..4 {
-            board.apply(Reserve { port: None, target: Some(target) }, &[]).await.unwrap();
+            board.apply(Reserve { port: None, target: Some(target) }).await.unwrap();
         }
         // Other tests auto-pick the first free outlet. Use a separate
         // ephemeral port for the address we expect to become unreachable.
         let port = local().await.local_addr().unwrap().port();
-        board.apply(Reserve { port: Some(port), target: Some(target) }, &[]).await.unwrap();
+        board.apply(Reserve { port: Some(port), target: Some(target) }).await.unwrap();
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
         let (mut old, _) = service.accept().await.unwrap();
-        for new_port in [0, 12465, 12470, target, board.outlets[0].port, busy.local_addr().unwrap().port()] {
-            assert!(board.apply(Rebind { port, new_port }, &[12470]).await.is_err());
+        for new_port in [0, 12465, target, board.outlets[0].port, busy.local_addr().unwrap().port()] {
+            assert!(board.apply(Rebind { port, new_port }).await.is_err());
         }
         let new_port = local().await.local_addr().unwrap().port();
-        board.path = dir.path().join("missing/board");
-        assert!(board.apply(Rebind { port, new_port }, &[]).await.is_err());
-        board.path = path.clone();
+        board.store = failed_store(&dir);
+        assert!(board.apply(Rebind { port, new_port }).await.is_err());
+        board.store = store(&dir);
         assert_eq!(board.revision, 5);
         assert_eq!(board.outlets[4].port, port);
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.is_err());
         exchange(&mut client, &mut old, b"still here").await;
 
-        board.apply(Rebind { port, new_port }, &[]).await.unwrap();
+        board.apply(Rebind { port, new_port }).await.unwrap();
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_err());
         exchange(&mut old, &mut client, b"still connected").await;
         let mut next = TcpStream::connect((Ipv4Addr::LOCALHOST, new_port)).await.unwrap();
         let (mut new, _) = service.accept().await.unwrap();
         exchange(&mut next, &mut new, b"new").await;
-        let state = board.handle(None, &[]).await.unwrap();
+        let state = board.handle(None).await.unwrap();
         assert_eq!(state.outlets[4].port, new_port);
         assert_eq!(state.outlets[4].active, 2);
         assert_eq!(state.outlets[4].bytes_up, 13);
         drop(board);
         tokio::task::yield_now().await;
-        let reloaded = Board::load(path, trusted, &[]).await.unwrap();
+        let reloaded = Board::load(store(&dir), trusted).await.unwrap();
         assert_eq!(reloaded.outlets.len(), 5);
         assert_eq!(reloaded.outlets[4].port, new_port);
         assert_eq!(reloaded.outlets[4].wire().target, Some(target));

@@ -103,9 +103,6 @@ impl AgentConfig {
 
         let trusted_ports = trusted_ports_from_options(std::env::var("FILEBOX_AGENT_TRUSTED_PORTS").ok().as_deref(), toml_config.trusted_ports.as_deref())
             .unwrap_or_else(|error| panic!("Invalid trusted_ports / FILEBOX_AGENT_TRUSTED_PORTS: {error}"));
-        if trusted_ports == crate::trusted_ports::TrustedPorts::All {
-            tracing::warn!("trusted_ports=all allows every loopback port; an explicit trusted_ports list is recommended");
-        }
 
         Self {
             trusted_ports,
@@ -242,11 +239,16 @@ mod tests {
 
     #[test]
     fn trusted_ports_toml_and_environment_precedence() {
-        for value in ["3080,8888", "9000-9010", "ALL", "", " "] {
+        for value in ["3080,8888", "9000-9010", "", " "] {
             let config: TomlConfig = toml::from_str(&format!("trusted_ports = {value:?}")).unwrap();
             assert_eq!(super::trusted_ports_from_options(None, config.trusted_ports.as_deref()).unwrap(), crate::trusted_ports::TrustedPorts::parse(value).unwrap());
         }
         assert_eq!(super::trusted_ports_from_options(None, None).unwrap(), Default::default());
+        for value in [" ALL ", "1-65535", "100-65535,1-99"] {
+            let config: TomlConfig = toml::from_str(&format!("trusted_ports = {value:?}")).unwrap();
+            assert!(super::trusted_ports_from_options(None, config.trusted_ports.as_deref()).is_err());
+            assert!(super::trusted_ports_from_options(Some(value), Some("3080")).is_err());
+        }
         assert_eq!(super::trusted_ports_from_options(Some(""), Some("all")).unwrap(), Default::default());
         let policy = super::trusted_ports_from_options(Some("3080"), Some("8888")).unwrap();
         assert!(policy.allows(3080));

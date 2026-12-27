@@ -147,19 +147,13 @@ impl<'a> ConnectionSession<'a> {
         self.temp_writers.retain(|_, writer| writer.is_active());
         match message {
             HubMessage::SwitchboardRequest { req_id, update } => {
-                let error = if let Some(board) = &self.runtime.switchboard {
-                    if let (Ok(slot), Ok(reply)) = (board.try_reserve(), self.stats_tx.clone().try_reserve_owned()) {
-                        slot.send(crate::switchboard::Request {
-                            req_id, update, reply,
-                            forwards: self.runtime.resource_mgr.config.forwards.iter().map(|f| f.port).collect(),
-                        });
-                        return Ok(());
-                    }
-                    "Switchboard busy. Try again."
-                } else {
-                    "Switchboard disabled on this Agent."
+                if let (Ok(slot), Ok(reply)) = (self.runtime.switchboard.try_reserve(), self.stats_tx.clone().try_reserve_owned()) {
+                    slot.send(crate::switchboard::Request { req_id, update, reply });
+                    return Ok(());
+                }
+                let response = AgentMessage::SwitchboardResponse {
+                    req_id, board: None, error: Some("Switchboard busy. Try again.".into()),
                 };
-                let response = AgentMessage::SwitchboardResponse { req_id, board: None, error: Some(error.into()) };
                 if queue_agent_message(&self.control_tx, &response) { Ok(()) }
                 else { Err(DisconnectReason::ControlQueueClosed) }
             }

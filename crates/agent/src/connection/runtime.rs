@@ -4,7 +4,7 @@ use super::*;
 // retain permits from the same global bound after transport teardown.
 pub(super) struct AgentRuntime {
     pub(super) port_forward: bool,
-    pub(super) switchboard: Option<mpsc::Sender<crate::switchboard::Request>>,
+    pub(super) switchboard: mpsc::Sender<crate::switchboard::Request>,
     pub(super) hub_url: String,
     pub(super) resource_mgr: ResourceManager,
     pub(super) stable_agent_id: String,
@@ -25,10 +25,7 @@ impl AgentRuntime {
         let mut resource_mgr = ResourceManager::new(config.data_dir.clone());
         resource_mgr.trusted_ports = config.trusted_ports.clone();
         let stable_agent_id = resource_mgr.agent_id().to_string();
-        let switchboard = config.port_forward.then(|| crate::switchboard::start(
-            config.data_dir.clone(), config.trusted_ports.clone(),
-            resource_mgr.config.forwards.iter().map(|f| f.port).collect(),
-        ));
+        let switchboard = crate::switchboard::start(resource_mgr.store.clone(), config.trusted_ports.clone());
         let stats_cache: Arc<StatsCache> = StatsCache::new(stats_ttl());
         // Per-directory listing cache. Cuts the O(N)-per-page cost of paginating
         // large directories to O(1) on cache hits (mtime-validated), benefiting
@@ -99,7 +96,9 @@ impl AgentRuntime {
         let resource_mgr = ResourceManager::new(path.to_path_buf());
         Self {
             stable_agent_id: resource_mgr.agent_id().to_string(), resource_mgr,
-            port_forward: true, switchboard: None, hub_url: String::new(),
+            // Some fixtures are created outside Tokio. Switchboard tests
+            // install a live worker explicitly with their own local policy.
+            port_forward: true, switchboard: mpsc::channel(1).0, hub_url: String::new(),
             stats_cache: StatsCache::new(Duration::from_secs(60)), dir_cache: DirCache::new(),
             content_cache: Arc::new(ContentCache::new(4096, 4096)),
             office_runtime: None, temp_store: None,

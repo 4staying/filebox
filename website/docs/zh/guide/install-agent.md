@@ -71,7 +71,7 @@ FILEBOX_AGENT_DATA_DIR="/tmp/fbx-agent-data" \
 |------|----------|
 | Office 预览 | 安装 LibreOffice 并设置 `FILEBOX_AGENT_SOFFICE`，见 [Office 预览](/zh/ops/office) |
 | Transfer | 能力位 `temp_upload`（当前发布版默认具备）；写入仅限专用 scratch 目录 |
-| Ports | 设置 Agent 的 `trusted_ports` / `FILEBOX_AGENT_TRUSTED_PORTS`（默认拒绝所有端口；不推荐 `all`）。`FILEBOX_AGENT_PORT_FORWARD=off` 可彻底关闭转发，见 [端口转发 Ports](/zh/features/ports) |
+| Ports | 用 `trusted_ports` 或 `FILEBOX_AGENT_TRUSTED_PORTS` 指定 Web 转发端口。默认不授权任何端口，全开配置会阻止 Agent 启动。`FILEBOX_AGENT_PORT_FORWARD=off` 只关闭 Web 转发，见 [端口转发 Ports](/zh/features/ports)。 |
 
 启用 Office 后，Settings 里会显示 Office preview 开关。
 

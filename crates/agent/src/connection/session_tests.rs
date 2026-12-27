@@ -371,11 +371,59 @@ async fn protocol_sized_upload_chunks_and_empty_final_frames_publish_exact_bytes
 }
 
 #[tokio::test]
+async fn switchboard_ignores_disabled_web_forwarding_and_untrusted_saved_forwards() {
+    use crate::config_store::PersistedConfig;
+    use filebox_protocol::forwards::ForwardConfig;
+    use filebox_protocol::switchboard::{SwitchboardAction, SwitchboardUpdate};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_path_buf();
+    let service = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = service.local_addr().unwrap().port();
+    let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let saved = [port, target].map(|port| ForwardConfig {
+        port, name: format!("Old {port}"), keep_prefix: false, trusted: false,
+    });
+    let mut state = PersistedConfig::new("existing-agent".into());
+    state.forwards_revision = 8;
+    state.forwards = saved.to_vec();
+    state.save_fallible(&dir).unwrap();
+    let mut runtime = AgentRuntime::for_tests(temp.path());
+    runtime.port_forward = false;
+    runtime.switchboard = crate::switchboard::start(runtime.resource_mgr.store.clone(), Default::default());
+    let (sink, mut replies) = capture();
+    let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+    session.dispatch(HubMessage::SwitchboardRequest {
+        req_id: "reserve".into(),
+        update: Some(SwitchboardUpdate {
+            revision: 0, action: SwitchboardAction::Reserve { port: Some(port), target: Some(target) },
+        }),
+    }).unwrap();
+    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = response(&mut replies).await
+        else { panic!("expected independent local outlet"); };
+    assert_eq!(board.outlets[0].port, port);
+    assert_eq!(board.outlets[0].target, Some(target));
+    assert!(board.outlets[0].listen_error.is_none());
+    assert_eq!(session.runtime.resource_mgr.config.forwards, saved);
+    let persisted = PersistedConfig::load_or_create(&dir);
+    assert_eq!(persisted.agent_id, "existing-agent");
+    assert_eq!(persisted.forwards_revision, 8);
+    assert_eq!(persisted.forwards, saved);
+    for action in [
+        HubMessage::TunnelOpen { ticket: "web".into(), port, compression: false },
+        HubMessage::TunnelMuxOpen { ticket: "mux".into(), compression: false },
+    ] {
+        session.dispatch(action).unwrap();
+        assert!(matches!(response(&mut replies).await, AgentMessage::TunnelFailed { code, .. } if code == "disabled"));
+    }
+    session.shutdown().await;
+}
+
+#[tokio::test]
 async fn switchboard_survives_reconnect_without_making_outlets_web_forwardable() {
     use filebox_protocol::switchboard::{SwitchboardAction, SwitchboardUpdate};
     let temp = tempfile::tempdir().unwrap();
     let mut runtime = AgentRuntime::for_tests(temp.path());
-    runtime.switchboard = Some(crate::switchboard::start(temp.path().into(), Default::default(), vec![]));
+    runtime.switchboard = crate::switchboard::start(runtime.resource_mgr.store.clone(), Default::default());
     let (sink, mut replies) = capture();
     let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
     session.dispatch(HubMessage::SwitchboardRequest {

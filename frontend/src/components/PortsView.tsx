@@ -122,7 +122,9 @@ function PortsViewContent({ agent, onRefresh }: Props) {
   const isMobile = useIsMobile();
   const actionHeight = isMobile ? toolbarHeight : compactControl.height;
   const [local, setLocal] = useState(false);
-  const switchboard = local && agent.capabilities?.switchboard;
+  const webEnabled = agent.capabilities?.port_forward;
+  const localEnabled = agent.capabilities?.switchboard;
+  const switchboard = localEnabled && (!webEnabled || local);
   const isStandalone = useIsStandalone();
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
   const [port, setPort] = useState('');
@@ -239,14 +241,14 @@ function PortsViewContent({ agent, onRefresh }: Props) {
       <header style={{ ...styles.pageHeader, ...(isMobile ? styles.pageHeaderMobile : null), flexWrap: 'wrap' }}>
         <div style={styles.pageHeaderText}>
           <p style={styles.eyebrow}>{agent.name}</p>
-          <h2 style={styles.pageTitle}>Ports</h2>
-          {agent.capabilities?.port_forward && (
+          <h2 style={styles.pageTitle}>{localEnabled && !webEnabled ? 'Switchboard' : 'Ports'}</h2>
+          {(webEnabled || localEnabled) && (
             <p style={styles.subtitle}>{switchboard
               ? 'Connect local ports on this Agent.'
               : 'Open local web apps through this Hub.'}</p>
           )}
         </div>
-        {agent.capabilities?.switchboard && (
+        {webEnabled && localEnabled && (
           <div role="tablist" aria-label="Port tools" style={styles.tabs}>
             {['Web forwarding', 'Switchboard'].map((label, index) => {
               const selected = local === (index === 1);
@@ -277,8 +279,9 @@ function PortsViewContent({ agent, onRefresh }: Props) {
       >
         <div style={{ ...styles.stack, ...(isMobile ? styles.stackMobile : null) }}>
           {switchboard ? (
-            <Switchboard key={agent.registration_id} agent={agent} />
-          ) : !agent.capabilities?.port_forward ? (
+            <Switchboard key={agent.registration_id}
+              agent={{ id: agent.id, name: agent.name, status: agent.status }} />
+          ) : !webEnabled ? (
             <div style={styles.card}>
               <div style={styles.unavailableBody}>
                 <div style={styles.emptyIconWrap}>
