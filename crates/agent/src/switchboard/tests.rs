@@ -6,12 +6,14 @@ use tokio::time::timeout;
 
 use crate::resources::ResourceManager;
 
-fn save(manager: &mut ResourceManager, value: serde_json::Value) -> Result<(), String> {
-    let prepare = manager.prepare_switchboard(value.clone());
-    prepare().and_then(|file| file.publish())
-        .map_err(|_| "Cannot save Agent state.".to_string())?;
-    manager.apply_switchboard(value);
-    Ok(())
+async fn save(manager: &mut ResourceManager, value: Box<serde_json::value::RawValue>) -> Result<(), String> {
+    let (done, response) = oneshot::channel();
+    manager.save_wiring(
+        WiringChange { value, done }, Arc::new(false.into()), tokio::time::Instant::now() + Duration::from_secs(20),
+        Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(), std::future::pending(),
+    ).await;
+    manager.finish_save().await;
+    response.await.unwrap()
 }
 
 async fn load(dir: &tempfile::TempDir, trusted: TrustedPorts) -> (Board, mpsc::Sender<WiringChange>) {
@@ -20,7 +22,7 @@ async fn load(dir: &tempfile::TempDir, trusted: TrustedPorts) -> (Board, mpsc::S
     let (tx, mut rx) = mpsc::channel::<WiringChange>(1);
     tokio::spawn(async move {
         while let Some(change) = rx.recv().await {
-            let _ = change.done.send(save(&mut manager, change.value));
+            let _ = change.done.send(save(&mut manager, change.value).await);
         }
     });
     (board, tx)
@@ -31,8 +33,8 @@ async fn local() -> TcpListener {
 }
 
 #[cfg(unix)]
-#[test]
-fn state_updates_keep_existing_links_and_file_permissions() {
+#[tokio::test]
+async fn state_updates_keep_existing_links_and_file_permissions() {
     use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
     let dir = tempfile::tempdir().unwrap();
@@ -47,14 +49,15 @@ fn state_updates_keep_existing_links_and_file_permissions() {
     assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
     assert_eq!(ResourceManager::new(dir.path().into()).resource_revision(), 1);
     let wiring = serde_json::json!({"revision": 1, "outlets": []});
-    save(&mut manager, wiring.clone()).unwrap();
+    save(&mut manager, serde_json::value::to_raw_value(&wiring).unwrap()).await.unwrap();
     assert!(path.is_symlink());
-    assert_eq!(ResourceManager::new(dir.path().into()).config.switchboard, Some(wiring));
+    assert_eq!(ResourceManager::new(dir.path().into()).config.switchboard.unwrap().get(), wiring.to_string());
     assert_eq!(std::fs::metadata(&backing).unwrap().mode() & 0o777, 0o600);
 
     std::fs::set_permissions(&backing, std::fs::Permissions::from_mode(0o400)).unwrap();
     let before = std::fs::read(&backing).unwrap();
-    assert!(save(&mut manager, serde_json::json!({"revision": 2, "outlets": []})).is_err());
+    let edit = serde_json::value::to_raw_value(&serde_json::json!({"revision": 2, "outlets": []})).unwrap();
+    assert!(save(&mut manager, edit).await.is_err());
     assert!(path.is_symlink() && std::fs::read(&backing).unwrap() == before);
     if std::fs::OpenOptions::new().write(true).open(&backing).is_err() {
         let bytes = std::fs::read(&backing).unwrap();
@@ -131,7 +134,7 @@ async fn agent_state_keeps_identity_and_independent_revisions_during_concurrent_
     let resources = tokio::spawn(async move {
         for revision in 1..=8 {
             let first = rx.recv().await.unwrap();
-            first.done.send(save(&mut manager, first.value)).unwrap();
+            first.done.send(save(&mut manager, first.value).await).unwrap();
             let second = rx.recv().await.unwrap();
             manager.apply_desired(revision, vec![RootConfig {
                 name: "root".into(), path: data_dir.display().to_string(), enabled: true,
@@ -143,10 +146,10 @@ async fn agent_state_keeps_identity_and_independent_revisions_during_concurrent_
             manager.apply_forwards_desired(revision, vec![ForwardConfig {
                 port: 9000, name: format!("app-{revision}"), keep_prefix: true, trusted: false,
             }]).unwrap();
-            second.done.send(save(&mut manager, second.value)).unwrap();
+            second.done.send(save(&mut manager, second.value).await).unwrap();
         }
         let last = rx.recv().await.unwrap();
-        last.done.send(save(&mut manager, last.value)).unwrap();
+        last.done.send(save(&mut manager, last.value).await).unwrap();
     });
     board.apply(&tx, Reserve { port: None, target: None }).await.unwrap();
     let port = board.outlets[0].port;
@@ -177,6 +180,42 @@ async fn agent_state_keeps_identity_and_independent_revisions_during_concurrent_
     let (empty, _) = load(&dir, TrustedPorts::default()).await;
     assert_eq!(empty.revision, 18);
     assert!(empty.outlets.is_empty());
+}
+
+#[tokio::test]
+async fn unreadable_wiring_values_do_not_reset_or_replace_other_resources() {
+    use crate::config_store::PersistedConfig;
+    for invalid in [r#"{"revision":1e400,"outlets":[]}"#.to_string(), format!("{}1{}", "[".repeat(135), "]".repeat(135))] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("agent_state.json");
+        let mut cfg = PersistedConfig::new("keep-identity".into());
+        cfg.resource_revision = 17;
+        cfg.roots.push(filebox_protocol::resources::RootConfig {
+            name: "reports".into(), path: dir.path().display().to_string(), enabled: true, pinned_folders: vec!["/x".into()],
+        });
+        cfg.forwards_revision = 7;
+        cfg.forwards.push(filebox_protocol::forwards::ForwardConfig {
+            name: "app".into(), port: 3090, keep_prefix: true, trusted: false,
+        });
+        cfg.collections_revision = 3;
+        cfg.collections.push(filebox_protocol::resources::CollectionConfig { name: "reports".into(), items: vec![] });
+        let mut text = serde_json::to_string(&cfg).unwrap();
+        text.pop();
+        text.push_str(&format!(",\"switchboard\":{invalid}}}"));
+        std::fs::write(&state, &text).unwrap();
+        let mut manager = ResourceManager::new(dir.path().into());
+        assert_eq!(manager.agent_id(), "keep-identity");
+        assert_eq!(std::fs::read_to_string(&state).unwrap(), text);
+        assert!(Board::load(manager.config.switchboard.clone(), TrustedPorts::default()).await.is_err());
+        manager.apply_desired(18, cfg.roots).unwrap();
+        let restarted = ResourceManager::new(dir.path().into());
+        assert_eq!(restarted.agent_id(), "keep-identity");
+        assert_eq!(restarted.resource_revision(), 18);
+        assert_eq!(restarted.roots()[0].pinned_folders, ["/x"]);
+        assert_eq!(restarted.collections()[0].name, "reports");
+        assert_eq!(restarted.config.forwards, cfg.forwards);
+        assert!(std::fs::read_to_string(&state).unwrap().contains(&invalid));
+    }
 }
 
 #[tokio::test]
@@ -216,8 +255,10 @@ async fn rewiring_and_unplugging_preserve_live_sessions_and_reservation() {
         let second = local().await;
         let first_port = first.local_addr().unwrap().port();
         let second_port = second.local_addr().unwrap().port();
-        board.apply(&tx, Reserve { port: None, target: Some(first_port) }).await.unwrap();
-        let port = board.outlets[0].port;
+        // The final assertion rebinds this exact port after release. Other
+        // tests are concurrently reserving the first free automatic outlet.
+        let port = local().await.local_addr().unwrap().port();
+        board.apply(&tx, Reserve { port: Some(port), target: Some(first_port) }).await.unwrap();
         let addr = (Ipv4Addr::LOCALHOST, port);
         let mut old = TcpStream::connect(addr).await.unwrap();
         let (mut a, _) = first.accept().await.unwrap();

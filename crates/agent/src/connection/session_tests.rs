@@ -528,8 +528,95 @@ async fn switchboard_stalled_state_path_does_not_block_ping_or_listing() {
     session.shutdown().await;
 }
 
-async fn next_wiring(session: &mut ConnectionSession<'_>) -> resources::WiringWork {
-    tokio::time::timeout(Duration::from_secs(5), session.wiring_rx.recv()).await.unwrap().unwrap()
+// Pause the real file job at a precise point. Dropping the test's sender
+// also wakes it on failure, so a failed assertion cannot strand Tokio.
+async fn pause_save(
+    session: &mut ConnectionSession<'_>, request: HubMessage, in_rename: bool,
+) -> tokio::sync::oneshot::Sender<()> {
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let (release, paused) = tokio::sync::oneshot::channel();
+    let pause = Box::new(move || {
+        let _ = started.send(());
+        let _ = paused.blocking_recv();
+    });
+    if in_rename { session.runtime.resource_mgr.at_rename = Some(pause); }
+    else { session.runtime.resource_mgr.before_replace = Some(pause); }
+    session.dispatch(request).unwrap();
+    let mut read = futures_util::stream::pending::<Result<Message, std::io::Error>>();
+    tokio::select! {
+        reason = session.drive(&mut read) => panic!("unexpected disconnect: {reason:?}"),
+        result = tokio::time::timeout(Duration::from_secs(5), waiting) => result.unwrap().unwrap(),
+    }
+    release
+}
+
+fn inbound(messages: Vec<HubMessage>) -> impl futures_util::Stream<Item = Result<Message, std::io::Error>> + Unpin {
+    futures_util::stream::iter(messages.into_iter().map(|msg| {
+        Ok(Message::Text(serde_json::to_string(&msg).unwrap().into()))
+    })).chain(futures_util::stream::pending())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn switchboard_rechecks_state_after_sync_before_replacing_it() {
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    for case in ["read-only", "replacement", "retarget", "hard-link", "in-place"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent_state.json");
+        let backing = dir.path().join("previous");
+        let mut runtime = AgentRuntime::for_tests(dir.path());
+        if case == "retarget" {
+            std::fs::rename(&path, &backing).unwrap();
+            symlink(&backing, &path).unwrap();
+        }
+        runtime.switchboard = crate::switchboard::start(None, Default::default());
+        let (sink, mut replies) = capture();
+        let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+        let release = pause_save(&mut session, reserve_request(case), false).await;
+        let original = std::fs::read(&path).unwrap();
+        match case {
+            "read-only" => std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap(),
+            "hard-link" => std::fs::hard_link(&path, &backing).unwrap(),
+            "in-place" => { ResourceManager::new(dir.path().into()).apply_desired(57, vec![]).unwrap(); }
+            _ => {
+                let other = dir.path().join("other");
+                std::fs::create_dir(&other).unwrap();
+                ResourceManager::new(other.clone()).apply_desired(57, vec![]).unwrap();
+                if case == "replacement" {
+                    std::fs::rename(other.join("agent_state.json"), &path).unwrap();
+                } else {
+                    std::fs::remove_file(&path).unwrap();
+                    symlink(other.join("agent_state.json"), &path).unwrap();
+                }
+            }
+        }
+        let expected = std::fs::read(&path).unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        release.send(()).unwrap();
+        let reply = wiring_response(&mut session, &mut replies).await;
+        assert!(matches!(reply, AgentMessage::SwitchboardResponse { error: Some(e), board: None, .. }
+            if e == "Cannot save Agent state."), "{case}");
+        assert!(std::fs::read(&path).unwrap() == expected, "{case}");
+        assert_eq!(std::fs::metadata(&path).unwrap().mode(), meta.mode());
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), meta.ino());
+        if case == "retarget" || case == "hard-link" { assert!(std::fs::read(&backing).unwrap() == original); }
+        if case == "retarget" { assert!(path.is_symlink()); }
+        let restarted = ResourceManager::new(dir.path().into());
+        if matches!(case, "retarget" | "replacement" | "in-place") {
+            assert_eq!(restarted.resource_revision(), 57);
+            // The stale process must also decline a retry against the new file.
+            session.dispatch(reserve_request("retry")).unwrap();
+            assert!(matches!(wiring_response(&mut session, &mut replies).await,
+                AgentMessage::SwitchboardResponse { error: Some(_), board: None, .. }));
+            assert!(std::fs::read(&path).unwrap() == expected);
+        }
+        assert!(restarted.config.switchboard.is_none());
+        session.dispatch(HubMessage::SwitchboardRequest { req_id: "read".into(), update: None }).unwrap();
+        let AgentMessage::SwitchboardResponse { board: Some(board), .. } = wiring_response(&mut session, &mut replies).await
+            else { panic!("failed status query"); };
+        assert!(board.outlets.is_empty() && board.revision == 0);
+        session.shutdown().await;
+    }
 }
 
 #[tokio::test]
@@ -538,64 +625,41 @@ async fn switchboard_cancellation_and_deadline_discard_staged_files_and_sockets(
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("agent_state.json");
     let mut runtime = AgentRuntime::for_tests(dir.path());
-    runtime.resource_mgr.apply_desired(1, vec![filebox_protocol::resources::RootConfig {
-        name: "revoked".into(), path: dir.path().display().to_string(), enabled: true, pinned_folders: vec![],
-    }]).unwrap();
     runtime.switchboard = crate::switchboard::start(None, Default::default());
     let before = std::fs::read(&path).unwrap();
     let workers = runtime.wiring_workers.clone();
     let (sink, mut replies) = capture();
     let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
-    // Keep the address outside the ephemeral and automatic ranges used by
-    // parallel loopback tests. Check that the very same socket is reusable.
     let _handoff = SOCKET_HANDOFF.lock().await;
     let mut candidate = (21000..21100).find_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok()).unwrap();
     let port = candidate.local_addr().unwrap().port();
-    for id in ["cancel", "deadline", "change"] {
+    for id in ["cancel", "deadline"] {
         drop(candidate);
-        session.dispatch(HubMessage::SwitchboardRequest {
+        let request = HubMessage::SwitchboardRequest {
             req_id: id.into(),
             update: Some(SwitchboardUpdate {
                 revision: 0, action: SwitchboardAction::Reserve { port: Some(port), target: None },
             }),
-        }).unwrap();
-        let start = tokio::select! {
-            work = next_wiring(&mut session) => work,
-            reply = next_reply(&mut replies) => panic!("{id} rejected before staging: {reply:?}"),
         };
-        session.handle_wiring(start);
-        // Hold the prepared update just before the owner can publish it.
-        let ready = tokio::select! {
-            work = next_wiring(&mut session) => work,
-            reply = next_reply(&mut replies) => panic!("{id} failed during staging: {reply:?}"),
-        };
+        let release = pause_save(&mut session, request, false).await;
         assert!(std::fs::read(&path).unwrap() == before);
-        match id {
-            "cancel" => session.dispatch(HubMessage::Cancel { req_id: id.into() }).unwrap(),
-            "deadline" => {
-                tokio::time::pause();
-                tokio::time::advance(Duration::from_secs(31)).await;
-            }
-            _ => {
-                session.runtime.resource_mgr.apply_desired(5, vec![]).unwrap();
-                session.runtime.resource_mgr.apply_collections_desired(6, vec![]).unwrap();
-                session.runtime.resource_mgr.apply_forwards_desired(7, vec![]).unwrap();
-            }
+        if id == "cancel" {
+            session.dispatch(HubMessage::Cancel { req_id: id.into() }).unwrap();
+        } else {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(31)).await;
+            tokio::time::resume();
         }
-        session.handle_wiring(ready);
-        if id == "deadline" { tokio::time::resume(); }
         let reply = wiring_response(&mut session, &mut replies).await;
         assert!(matches!(reply, AgentMessage::SwitchboardResponse { error: Some(_), board: None, .. }));
-        let _idle = tokio::time::timeout(Duration::from_secs(5), workers.acquire()).await.unwrap().unwrap();
         candidate = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        release.send(()).unwrap();
+        let _idle = tokio::time::timeout(Duration::from_secs(5), workers.acquire()).await.unwrap().unwrap();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        if id != "change" { assert!(std::fs::read(&path).unwrap() == before); }
+        assert!(std::fs::read(&path).unwrap() == before);
         assert!(session.fs_cancellations.lock().unwrap().is_empty());
     }
-    let restarted = ResourceManager::new(dir.path().to_path_buf());
-    assert_eq!(restarted.state_revisions(), (5, 6, 7));
-    assert!(restarted.roots().is_empty());
-    assert!(restarted.config.switchboard.is_none());
+    assert!(ResourceManager::new(dir.path().into()).config.switchboard.is_none());
     session.shutdown().await;
 }
 
@@ -615,19 +679,7 @@ async fn switchboard_wait_for_storage_times_out_and_cannot_commit_on_recovery() 
     let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
     let path = dir.path().join("agent_state.json");
     let before = std::fs::read(&path).unwrap();
-    session.dispatch(reserve_request("deadline")).unwrap();
-    let resources::WiringWork::Prepare(request, change) = next_wiring(&mut session).await
-        else { panic!("expected a wiring edit"); };
-    let prepare = session.runtime.resource_mgr.prepare_switchboard(change.value.clone());
-    let (started, waiting) = tokio::sync::oneshot::channel();
-    let (resume, paused) = std::sync::mpsc::channel();
-    session.stage_wiring(request, change, move || {
-        let file = prepare()?;
-        let _ = started.send(());
-        paused.recv_timeout(Duration::from_secs(10)).unwrap();
-        Ok(file)
-    });
-    tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap();
+    let resume = pause_save(&mut session, reserve_request("deadline"), false).await;
     session.dispatch(HubMessage::Ping).unwrap();
     assert!(matches!(wiring_response(&mut session, &mut replies).await, AgentMessage::Pong));
     session.dispatch(HubMessage::FsListRequest {
@@ -653,46 +705,86 @@ async fn switchboard_wait_for_storage_times_out_and_cannot_commit_on_recovery() 
 }
 
 #[tokio::test]
-async fn switchboard_publish_serializes_resource_saves_and_survives_reconnect() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut runtime = AgentRuntime::for_tests(dir.path());
-    runtime.switchboard = crate::switchboard::start(None, Default::default());
-    for revision in 0..2 {
+async fn switchboard_revocation_precedes_listing_stat_and_file_reads_even_after_reconnect() {
+    use filebox_protocol::resources::RootConfig;
+    for (in_rename, reconnect) in [(false, false), (true, false), (true, true), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::write(shared.join("fixture.txt"), b"sample").unwrap();
+        let mut runtime = AgentRuntime::for_tests(dir.path());
+        runtime.resource_mgr.apply_desired(1, vec![RootConfig {
+            name: "docs".into(), path: shared.display().to_string(), enabled: true, pinned_folders: vec![],
+        }]).unwrap();
+        runtime.switchboard = crate::switchboard::start(None, Default::default());
+        let workers = runtime.wiring_workers.clone();
         let (sink, mut replies) = capture();
         let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
-        let mut request = reserve_request("edit");
-        if let HubMessage::SwitchboardRequest { update: Some(update), .. } = &mut request {
-            update.revision = revision;
-        }
-        session.dispatch(request).unwrap();
-        for _ in 0..2 {
-            let work = next_wiring(&mut session).await;
-            session.handle_wiring(work);
-        }
-        assert!(session.runtime.wiring_commit.is_some());
-        if revision == 0 {
+        let release = pause_save(&mut session, reserve_request("edit"), in_rename).await;
+        if reconnect {
             session.shutdown().await;
             drop(session);
             let (sink, receiver) = capture();
             replies = receiver;
             session = ConnectionSession::new(&mut runtime, sink, "agent".into());
         }
-        session.dispatch(HubMessage::ResourcesSetDesired {
-            req_id: "roots".into(), desired_revision: revision + 1, roots: vec![],
-        }).unwrap();
-        session.dispatch(HubMessage::Ping).unwrap();
-        let (mut pong, mut applied) = (false, false);
-        while !(pong && applied) {
-            match wiring_response(&mut session, &mut replies).await {
-                AgentMessage::ResourcesApplied { .. } => applied = true,
-                AgentMessage::Pong => pong = true,
-                AgentMessage::ResourcesUpdated { .. } | AgentMessage::SwitchboardResponse { .. } => {}
-                other => panic!("unexpected reply: {other:?}"),
+        // Reads follow a removal in the same input stream. None may capture
+        // the old root, even if its response would arrive after the ACK.
+        let mut input = inbound(vec![
+            HubMessage::ResourcesSetDesired { req_id: "remove".into(), desired_revision: 5, roots: vec![] },
+            HubMessage::FsListRequest {
+                req_id: "list".into(), root: "docs".into(), path: "/".into(), limit: 10, cursor: None, dirs_only: None,
+            },
+            HubMessage::FsStatRequest { req_id: "stat".into(), root: "docs".into(), path: "/fixture.txt".into() },
+            HubMessage::FileReadRequest {
+                req_id: "read".into(), root: "docs".into(), path: "/fixture.txt".into(),
+                offset: 0, length: None, binary: false,
+            },
+            HubMessage::CollectionsSetDesired { req_id: "collections".into(), desired_revision: 6, collections: vec![] },
+            HubMessage::ForwardsSetDesired { req_id: "web".into(), desired_revision: 7, forwards: vec![] },
+            HubMessage::Ping,
+        ]);
+        {
+            let drive = session.drive(&mut input);
+            tokio::pin!(drive);
+            assert!(futures_util::poll!(&mut drive).is_pending());
+            let mut release = Some(release);
+            if in_rename { release.take().unwrap().send(()).unwrap(); }
+            let mut applied = Vec::new();
+            let mut checked = 0;
+            let mut board_done = reconnect;
+            tokio::select! {
+                reason = &mut drive => panic!("unexpected disconnect: {reason:?}"),
+                _ = async {
+                    while checked != 4 || applied.len() != 3 || !board_done {
+                        match next_reply(&mut replies).await {
+                            AgentMessage::ResourcesUpdated { .. } | AgentMessage::CollectionsUpdated { .. } => {}
+                            AgentMessage::ResourcesApplied { resource_revision: 5, .. } => applied.push("roots"),
+                            AgentMessage::CollectionsApplied { collections_revision: 6, .. } => applied.push("collections"),
+                            AgentMessage::ForwardsApplied { forwards_revision: 7, .. } => applied.push("web"),
+                            AgentMessage::Pong => checked += 1,
+                            AgentMessage::FsListResponse { items, error: Some(_), .. } if items.is_empty() => checked += 1,
+                            AgentMessage::FsStatResponse { stat: None, error: Some(_), .. } => checked += 1,
+                            AgentMessage::FileChunk { data, error: Some(_), .. } if data.is_empty() => checked += 1,
+                            AgentMessage::SwitchboardResponse { error, .. } => {
+                                assert_eq!(error.is_none(), in_rename);
+                                board_done = true;
+                            }
+                            other => panic!("unexpected reply after revocation: {other:?}"),
+                        }
+                    }
+                } => {}
             }
+            assert_eq!(applied, ["roots", "collections", "web"]);
+            if let Some(release) = release { release.send(()).unwrap(); }
         }
-        let restarted = ResourceManager::new(dir.path().to_path_buf());
-        assert_eq!(restarted.resource_revision(), revision + 1);
-        assert_eq!(restarted.config.switchboard.unwrap()["revision"], revision + 1);
+        let _idle = tokio::time::timeout(Duration::from_secs(5), workers.acquire()).await.unwrap().unwrap();
+        let restarted = ResourceManager::new(dir.path().into());
+        assert!(restarted.roots().is_empty());
+        assert_eq!(restarted.resource_revision(), 5);
+        assert_eq!(restarted.collections_revision(), 6);
+        assert_eq!(restarted.config.forwards_revision, 7);
+        assert_eq!(restarted.config.switchboard.is_some(), in_rename);
         session.shutdown().await;
     }
 }
@@ -727,14 +819,20 @@ async fn switchboard_drops_uncommitted_edits_on_disconnect_and_keeps_resource_up
         else { panic!("expected the uncommitted revision to remain available"); };
     assert_eq!(board.revision, 1);
     assert_eq!(board.outlets.len(), 1);
-    session.dispatch(HubMessage::CollectionsSetDesired {
+    let mut read = inbound(vec![HubMessage::CollectionsSetDesired {
         req_id: "collections".into(), desired_revision: 9, collections: vec![],
-    }).unwrap();
-    assert!(matches!(wiring_response(&mut session, &mut replies).await, AgentMessage::CollectionsUpdated { .. }));
-    assert!(matches!(wiring_response(&mut session, &mut replies).await, AgentMessage::CollectionsApplied { .. }));
+    }]);
+    tokio::select! {
+        reason = session.drive(&mut read) => panic!("unexpected disconnect: {reason:?}"),
+        _ = async {
+            assert!(matches!(next_reply(&mut replies).await, AgentMessage::CollectionsUpdated { .. }));
+            assert!(matches!(next_reply(&mut replies).await, AgentMessage::CollectionsApplied { .. }));
+        } => {}
+    }
     let state = crate::config_store::PersistedConfig::load_or_create(&temp.path().to_path_buf());
     assert_eq!((state.resource_revision, state.collections_revision), (7, 9));
-    assert_eq!(state.switchboard.unwrap()["outlets"][0]["port"], board.outlets[0].port);
+    let wiring: serde_json::Value = serde_json::from_str(state.switchboard.unwrap().get()).unwrap();
+    assert_eq!(wiring["outlets"][0]["port"], board.outlets[0].port);
     session.shutdown().await;
 }
 

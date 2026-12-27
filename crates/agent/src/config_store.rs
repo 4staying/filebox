@@ -20,7 +20,7 @@ pub struct PersistedConfig {
     pub collections: Vec<CollectionConfig>,
     // Decode wiring separately so invalid routes cannot reset the Agent identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) switchboard: Option<serde_json::Value>,
+    pub(crate) switchboard: Option<Box<serde_json::value::RawValue>>,
 }
 
 impl PersistedConfig {
@@ -97,36 +97,28 @@ impl PersistedConfig {
     }
 }
 
-// A short-lived snapshot under ResourceManager's ownership. Preparing it
-// cannot truncate the live state. Only the owner may authorize publication.
-pub(crate) struct StagedConfig {
-    dir: tempfile::TempDir,
-    target: PathBuf,
-}
-
-impl StagedConfig {
-    pub(crate) fn publish(&self) -> std::io::Result<()> {
-        std::fs::rename(self.dir.path().join("agent_state.json"), &self.target)
-    }
-}
-
+// Use the same serializer and file permissions as every other resource.
+// Keep the live file intact on a short write. All I/O stays in the file job.
 impl PersistedConfig {
-    pub(crate) fn stage(&self, data_dir: &std::path::Path) -> std::io::Result<StagedConfig> {
+    pub(crate) fn save_wiring(
+        &self, data_dir: &std::path::Path,
+        #[cfg(test)] before_check: Option<Box<dyn FnOnce() + Send + Sync>>,
+        publish: impl FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
         use std::fs::{File, OpenOptions};
         use std::io::{Error, ErrorKind};
         let path = data_dir.join("agent_state.json");
-        // Follow the original link, never replace it or open a FIFO/device.
         let target = path.canonicalize()?;
         let check = || -> std::io::Result<File> {
+            if !target.metadata()?.is_file() || path.canonicalize()? != target {
+                return Err(Error::new(ErrorKind::InvalidInput, "Invalid Agent state file"));
+            }
             let mut options = OpenOptions::new();
             options.read(true).write(true);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-            }
-            if !target.metadata()?.is_file() || path.canonicalize()? != target {
-                return Err(Error::new(ErrorKind::InvalidInput, "Invalid Agent state file"));
             }
             let file = options.open(&target)?;
             let meta = file.metadata()?;
@@ -142,7 +134,16 @@ impl PersistedConfig {
             }
             Ok(file)
         };
-        let existing = check()?;
+        let original = check()?;
+        let initial = original.metadata()?;
+        // Never overwrite a state restored by another process, including
+        // on retry after a link was retargeted or the file was replaced.
+        let prior: Self = serde_json::from_reader(std::io::BufReader::new(&original))?;
+        if prior.agent_id != self.agent_id || prior.resource_revision != self.resource_revision
+            || prior.forwards_revision != self.forwards_revision || prior.collections_revision != self.collections_revision {
+            return Err(Error::new(ErrorKind::InvalidData, "Agent state changed"));
+        }
+        drop(prior);
         let parent = target.parent().ok_or(ErrorKind::InvalidInput)?;
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
@@ -151,27 +152,33 @@ impl PersistedConfig {
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
         let dir = builder.tempdir_in(parent)?;
-        // Use the existing serializer and 0600 permissions. Never fall back to
-        // an in-place write when the filesystem cannot stage the update.
         self.save_fallible(&dir.path().to_path_buf())?;
-        let staged = OpenOptions::new().write(true).open(dir.path().join("agent_state.json"))?;
+        let source = dir.path().join("agent_state.json");
+        let staged = OpenOptions::new().write(true).open(&source)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             staged.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
         staged.sync_all()?;
-        let current = check()?;
+        drop(staged);
+        #[cfg(test)]
+        if let Some(pause) = before_check { pause(); }
+        // Recheck the original open file and the link at the point of
+        // replacement. No round trip through the socket loop in between.
+        let current = check()?.metadata()?;
+        if current.len() != initial.len() || current.modified()? != initial.modified()? {
+            return Err(Error::new(ErrorKind::InvalidData, "Agent state changed"));
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let (a, b) = (existing.metadata()?, current.metadata()?);
-            if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+            if (initial.dev(), initial.ino(), initial.ctime(), initial.ctime_nsec())
+                != (current.dev(), current.ino(), current.ctime(), current.ctime_nsec()) {
                 return Err(Error::new(ErrorKind::InvalidInput, "Agent state file changed"));
             }
         }
-        drop((existing, current));
-        Ok(StagedConfig { dir, target })
+        publish(&source, &target)
     }
 }
 

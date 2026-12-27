@@ -27,11 +27,11 @@ pub struct Request {
 // Each session supplies its own return path. A disconnected session drops
 // any uncommitted edits instead of replaying them on the next connection.
 pub struct WiringChange {
-    pub value: serde_json::Value,
+    pub value: Box<serde_json::value::RawValue>,
     pub done: oneshot::Sender<Result<(), String>>,
 }
 
-pub fn start(saved: Option<serde_json::Value>, trusted: TrustedPorts) -> mpsc::Sender<Request> {
+pub fn start(saved: Option<Box<serde_json::value::RawValue>>, trusted: TrustedPorts) -> mpsc::Sender<Request> {
     let (tx, mut rx) = mpsc::channel::<Request>(8);
     tokio::spawn(async move {
         let mut board = Board::load(saved, trusted).await;
@@ -167,8 +167,8 @@ struct Board {
 }
 
 impl Board {
-    async fn load(value: Option<serde_json::Value>, trusted: TrustedPorts) -> Result<Self, String> {
-        let saved: Saved = value.map(serde_json::from_value).transpose()
+    async fn load(value: Option<Box<serde_json::value::RawValue>>, trusted: TrustedPorts) -> Result<Self, String> {
+        let saved: Saved = value.map(|raw| serde_json::from_str(raw.get())).transpose()
             .map_err(|_| "Invalid saved wiring")?.unwrap_or_default();
         let ports: HashSet<_> = saved.outlets.iter().map(|wire| wire.port).collect();
         if ports.len() != saved.outlets.len() || ports.contains(&0) || saved.outlets.iter().any(|w| {
@@ -194,7 +194,7 @@ impl Board {
 
     async fn save(&mut self, changes: &mpsc::Sender<WiringChange>, outlets: Vec<Wire>) -> Result<(), String> {
         let revision = self.revision.checked_add(1).ok_or("Switchboard revision overflow")?;
-        let value = serde_json::to_value(Saved { revision, outlets }).map_err(|_| "Invalid wiring")?;
+        let value = serde_json::value::to_raw_value(&Saved { revision, outlets }).map_err(|_| "Invalid wiring")?;
         let (done, result) = oneshot::channel();
         changes.send(WiringChange { value, done }).await.map_err(|_| "Session closed")?;
         result.await.map_err(|_| "Session closed")??;
