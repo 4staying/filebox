@@ -187,30 +187,24 @@ async function mouseDrag(page: Page, from: { x: number; y: number }, to: { x: nu
   await page.mouse.up();
 }
 
-for (const handle of ['Pin', 'Close', 'outer edge']) {
+for (const handle of ['title', 'Close', 'outer edge']) {
   test('whole tab accepts a drag from its ' + handle + ' without firing the button', async ({ page }) => {
     await openFiles(page, ['a.md', 'b.md', 'c.md']);
     const tabs = page.getByRole('tab');
-    const source = () => handle === 'outer edge'
-      ? point(page.locator('[data-preview-tab]').filter({ hasText: 'a.md' }), .98)
-      : point(page.getByRole('button', { name: handle + ' a.md', exact: true }));
+    const chip = page.locator('[data-preview-tab]').filter({ hasText: 'a.md' });
+    const close = chip.getByRole('button', { name: 'Close a.md', exact: true });
+    const source = () => handle === 'outer edge' ? point(chip, .98)
+      : handle === 'title' ? point(chip.getByRole('tab')) : point(close);
     await mouseDrag(page, await source(), await point(tabs.nth(1)));
     await expect(tabs).toHaveText(['b.md', 'a.md', 'c.md']);
-    const pin = page.getByRole('button', { name: 'Pin a.md', exact: true });
-    await expect(pin).toBeVisible();
+    await expect(close).toBeVisible();
     await mouseDrag(page, await source(), await point(page.locator('[data-preview-host]'), .76));
     const headers = page.locator('[data-preview-header]');
     await expect(headers).toHaveCount(2);
     const right = headers.last();
     await expect(right.getByRole('tab', { selected: true })).toHaveText('a.md');
-    // Verify that the same buttons still handle a plain click immediately
-    // after a drag instead of consuming it as a trailing drag click.
-    await pin.click();
-    const unpin = page.getByRole('button', { name: 'Unpin a.md', exact: true });
-    await expect(unpin).toBeVisible();
-    await unpin.click();
-    await expect(pin).toBeVisible();
-    await page.getByRole('button', { name: 'Close a.md', exact: true }).click();
+    // A plain click immediately after a drag must still close the tab.
+    await close.click();
     await expect(tabs).toHaveText(['b.md', 'c.md']);
   });
 }
@@ -280,7 +274,7 @@ for (const direction of ['right', 'left']) {
     await openFiles(page, names);
     const tabs = page.getByRole('tab');
     // Short titles start well before the chip midpoint. A long title can
-    // extend past three quarters of its chip, just before the pin button.
+    // extend past three quarters of its chip, just before the close button.
     const from = await point(tabs.nth(right ? 0 : 1));
     const to = await point(tabs.nth(right ? 1 : 0), right ? .2 : .96);
     await mouseDrag(page, from, to);
@@ -340,7 +334,7 @@ test('ten successive drags work from different parts of the same tab without ret
     await mouseDrag(page, from, to);
     await expect(tabs, 'Order after drag ' + (i + 1)).toHaveText(i % 2 ? names : ['b.md', 'a.md', 'c.md']);
   }
-  await expect(page.getByRole('button', { name: 'Pin a.md', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Close a.md', exact: true })).toBeVisible();
   await expect(page.locator('[data-preview-header]')).toHaveCount(1);
 });
 
@@ -364,14 +358,14 @@ async function measurementTabs(page: Page) {
     await expect(tabs).toHaveText(order);
     await expect(page.getByRole('tab', { selected: true })).toHaveText(md);
     await expect(page.locator('[data-preview-header]')).toHaveCount(1);
-    await expect(page.getByRole('button', { name: 'Pin ' + csv, exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Close ' + csv, exact: true })).toBeVisible();
     await expect(ghost).toHaveCount(0);
     expect(await heading.evaluate((node, before) => node === before, original)).toBe(true);
     expect(Object.fromEntries(raw)).toEqual({ ['/' + csv]: 1, ['/' + md]: 1 });
   };
   const start = async (direction: 'right' | 'left') => {
-    // The title's center sits left of the chip's center because of Pin and
-    // Close. Mirror the actual displacement for the return trip.
+    // The close button offsets the title. Mirror the actual displacement
+    // for the return trip.
     const from = await point(chip.getByText(csv, { exact: true }));
     const distance = (await point(chip, .63)).x - from.x;
     const x = from.x + (direction === 'right' ? distance : -distance);

@@ -18,6 +18,9 @@ describe('preview tab drag geometry', () => {
   });
 
   it('accepts a short pull in either direction but does not alternate while settling', () => {
+    // A compact title leaves just the close button on the right. The
+    // distance from its text centre to 63% of the tab is about 30px.
+    expect(projectTab(slots, 0, 88, 118).index).toBe(1);
     expect(projectTab(slots, 0, 82, 125).index).toBe(1);
     expect(projectTab(slots, 0, 82, 111, 1).index).toBe(1);
     expect(projectTab(slots, 0, 82, 83, 1).index).toBe(0);

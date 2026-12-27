@@ -124,7 +124,7 @@ export function usePreviewDrag(
     if (!host || !line || !cover) return;
     cancel.current?.();
     const { currentTarget, pointerId, clientX, clientY } = e;
-    // Capture on the actual button so a click still pins or closes. The
+    // Capture on the actual button so a click still selects or closes. The
     // surrounding chip owns drag initiation, including its empty margins.
     const target = (e.target as Element).closest('button') ?? currentTarget;
     const canCreate = preview.canSplit && host.querySelectorAll('[data-preview-header]').length === 1;

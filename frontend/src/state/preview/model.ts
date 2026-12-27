@@ -22,7 +22,7 @@ export type Command =
   | { type: 'move'; id: string; paneId: string; index?: number; side?: 'left' | 'right' }
   | { type: 'swapPanes'; id: string }
   | { type: 'navigated'; id: string; seq: number }
-  | { type: 'activate' | 'pin' | 'keep' | 'close'; id: string };
+  | { type: 'activate' | 'keep' | 'close'; id: string };
 
 export function owner(state: Layout, id: string) {
   return state.panes.find(pane => pane.tabs.some(t => t.id === id));
@@ -46,11 +46,17 @@ function without(pane: PreviewGroup, drop: (tab: PreviewTab, index: number) => b
 
 function remove(state: Workspace, drop: (tab: PreviewTab) => boolean, remember: boolean) {
   const closed: Closed[] = [];
-  const panes = state.panes.map((pane, side) => without(pane, (tab, index) => {
-    if (!drop(tab)) return false;
-    if (remember && !tab.temporary) closed.push({ tab, paneId: pane.id, index, side });
-    return true;
-  })).filter(p => p.tabs.length);
+  const panes = state.panes.map((pane, side) => {
+    let removed = 0;
+    return without(pane, (tab, index) => {
+      if (!drop(tab)) return false;
+      // A bulk close is undone in reverse. Record each position relative
+      // to the surviving tabs on its left, including gaps from temporary tabs.
+      if (remember && !tab.temporary) closed.push({ tab, paneId: pane.id, index: index - removed, side });
+      removed++;
+      return true;
+    });
+  }).filter(p => p.tabs.length);
   const history = remember ? [...closed.reverse(), ...state.closed].slice(0, 20)
     : state.closed.filter(c => !drop(c.tab));
   if (panes.every((p, i) => state.panes[i] === p) && panes.length === state.panes.length &&
@@ -108,11 +114,8 @@ function open(state: Workspace, cmd: Extract<Command, { type: 'open' }>) {
     return update(state, owner(state, existing.id)!, changed, true);
   }
   if (!pane || mode === 'background') return put(state, paneId, tab, undefined, mode === 'background');
-  const current = pane.tabs.find(t => t.id === pane.selectedTabId)!;
-  const browse = mode === 'browse';
-  const temporary = browse ? current.temporary || current.pinned : tab.temporary;
-  const replace = browse && !current.pinned ? current : temporary && pane.tabs.find(t => t.temporary);
-  const next = { ...tab, temporary };
+  const next = mode === 'browse' ? { ...tab, temporary: true } : tab;
+  const replace = next.temporary && pane.tabs.find(t => t.temporary);
   if (!replace) return put(state, paneId, next);
   const tabs = pane.tabs.map(t => t === replace ? next : t);
   return { ...state, panes: state.panes.map(p => p === pane ? { ...p, tabs, selectedTabId: tab.id } : p) };
@@ -154,9 +157,9 @@ function applyCommand(state: Workspace, cmd: Command): Workspace {
       if (!pane) return state;
       const anchor = pane.tabs.findIndex(t => t.id === cmd.id);
       if (anchor < 0 && cmd.side !== 'all') return state;
-      const drop = new Set(pane.tabs.filter((t, i) => !t.pinned && (
+      const drop = new Set(pane.tabs.filter((_, i) =>
         cmd.side === 'all' || (cmd.side === 'left' ? i < anchor : cmd.side === 'right' ? i > anchor : i !== anchor)
-      )));
+      ));
       return remove(state, t => drop.has(t), true);
     }
   }
@@ -167,11 +170,10 @@ function applyCommand(state: Workspace, cmd: Command): Workspace {
     case 'activate': return update(state, pane, tab, true);
     case 'close': return remove(state, t => t === tab, true);
     case 'keep': return tab.temporary ? update(state, pane, { ...tab, temporary: false }) : state;
-    case 'pin': return update(state, pane, { ...tab, pinned: !tab.pinned, temporary: false });
     case 'navigated': return tab.navigation?.seq === cmd.seq
       ? update(state, pane, { ...tab, navigation: undefined }) : state;
     case 'copy': return put(state, opposite(pane.id), {
-      ...tab, id: cmd.newId, pinned: false, temporary: false, navigation: undefined,
+      ...tab, id: cmd.newId, temporary: false, navigation: undefined,
     }, undefined, false, cmd.side === 'left' ? 0 : 1);
     case 'swapPanes': {
       if (state.panes.length !== 2 || pane.selectedTabId !== tab.id) return state;

@@ -93,7 +93,6 @@ export class PreviewController {
       if (already) this.resources.revalidate();
     },
     focus: (paneId: string) => this.dispatch({ type: 'focus', paneId }),
-    togglePin: (id: string) => this.dispatch({ type: 'pin', id }),
     close: (id: string) => this.dispatch({ type: 'close', id }),
     keep: (id: string) => this.dispatch({ type: 'keep', id }),
     closeAll: (paneId: string) => this.dispatch({ type: 'bulk', paneId, side: 'all' }),
@@ -173,8 +172,7 @@ export class PreviewController {
       const tabs = tabsOf(this.current.layout);
       const visible = this.current.hidden ? [] : tabs.filter(t => ids.includes(t.id));
       if (ids.length && !this.current.hidden && !visible.length) return;
-      this.resources.reconcile(visible, this.narrow,
-        new Set(tabs.filter(t => t.pinned).map(t => t.resourceKey)), officeCapable);
+      this.resources.reconcile(visible, this.narrow, officeCapable);
     },
   };
 
@@ -222,7 +220,7 @@ export class PreviewController {
   private hide(hidden: boolean) {
     if (!this.current || this.current.hidden === hidden) return;
     this.current.hidden = hidden;
-    if (hidden) this.resources.reconcile([], this.narrow, new Set());
+    if (hidden) this.resources.reconcile([], this.narrow);
     this.emit();
   }
 
@@ -236,7 +234,7 @@ export class PreviewController {
     if (mode === 'drop' && (!options.side || !this.snapshot.visible)) return;
     const key = resourceKey(agent, input.root, input.path);
     const tab: PreviewTab = {
-      ...input, id: this.nextId(), resourceKey: key, pinned: false, title: input.entry.name,
+      ...input, id: this.nextId(), resourceKey: key, title: input.entry.name,
       temporary: !mode && this.prefs.temporaryMode,
       navigation: line && Number.isSafeInteger(line) && line > 0 ? { seq: ++this.seq, line } : undefined,
     };

@@ -69,6 +69,26 @@ it('keeps two reading positions on one resource, restores closed tabs and reject
   expect(c.get()).toBe(before);
 });
 
+it('restores the order and reading positions of regular tabs after closing a pane with a temporary tab', () => {
+  const { controller: c, current } = start();
+  const pos = (page: number) => ({ main: { kind: 'pdf' as const, page, fraction: .45, left: 0, zoom: 1 } });
+  for (const page of [5, 12, 37]) {
+    c.open(input(page + '.pdf'));
+    c.reading.restore(current().id, pos(page));
+    if (page === 5) c.get().browse(current().id, input('temporary.pdf'));
+  }
+  expect(c.get().panes[0].tabs.map(t => t.temporary)).toEqual([false, true, false, false]);
+  c.get().closeAll(c.get().panes[0].id);
+  expect(c.get().panes).toHaveLength(0);
+  for (const page of [37, 12, 5]) {
+    c.get().reopen();
+    expect(current().title).toBe(page + '.pdf');
+    expect(c.reading.snapshot(current().id)).toEqual(pos(page));
+  }
+  expect(c.get().panes[0].tabs.map(t => t.title)).toEqual(['5.pdf', '12.pdf', '37.pdf']);
+  expect(c.get().canReopen).toBe(false);
+});
+
 it('targets the displayed side after merging into the original right pane and splitting again', () => {
   const { controller: c, current } = start();
   const drop = (name: string, side: 'left' | 'right') => c.open(input(name), { mode: 'drop', side });
@@ -197,7 +217,6 @@ it('keeps a first background tab lazy until resumed and preserves desktop select
 it('only stores whitelisted anchors, regular instances and scope-checked root mappings', () => {
   const { controller: c, current } = start();
   c.open(input('read.py'), { line: 133 });
-  c.get().togglePin(current().id);
   c.reading.restore(current().id, { main: { kind: 'monaco', viewState: { secret: 'private text' }, line: 25, wrap: true } });
   c.get().copy(current().id);
   c.get().setTemporaryMode(true);
@@ -205,10 +224,17 @@ it('only stores whitelisted anchors, regular instances and scope-checked root ma
   expect(sessionStorage.length).toBe(0);
   c.get().setRestoreEnabled(true);
   const raw = sessionStorage.getItem(key)!;
-  expect(raw).not.toMatch(/private|temporary|secret|navigation|viewState|resourceKey|agentId/);
+  expect(raw).not.toMatch(/private|temporary|secret|navigation|viewState|resourceKey|agentId|pinned/);
+  // Existing v1 layouts may contain retired fields. Preserve the reader,
+  // discard those fields and write the current schema on the next save.
+  const legacy = JSON.parse(raw);
+  legacy.panes[0].tabs[0].pinned = true;
+  sessionStorage.setItem(key, JSON.stringify(legacy));
   const restored = start();
   expect(restored.controller.get().panes.map(p => p.tabs.length)).toEqual([1, 1]);
-  expect(restored.controller.get().panes[0].tabs[0].pinned).toBe(true);
+  expect(restored.controller.get().panes[0].tabs[0]).not.toHaveProperty('pinned');
+  restored.controller.save();
+  expect(sessionStorage.getItem(key)).not.toContain('pinned');
   expect(restored.controller.reading.snapshot(restored.current().id)?.main).toEqual({ kind: 'monaco', line: 25, wrap: true });
   expect(start('scope', agent('a', '/different')).controller.get().panes).toEqual([]);
   expect(sessionStorage.getItem(key)).toBeNull();

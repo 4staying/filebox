@@ -41,7 +41,7 @@ async function goToPage(pane: Locator, number: number, fraction: number) {
 
 test.use({ viewport: { width: 1600, height: 850 } });
 
-test('ordinary and pinned Markdown restore, as do CSV table and raw scroll and SVG transforms', async ({ page }) => {
+test('Markdown positions, CSV table and raw scroll and SVG transforms restore automatically', async ({ page }) => {
   const calls = await serveFiles(page);
   const md = active(page).locator('.markdown').locator('..');
   const table = active(page).locator('table').locator('..');
@@ -53,7 +53,6 @@ test('ordinary and pinned Markdown restore, as do CSV table and raw scroll and S
   await tab(page, 'm.md').click();
   await expectOffset(md, 1753);
   expect(calls.raw.get('/m.md')).toBe(1);
-  await page.getByLabel('Pin m.md', { exact: true }).click();
   await setOffset(md, 2140);
   await tab(page, 't.csv').click();
   await expectOffset(table, 950, 675);
@@ -92,7 +91,7 @@ test('closing one pane keeps a pending shared PDF read alive', async ({ page }) 
   expect(calls.raw.get('/a.pdf')).toBe(1);
 });
 
-test('PDF copies keep independent document coordinates through resize, eviction and refresh', async ({ page }) => {
+test('PDF copies keep independent document coordinates through resize, tab switches and refresh', async ({ page }) => {
   const calls = await serveFiles(page);
   await file(page, 'a.pdf').click();
   await goToPage(active(page), 5, .36);
@@ -122,20 +121,22 @@ test('PDF copies keep independent document coordinates through resize, eviction 
   await expectPdf(right, 37, .24);
 });
 
-test('the fourth parked PDF evicts the oldest viewer but retains its page', async ({ page }) => {
+test('PDFs stay mounted automatically until the fourth inactive viewer evicts the oldest', async ({ page }) => {
   await serveFiles(page);
   await file(page, 'a.pdf').click();
   await goToPage(active(page), 9, .54);
   const id = await active(page).getAttribute('data-preview-body');
-  await action(page, 'Pin tab');
+  const first = page.locator(`[data-preview-body="${id}"]`);
+  const original = await first.elementHandle();
   for (const next of ['b.pdf', 'c.pdf', 'd.pdf']) {
     await file(page, next).click();
     await expect(active(page).locator('[data-page-num="1"] canvas')).toBeVisible();
-    await action(page, 'Pin tab');
+    await expect(first).toHaveAttribute('aria-hidden', 'true');
+    expect(await first.evaluate((el, node) => el === node, original)).toBe(true);
   }
   await file(page, 'm.md').click();
   await expect(page.locator('[data-preview-body][inert]')).toHaveCount(3);
-  await expect(page.locator(`[data-preview-body="${id}"]`)).toHaveCount(0);
+  await expect(first).toHaveCount(0);
   await tab(page, 'a.pdf').click();
   await expectPdf(active(page), 9, .54);
 });

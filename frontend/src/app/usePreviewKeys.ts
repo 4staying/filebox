@@ -41,7 +41,7 @@ export function usePreviewKeys(
         // The collection picker handles Escape during capture.
         if (pickerOpen) return;
         if (searchOpen) closeSearch();
-        else if (activeTab && !activeTab.pinned) previewTabs.close(activeTab.id);
+        else if (activeTab) previewTabs.collapse();
         return;
       }
       if (!activeTab || searchOpen || pickerOpen || target?.closest(

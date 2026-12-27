@@ -12,11 +12,11 @@
  *
  * Output (docs/public/screenshots/):
  *   08d-preview-pdf.png          single PDF preview (1440x900 @2x)
- *   14-tabs-pdf.png              6 tabs (figure pinned), active = PDF on the heatmap + QC table page (hero source)
+ *   14-tabs-pdf.png              6 tabs, active = PDF on the heatmap + QC table page (hero source)
  *   14b-tabs-code.png            same tabs, active = Python script (Monaco)
  *   14c-tabs-image.png           same tabs, active = figure PNG
- *   14d-tabs-context-menu.png    right-click tab menu (Pin / Close / left / right / all) over CSV tab
- *   14e-tabs-picker.png          "Open previews" jump list (pinned tab marked with a pin)
+ *   14d-tabs-context-menu.png    right-click tab menu over CSV tab
+ *   14e-tabs-picker.png          "Open previews" jump list
  *   hero-tabs-pdf-{1600,2400}.webp        homepage hero, desktop (from 14-tabs-pdf.png)
  *   hero-tabs-pdf-mobile-{800,1200}.webp  homepage hero, mobile art direction (preview-pane crop)
  *   (WebP conversion needs python3 + Pillow.)
@@ -107,21 +107,17 @@ async function dragDivider(page, toX, y) {
 
 /** Scroll the active PDF viewer so page `pageNo` (1-based) is framed `frac` into the page. */
 async function scrollPdf(page, pageNo, frac) {
-  await page.waitForFunction((n) => {
-    const vis = [...document.querySelectorAll('canvas.react-pdf__Page__canvas')].filter((c) => c.offsetParent && getComputedStyle(c).visibility !== 'hidden')
-    return vis.length >= Math.min(n, 3)
-  }, { timeout: 30000 }, pageNo)
-  const pane = await page.evaluate((n, f) => {
-    const canvases = [...document.querySelectorAll('canvas.react-pdf__Page__canvas')]
-      .filter((c) => getComputedStyle(c).visibility !== 'hidden' && c.getBoundingClientRect().width > 0)
-    let sc = canvases[0].parentElement
-    while (sc && !(sc.scrollHeight > sc.clientHeight + 10 && /auto|scroll/.test(getComputedStyle(sc).overflowY))) sc = sc.parentElement
-    const first = canvases[0].getBoundingClientRect()
-    const gap = canvases[1] ? canvases[1].getBoundingClientRect().top - first.top : first.height + 12
+  // A retained reader may already be scrolled or parked in the background.
+  const selector = `[data-preview-pane] [data-pdf-scroll] [data-page-num="${pageNo}"]`
+  await page.waitForSelector(selector, { visible: true, timeout: 30000 })
+  const pane = await page.$eval(selector, (slot, f) => {
+    const sc = slot.closest('[data-pdf-scroll]')
+    const rect = slot.getBoundingClientRect()
     const sr = sc.getBoundingClientRect()
-    sc.scrollTop += (first.top - sr.top) + gap * (n - 1) + first.height * f
-    return { x: sr.x, y: sr.y, w: sr.width, h: sr.height, canvasW: first.width, canvasX: first.x }
-  }, pageNo, frac)
+    sc.scrollTop += rect.top - sr.top + rect.height * f
+    return { x: sr.x, y: sr.y, w: sr.width, h: sr.height }
+  }, frac)
+  await page.waitForSelector(selector + ' canvas', { visible: true, timeout: 30000 })
   await sleep(2500) // virtualized pages render after scroll
   return pane
 }
@@ -185,9 +181,6 @@ async function main() {
   })
   console.log('tab strip', strip, strip.scrollWidth > strip.clientWidth ? '(overflows)' : '(fits)')
 
-  // Pin the figure tab (pin icon turns accent-filled); the PDF stays unpinned.
-  await page.evaluate(() => document.querySelector('button[aria-label="Pin growth-kinetics.png"]')?.click())
-  await sleep(600)
   // Activate the PDF tab, then frame the heatmap + QC table page.
   await activateTab(page, 'demo-report.pdf', 2500)
   await scrollPdf(page, 4, 0.035)
@@ -209,9 +202,8 @@ async function main() {
   await page.keyboard.press('Escape')
   await sleep(400)
 
-  // Back to the PDF (unpinned → remounts at page 1; re-frame it), then open the jump list.
+  // Return to the same reading position and open the jump list.
   await activateTab(page, 'demo-report.pdf', 2500)
-  await scrollPdf(page, 4, 0.035)
   await page.evaluate(() => document.querySelector('button[aria-haspopup="listbox"][title="Jump to open preview"]')?.click())
   await sleep(600)
   await page.screenshot({ path: out('14e-tabs-picker.png'), type: 'png' })

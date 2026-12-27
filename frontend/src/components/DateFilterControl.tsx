@@ -405,7 +405,7 @@ export function DateFilterControl({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        // Capture + stop so App's Esc-to-close-tab does not also fire.
+        // Consume Escape here so it does not also hide the preview workspace.
         e.stopPropagation();
         e.preventDefault();
         setOpen(false);

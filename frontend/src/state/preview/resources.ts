@@ -56,6 +56,7 @@ interface Slot {
   snapshot: ResourceSnapshot;
   checkedAt: number;
   touched: number;
+  reuses: number;
   metadata?: Metadata;
   approved?: Metadata;
   pending?: Metadata;
@@ -99,7 +100,6 @@ export class ResourceStore {
   private listeners = new Map<string, Set<() => void>>();
   private foreground: Reader[] = [];
   private outputs = new Set<Reader>();
-  private pinned = new Set<string>();
   private narrow = false;
   private offline = false;
   private cache = true;
@@ -147,9 +147,8 @@ export class ResourceStore {
     this.notify(slot.source.key);
   }
 
-  reconcile(readers: readonly PreviewTab[], narrow: boolean, pinnedKeys: Set<string>, officeCapable = true) {
+  reconcile(readers: readonly PreviewTab[], narrow: boolean, officeCapable = true) {
     this.narrow = narrow;
-    this.pinned = pinnedKeys;
     this.foreground = [];
     for (const tab of readers) {
       if (tab.entry.denied || tab.entry.entry_type === 'directory') continue;
@@ -184,7 +183,7 @@ export class ResourceStore {
     const acquire = (r: Reader) => {
       if (!this.slots.has(r.key)) {
         this.slots.set(r.key, {
-          source: r, readers: new Set(), cancelled: new Map(), snapshot: EMPTY, checkedAt: 0, touched: 0,
+          source: r, readers: new Set(), cancelled: new Map(), snapshot: EMPTY, checkedAt: 0, touched: 0, reuses: 0,
         });
       }
       if (!desired.has(r.key)) desired.set(r.key, new Set());
@@ -199,7 +198,11 @@ export class ResourceStore {
       const next = desired.get(key) ?? new Set<string>();
       const entered = [...next].some(id => !slot.readers.has(id));
       const readerChange = entered || next.size !== slot.readers.size;
-      if (entered) slot.touched = ++this.sequence;
+      if (entered) {
+        slot.touched = ++this.sequence;
+        // Count a return from the background once, even for a shared file.
+        if (!slot.readers.size) slot.reuses = slot.snapshot.version ? Math.min(3, slot.reuses + 1) : 0;
+      }
       for (const id of slot.cancelled.keys()) if (!next.has(id)) slot.cancelled.delete(id);
       slot.readers = next;
       if (readerChange) this.notify(key);
@@ -265,7 +268,6 @@ export class ResourceStore {
   clear() {
     this.foreground = [];
     this.outputs.clear();
-    this.pinned = new Set();
     for (const [key, slot] of this.slots) this.drop(key, slot);
   }
 
@@ -277,13 +279,26 @@ export class ResourceStore {
   private evict() {
     const budget = this.cache ? (this.narrow ? 16 : 64) * MiB : 0;
     const inactive = [...this.slots.values()].filter(s => !this.needed(s) && weight(s.snapshot) > 0);
-    let bytes = inactive.reduce((n, slot) => n + weight(slot.snapshot), 0);
-    if (bytes <= budget) return;
-    const pinned = (s: Slot) => Number(this.pinned.has(s.source.parent ?? s.source.key));
-    inactive.sort((a, b) => pinned(a) - pinned(b) || a.touched - b.touched);
+    if (inactive.reduce((n, slot) => n + weight(slot.snapshot), 0) <= budget) return;
+    // Give each reuse the weight of two activations, capped at six.
+    // Frequently read files still age out as the user moves on.
+    const priority = (s: Slot) => s.touched + 2 * s.reuses;
+    inactive.sort((a, b) => priority(b) - priority(a) || b.touched - a.touched);
+    let remaining = budget;
+    const retained = new Set<Slot>();
     for (const slot of inactive) {
-      if (bytes <= budget) break;
-      bytes -= weight(slot.snapshot);
+      if (retained.has(slot) || !this.slots.has(slot.source.key)) continue;
+      // A converted worksheet or PDF is usable only with its manifest.
+      // Charge the manifest once even when several sheets are retained.
+      const parent = slot.source.parent ? this.slots.get(slot.source.parent) : undefined;
+      const overhead = parent && !retained.has(parent) && !this.needed(parent) ? weight(parent.snapshot) : 0;
+      const bytes = weight(slot.snapshot) + overhead;
+      if (bytes <= remaining) {
+        remaining -= bytes;
+        retained.add(slot);
+        if (parent) retained.add(parent);
+        continue;
+      }
       // Keep only the version-bound large-file approval. HTML has no body
       // here and its sandbox is never reconstructed by cache pressure.
       if (slot.source.format === 'office') this.dropOutputs(slot.source.key);

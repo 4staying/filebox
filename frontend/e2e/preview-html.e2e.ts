@@ -126,10 +126,14 @@ test('Office views share conversion and worksheet bytes and remember distinct sh
   await expect(page.getByRole('cell', { name: 'January' })).toHaveCount(1);
   await expect(page.getByRole('cell', { name: 'February' })).toHaveCount(1);
   expect(counts.raw).toBe(2);
+  const second = page.locator('[data-preview-pane="right"]');
+  const worksheet = await second.getByLabel('Worksheet').elementHandle();
   await page.getByText('info.md', { exact: true }).first().click();
   await expect(page.getByRole('heading', { name: 'Hello' })).toBeVisible();
+  await expect(page.locator('[data-preview-body][inert]')).toHaveCount(1);
   await page.getByRole('tab', { name: /book.xlsx/ }).last().click();
   await expect(page.getByRole('cell', { name: 'February' })).toHaveCount(1);
+  expect(await second.getByLabel('Worksheet').evaluate((node, previous) => node === previous, worksheet)).toBe(true);
   expect(counts.conversions).toBe(1);
 });
 

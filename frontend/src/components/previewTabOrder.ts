@@ -5,7 +5,7 @@ interface Motion { index: number; dx: number }
 
 // Frozen strip coordinates include scroll but never the transforms we draw.
 // Compare the moving edge with each neighbour's centre, independent of where
-// on the title (or either button) the pointer was pressed.
+// on the title or close button the pointer was pressed.
 export function projectTab(slots: Slot[], from: number, start: number, x: number, previous = from): Motion {
   const origin = slots[from];
   const dx = Math.max(slots[0].left - origin.left,
@@ -22,7 +22,7 @@ export function projectTab(slots: Slot[], from: number, start: number, x: number
     if (i === from + step) {
       // Accept a short, deliberate pull even on a wide title. A small
       // reversal must not toggle the neighbour back and forth.
-      const pull = (previous - from) * step > 0 ? 8 : Math.min(32, (origin.right - origin.left) * .2);
+      const pull = (previous - from) * step > 0 ? 8 : Math.min(24, (origin.right - origin.left) * .2);
       if (entered < 0 && Math.abs(dx) < pull && overlap < 0) break;
     } else {
       // A grip near the back edge can put the front a full tab ahead

@@ -40,27 +40,22 @@ export const keepAliveParkStyle: React.CSSProperties = {
   overflow: 'hidden',
 };
 
-// Back-compat aliases used by older tests / comments. Both now mean the
-// unified offscreen park (visibility punch-through is designed out).
-export const pinnedPaneHiddenStyle = keepAliveParkStyle;
-export const pinnedPaneHiddenHtmlStyle = keepAliveParkStyle;
-
-// A sandbox cannot export its scroll position. Prefer existing frames,
-// then pinned viewers, breaking ties by last use. Never mount a new viewer
-// for a lazy background tab or an evicted tab just to fill a spare slot.
+// A sandbox cannot export its scroll position. Keep existing frames first,
+// then recent PDF and Office viewers. Never mount a lazy or evicted viewer
+// just to fill a spare slot.
 export function selectDomParkTabIds(
-  tabs: ReadonlyArray<{ id: string; path: string; pinned: boolean }>,
-  activeIds: readonly string[] | string | null,
+  tabs: ReadonlyArray<{ id: string; path: string }>,
+  activeIds: readonly string[],
   activationOrder: readonly string[],
   limit = MAX_DOM_PARKED,
 ): string[] {
-  const active = new Set(typeof activeIds === 'string' ? [activeIds] : activeIds ?? []);
+  const active = new Set(activeIds);
   const rank = new Map(activationOrder.map((id, i) => [id, i]));
   const candidates = tabs.flatMap(tab => {
     if (active.has(tab.id) || !rank.has(tab.id)) return [];
     const format = previewDescriptor(previewExtOf(tab.path));
-    if (!format?.park || (!tab.pinned && format.name !== 'html')) return [];
-    const priority = (format.name === 'html' ? 2 : 0) + Number(tab.pinned);
+    if (!format?.park) return [];
+    const priority = Number(format.name === 'html');
     return [{ id: tab.id, priority, recency: rank.get(tab.id)! }];
   });
   if (candidates.length > limit) {

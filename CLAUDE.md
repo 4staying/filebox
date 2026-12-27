@@ -53,11 +53,11 @@ Re-read `crates/agent/src/connection/` and `crates/hub/src/{ws/,agent_registry.r
 
 ### 3. Frontend Multi-Tab Previews
 
-- **State & smoothness**: `PreviewWorkspace` + `usePreviewTabs` own desktop multi-tab (and mobile single-tab) state. `PreviewPane` is memoized — keep it memoized to avoid splitter-drag stutter. `PreviewErrorBoundary` isolates viewer crashes.
-- **Pin = keep state** (`previewKeepAlive`):
-  - Only the active tab is interactive.
-  - Pinned inactive **HTML / PDF / Office** panes park offscreen (`opacity: 0`, `inert`, `aria-hidden`, capped at `MAX_DOM_PARKED` — **never** `display: none` or `visibility: hidden`, which breaks WebKit iframe repaint/scroll and causes bleed).
-  - Pinned inactive **Image / Monaco / Markdown / CSV** panes unmount and restore state via `ViewerStateRegistry`. Unpinned inactive tabs mount nothing.
+- **State & smoothness**: `PreviewController` owns each Agent's tabs and panes. `PreviewWorkspace` shows up to two panes, or just the focused pane on narrow screens. `PreviewPane` is memoized — keep it memoized to avoid splitter-drag stutter. `PreviewErrorBoundary` isolates viewer crashes.
+- **Automatic retention** (`PreviewHost` and `previewKeepAlive`)
+  - Only the selected tab in each visible pane is interactive. Arrow browsing reuses a temporary tab and leaves regular tabs intact.
+  - Inactive **HTML / notebooks / PDF / Office** viewers park offscreen (`opacity: 0`, `inert`, `aria-hidden`, capped at `MAX_DOM_PARKED` across both panes or one on narrow screens). Prioritize sandboxed frames, then recently used viewers. **Never** use `display: none` or `visibility: hidden` for parked viewers, which breaks WebKit iframe repaint/scroll and causes bleed.
+  - Inactive **Image / Monaco / Markdown / CSV** viewers unmount. `ReadingStore` tracks reading positions by tab and `ResourceStore` shares file data within a memory budget.
 - **Lazy viewers & bundling**: `PdfPreview`, `TextPreview`, `MarkdownPreview`, `HtmlPreview`, `CsvPreview`, `ImagePreview`, `OfficePreview` are `React.lazy()`. Vite `manualChunks` splits only `react`, `markdown`, and `tiff` — **never** put Monaco in a manual chunk (keep it behind `TextPreview`'s lazy import).
 - **Viewer highlights**:
   - **Code / Quarto / Notebooks**: read-only Monaco (`TextPreview`); `.ipynb` renders Markdown/code/outputs without running a kernel.

@@ -5,7 +5,7 @@ import { emptyWorkspace, owner, transition, type Command, type Workspace } from 
 function file(id: string, name = id): PreviewTab {
   return {
     id, title: name, resourceKey: JSON.stringify(['A', 'data', name]), agentId: 'A',
-    root: 'data', path: '/' + name, pinned: false, temporary: false,
+    root: 'data', path: '/' + name, temporary: false,
     entry: { name, entry_type: 'file', size: null, modified: null, denied: false },
   };
 }
@@ -49,7 +49,7 @@ describe('preview commands', () => {
     apply({ type: 'reopen', newId: 'four' });
     expect(order(s)).toEqual([['four', 'three']]);
     expect(selectedTab(s)?.id).toBe('four');
-    for (const type of ['activate', 'pin', 'close', 'keep'] as const) {
+    for (const type of ['activate', 'close', 'keep'] as const) {
       expect(transition(s, { type, id: 'two' })).toBe(s);
     }
   });
@@ -65,8 +65,8 @@ describe('preview commands', () => {
     expect(s).toEqual(emptyWorkspace());
   });
 
-  it('protects pins from replacement, keeps one temporary view and promotes it on request', () => {
-    let s = transition(opened('p'), { type: 'pin', id: 'p' });
+  it('protects regular tabs from browsing, reuses one temporary view and can keep it', () => {
+    let s = opened('p');
     s = transition(s, { type: 'open', tab: file('q'), mode: 'browse', target: 'p' });
     expect(selectedTab(s)?.temporary).toBe(true);
     expect(transition(s, { type: 'open', tab: file('late'), mode: 'browse', target: 'p' })).toBe(s);
@@ -74,21 +74,23 @@ describe('preview commands', () => {
     expect(order(s)).toEqual([['p', 'r']]);
     s = transition(s, { type: 'open', tab: file('unused', 'r'), mode: 'keep' });
     expect(selectedTab(s)?.temporary).toBe(false);
+    s = transition(s, { type: 'open', tab: file('t'), mode: 'browse', target: 'r' });
+    expect(order(s)).toEqual([['p', 'r', 't']]);
     s = transition(s, { type: 'bulk', paneId: 'left', side: 'all' });
-    expect(order(s)).toEqual([['p']]);
-    expect(s.closed.map(c => c.tab.id)).toEqual(['r']);
-    s = transition(s, { type: 'close', id: 'p' });
     expect(s.panes).toHaveLength(0);
+    expect(s.closed.map(c => c.tab.id)).toEqual(['r', 'p']);
   });
 
-  it.each(['left', 'right', 'others'] as const)('limits bulk %s to unpinned local siblings', side => {
-    let s = transition(opened('a', 'b', 'c', 'd'), { type: 'pin', id: 'd' });
+  it.each(['left', 'right', 'others'] as const)('limits bulk %s to local siblings', side => {
+    let s = opened('a', 'b', 'c', 'd');
     s = transition(s, { type: 'copy', id: 'a', newId: 'e' });
     expect(transition(s, { type: 'bulk', paneId: 'right', id: 'b', side })).toBe(s);
     s = transition(s, { type: 'bulk', paneId: 'left', id: 'b', side });
-    const kept = { left: ['b', 'c', 'd'], right: ['a', 'b', 'd'], others: ['b', 'd'] };
+    const kept = { left: ['b', 'c', 'd'], right: ['a', 'b'], others: ['b'] };
     expect(order(s)).toEqual([kept[side], ['e']]);
     expect(selectedTab(s)?.id).toBe('e');
+    while (s.closed.length) s = transition(s, { type: 'reopen', newId: s.closed[0].tab.id + '-restored' });
+    expect(s.panes.map(p => p.tabs.map(t => t.title))).toEqual([['a', 'b', 'c', 'd'], ['a']]);
   });
 
   it('keeps a background open lazy and does not consume a newer search navigation', () => {
@@ -119,7 +121,7 @@ describe('preview commands', () => {
         { type: 'open', tab, mode: 'other' }, { type: 'open', tab, mode: 'background' },
         { type: 'open', tab, mode: 'browse' }, { type: 'activate', id }, { type: 'keep', id },
         { type: 'move', id, paneId: 'other' }, { type: 'move', id, paneId, index: pick(6) },
-        { type: 'pin', id }, { type: 'copy', id, newId: tab.id }, { type: 'close', id },
+        { type: 'bulk', paneId, side: 'all' }, { type: 'copy', id, newId: tab.id }, { type: 'close', id },
         { type: 'reopen', newId: tab.id }, { type: 'bulk', paneId, id, side: 'others' },
         { type: 'prune', valid: t => t.resourceKey !== tab.resourceKey },
       ];
@@ -135,7 +137,6 @@ describe('preview commands', () => {
       for (const pane of s.panes) {
         expect(pane.tabs.some(t => t.id === pane.selectedTabId)).toBe(true);
         expect(pane.tabs.filter(t => t.temporary).length).toBeLessThanOrEqual(1);
-        expect(pane.tabs.some(t => t.temporary && t.pinned)).toBe(false);
       }
     }
   });

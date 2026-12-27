@@ -9,9 +9,12 @@ All notable changes to filebox are listed here. Dates are UTC.
 - Opt into **Restore after reload** in **Tab actions → Preview options**. The Hub provides a public login identifier on authenticated Agent lists. Older Hubs support in-memory layouts only.
 
 ### Changed
-- Keep separate layouts and reading positions for each Agent. Mobile Back hides the preview. Pinning protects tabs from browsing and bulk close. Ordinary tabs also remember reading positions.
+- Keep separate layouts and reading positions for each Agent. Press `Esc` on desktop or Back on mobile to hide previews and keep your tabs. Arrow-key browsing reuses a temporary tab and leaves regular tabs open.
 - Share in-flight reads and cached file data across panes, preserve the existing document on recoverable refresh failures, and remove affected views when access is revoked. Navigate to search hits in the existing code viewer.
-- Keep sandboxed reports mounted within a shared limit. Eviction or expiry can require a fresh session and reset the report's internal position.
+- Automatically keep sandboxed reports and recently used PDF and Office viewers open in the background. Both panes share a limit of three inactive viewers on desktop and one on narrow screens. A discarded or expired sandbox can lose its internal position.
+
+### Removed
+- Removed manual preview tab pinning. Previously pinned previews reopen as regular tabs. File and folder pins are unchanged.
 
 ## v3.8.0
 

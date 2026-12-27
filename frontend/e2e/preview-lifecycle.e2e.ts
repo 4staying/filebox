@@ -18,22 +18,38 @@ async function openAs(page: Page, name: string, mode: string) {
   await page.getByRole('menuitem', { name: mode, exact: true }).click();
 }
 
-test('lazy background entries, protected pin, arrow browsing and optional single-click previews', async ({ page }) => {
+test('Escape hides the workspace and arrow browsing reuses only a temporary tab', async ({ page }) => {
   const { stat, raw } = await serveFiles(page, undefined, files);
   await openAs(page, '00.md', 'Open in background');
   expect(total(stat)).toBe(0);
   expect(total(raw)).toBe(0);
-  await page.getByRole('button', { name: 'Show previews (1)' }).click();
+  const resume = page.getByRole('button', { name: 'Show previews (1)' });
+  await resume.click();
   await expect(active(page).getByRole('heading')).toHaveText('00.md');
   await headers(page).getByTitle('Tab actions').click();
-  await page.getByRole('menuitem', { name: 'Pin tab' }).click();
+  await expect(page.getByRole('menu', { name: 'Tab actions' })).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu', { name: 'Tab actions' })).toHaveCount(0);
   await expect(active(page)).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(active(page)).toHaveCount(0);
+  await resume.click();
+  await expect(active(page).getByRole('heading')).toHaveText('00.md');
+  expect(raw.get('/00.md')).toBe(1);
   await page.keyboard.press('ArrowRight');
   await expect(active(page).getByRole('heading')).toHaveText('01.md');
+  await expect(page.getByRole('tab')).toHaveText(['00.md', '01.md']);
+  await expect(page.getByRole('tab', { selected: true })).toHaveCSS('font-style', 'italic');
   await page.keyboard.press('ArrowRight');
   await expect(active(page).getByRole('heading')).toHaveText('02.md');
   await expect(page.getByRole('tab')).toHaveText(['00.md', '02.md']);
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByRole('tab')).toHaveText(['00.md', '01.md']);
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByRole('tab', { selected: true })).toHaveText('00.md');
+  await expect(page.getByRole('tab')).toHaveText(['00.md', '01.md']);
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('tab', { selected: true })).toHaveText('01.md');
   await settings(page, 'Temporary previews');
   await file(page, '03.md').dblclick();
   await file(page, '04.md').click();

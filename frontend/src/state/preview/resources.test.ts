@@ -21,7 +21,7 @@ const body = { data, text: null, mime: 'application/pdf' };
 function tab(key = 'a', id = key, ext = 'pdf'): PreviewTab {
   return {
     id, agentId: 'agent', root: 'r', title: key, path: '/' + key + '.' + ext,
-    entry: { ...meta, name: key }, pinned: false, temporary: false, resourceKey: key,
+    entry: { ...meta, name: key }, temporary: false, resourceKey: key,
   };
 }
 
@@ -47,12 +47,12 @@ afterEach(() => {
 });
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
-const show = (...tabs: PreviewTab[]) => store.reconcile(tabs, false, new Set());
+const show = (...tabs: PreviewTab[]) => store.reconcile(tabs, false);
 
 describe('preview resource leases', () => {
   it('subscribing and background tabs never start a read', () => {
     const unsubscribe = store.subscribe('a', vi.fn());
-    store.reconcile([], false, new Set(['a']));
+    show();
     expect(stat).not.toHaveBeenCalled();
     expect(store.get('a').status).toBe('idle');
     unsubscribe();
@@ -216,22 +216,78 @@ describe('preview resource leases', () => {
     expect(fetchBody).toHaveBeenCalledTimes(2);
   });
 
-  it('bounds narrow loads and evicts unpinned inactive data before pinned bodies', async () => {
+  it('bounds narrow loads and retains the most recent of equally used files', async () => {
     const transfer = deferred<typeof body>();
     fetchBody.mockReturnValueOnce(transfer.promise);
     const large = { ...body, data: new ArrayBuffer(9 * 1024 * 1024) };
     fetchBody.mockResolvedValue(large);
-    store.reconcile([tab(), tab('b')], true, new Set());
+    store.reconcile([tab(), tab('b')], true);
     await settle();
     expect(stat).toHaveBeenCalledTimes(1);
     transfer.resolve(large);
     await settle();
     expect(fetchBody).toHaveBeenCalledTimes(2);
-    store.reconcile([], true, new Set(['a']));
-    expect(store.get('b').data).toBeNull();
-    expect(store.get('a').data).toBe(large.data);
-    store.setCacheEnabled(false);
+    store.reconcile([], true);
     expect(store.get('a').data).toBeNull();
+    expect(store.get('b').data).toBe(large.data);
+    store.setCacheEnabled(false);
+    expect(store.get('b').data).toBeNull();
+  });
+
+  it('favors repeated returns under pressure but lets older files age out', async () => {
+    const large = { ...body, data: new ArrayBuffer(9 * 1024 * 1024) };
+    fetchBody.mockResolvedValue(large);
+    for (let i = 0; i < 10; i++) {
+      store.reconcile([tab()], true);
+      await settle();
+      store.reconcile([], true);
+    }
+    expect(fetchBody).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 10; i++) {
+      store.reconcile([tab('new-' + i)], true);
+      await settle();
+      expect(store.get('new-' + i).data).toBe(large.data);
+      store.reconcile([], true);
+      if (i === 0) {
+        expect(store.get('a').data).toBe(large.data);
+        expect(store.get('new-0').data).toBeNull();
+      }
+    }
+    expect(store.get('a').data).toBeNull();
+    expect(store.get('new-9').data).toBe(large.data);
+  });
+
+  it('does not let an oversized inactive file displace reusable cached data', async () => {
+    const tooBig = { ...body, data: new ArrayBuffer(17 * 1024 * 1024) };
+    fetchBody.mockResolvedValueOnce(body).mockResolvedValueOnce(tooBig);
+    store.reconcile([tab()], true);
+    await settle();
+    store.reconcile([tab('b')], true);
+    await settle();
+    expect(store.get('b').data).toBe(tooBig.data);
+    store.reconcile([], true);
+    expect(store.get('a').data).toBe(data);
+    expect(store.get('b').data).toBeNull();
+  });
+
+  it('counts the Office manifest with its derived document before admitting it to the cache', async () => {
+    const office = tab('office', 'owner', 'docx');
+    const outputs = [{ format: 'pdf' as const, cache_key: 'x', label: 'Document', size: 16 }];
+    convert.mockResolvedValue(outputs);
+    fetchBody.mockResolvedValueOnce(body).mockResolvedValueOnce({ ...body, data: new ArrayBuffer(16 * 1024 * 1024) });
+    store.reconcile([tab()], true);
+    await settle();
+    store.reconcile([office], true);
+    await settle();
+    store.mountOutput({ ...office, key: 'output', parent: 'office', path: '/cache.pdf', threshold: 100, format: 'pdf' });
+    await settle();
+    expect(store.get('output').data?.byteLength).toBe(16 * 1024 * 1024);
+    store.reconcile([], true);
+    expect(store.get('output').data).toBeNull();
+    expect(store.get('office').outputs).toBe(outputs);
+    expect(store.get('a').data).toBe(data);
+    store.setCacheEnabled(false);
+    expect(store.get('office').outputs).toBeNull();
   });
 
   it('keeps sandbox metadata when disabling the cache and never fetches HTML or notebook source', async () => {
@@ -265,7 +321,7 @@ describe('preview resource leases', () => {
     const outputs = [{ format: 'pdf' as const, cache_key: 'x', label: 'Document', size: 16 }];
     convert.mockResolvedValue(outputs);
     const a = tab('a', 'one', 'docx'), b = tab('a', 'two', 'docx');
-    store.reconcile([a, b], false, new Set(), false);
+    store.reconcile([a, b], false, false);
     await settle();
     expect(convert).not.toHaveBeenCalled();
     show(a, b);

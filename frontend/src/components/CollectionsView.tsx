@@ -529,7 +529,7 @@ export function CollectionsView({
         return item.root === activeTab.root && item.path === activeTab.path;
       });
       if (index < 0 || !files[index + step]) return false;
-      void openItem(files[index + step].data as CollectionItem, { mode: 'keep' });
+      void openItem(files[index + step].data as CollectionItem, { mode: 'browse' });
       return true;
     });
     return () => onCollectionBrowse(null);

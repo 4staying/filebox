@@ -26,7 +26,7 @@ With just one tab open, click the split icon in the preview toolbar or drag the 
 
 ## Open and find tabs
 
-- A single file has a compact header. The tab strip appears when you open a second tab. Click another file to append a tab in the focused pane. If the file is already open, Filebox selects its existing tab, preferring the focused pane.
+- A single file has a compact header. The tab strip appears when you open a second tab. By default, clicking another file adds a tab in the focused pane. If the file is already open, Filebox selects its existing tab, preferring the focused pane.
 - Choose **Open in background** from a file's row menu to queue a tab without switching to it. Filebox waits until you select it to load the preview. If the workspace was hidden, choose **Show previews** to bring it back.
 - On a [workspace search](/features/search) result, **Open in preview pane** selects the file. For a content match in the code viewer, Filebox jumps to the line and briefly highlights it. Selecting another match moves the cursor in the same view.
 - Same-name tabs show enough of the parent path to tell them apart. Hover over a tab for the root and full path. The strip scrolls horizontally.
@@ -36,16 +36,16 @@ Click the path below the strip to locate the containing folder. Each pane's **Re
 
 ## Keep or close a tab
 
-Ordinary tabs remember [reading positions](/features/preview) too. **Pin tab** protects a file from replacement, bulk close and the preview's `Esc` shortcut. It also gives the tab priority when Filebox frees memory. A pin does not guarantee a live viewer.
+Regular tabs stay open when you browse other files. Each pane can also have one temporary tab, shown in italics. Filebox reuses that tab when you step through files with the arrow keys. Each view remembers its own [reading position](/features/preview).
 
 | Goal | Action |
 | --- | --- |
-| Browse quickly without accumulating tabs | Turn on **Tab actions → Preview options → Temporary previews**. Each pane can reuse one italicized temporary tab. The option starts off. |
-| Keep a temporary file open | Double-click its tab, choose **Keep open**, or pin it. |
+| Use a temporary tab for single clicks | Turn on **Tab actions → Preview options → Temporary previews**. This setting is off by default. |
+| Make a temporary tab regular | Double-click its tab or choose **Keep open**. |
 | Reorder tabs | Drag a short distance left or right to swap with a neighbor. The tab follows the pointer as other tabs slide aside. Release to keep the new order. Hold near an edge to scroll. Drag back to the starting point or press `Esc` to cancel. You can also choose **Move left** or **Move right**. |
-| Close one tab, including a pinned one | Use its close button, middle-click it, or choose **Close tab**. The nearest remaining tab becomes active, preferring the right one on a tie. |
-| Close several tabs | Right-click a tab and choose **Close other tabs**, **Close tabs to the left**, **Close tabs to the right** or **Close unpinned tabs**. These commands skip pins and affect only that pane. |
-| Undo a close | Choose **Reopen closed tab** from the menu or the file view after closing the last tab. Filebox keeps up to 20 recently closed, non-temporary tabs per Agent in memory, including their reading positions. |
+| Close one tab | Use its close button, middle-click it, or choose **Close tab**. The nearest remaining tab becomes active, preferring the right one on a tie. |
+| Close several tabs | Right-click a tab and choose **Close other tabs**, **Close tabs to the left**, **Close tabs to the right** or **Close all tabs**. Each command affects only that pane. |
+| Undo a close | Choose **Reopen closed tab** from the menu or the file view after closing the last tab. Filebox keeps up to 20 recently closed regular tabs per Agent in memory, including their reading positions. |
 
 ## Narrow screens and Back
 
@@ -53,7 +53,9 @@ On a phone the focused pane fills the screen. The three-dot menu gives you tab a
 
 ![Tab actions in a narrow preview with the Back button and three open tabs](/screenshots/14g-preview-narrow.png)
 
-**Hide previews** returns to browsing. On mobile, the toolbar **Back** button and system Back dismiss an open popup first, then hide the preview. Choose **Show previews** to return. These actions keep your tabs. Filebox can release inactive viewers and restore supported reading positions when you return. Filebox can keep up to three inactive HTML, notebook, pinned PDF or pinned Office viewers running across both panes on desktop, or one on a narrow screen. If an HTML or notebook session is released, its internal scroll position may reset.
+**Hide previews** returns to browsing and keeps your tabs. On mobile, the toolbar **Back** button and system Back dismiss an open popup first, then hide the preview. Choose **Show previews** to return.
+
+Filebox keeps up to three inactive viewers across both panes on desktop, or one on a narrow screen. HTML and notebook sessions take priority, followed by recently used PDF and Office viewers. If Filebox releases an HTML or notebook session, the document's internal scroll position may reset.
 
 ## Keyboard controls
 
@@ -62,9 +64,9 @@ On a phone the focused pane fills the screen. The three-dot menu gives you tab a
 | Tab strip | `←` / `→`, `Home` and `End` move focus. `Enter` or `Space` selects the tab. `Shift+F10` opens its menu. |
 | Open previews | Type to filter. `↑` / `↓` moves through results. `Enter` opens a tab and `Esc` closes the list. |
 | Divider between previews | `←` / `→` adjusts the split. Hold `Shift` for smaller steps or press `Enter` to reset. |
-| Files | With the file's folder visible, `←` / `→` steps through eligible files. An existing tab is selected first. Otherwise the new file replaces the current ordinary tab. From a pin, browsing uses a separate temporary tab. |
-| Collections on desktop | `←` / `→` follows collection order and opens or selects the next eligible file. |
-| Preview workspace | `Esc` dismisses a menu or search window before closing an unpinned active tab. Text fields and viewers such as the code editor handle their own keys. |
+| Files | With the file's folder visible, `←` / `→` selects the previous or next available file. Filebox switches to an existing tab or opens the file in the pane's temporary tab. |
+| Collections on desktop | `←` / `→` follows collection order. As in Files, Filebox selects an existing tab or uses the temporary tab. |
+| Preview workspace | `Esc` cancels a drag or dismisses an open menu or search window first. Otherwise it hides previews and keeps all tabs open. Text fields and viewers such as the code editor handle their own keys. |
 
 ## Resume after switching Agents or reloading
 
@@ -72,4 +74,4 @@ Each Agent has a separate workspace on the current page. Switching back restores
 
 **Restore after reload** is off by default. Enable it under **Tab actions → Preview options** to resume in the same browser tab during the same login. The option requires a Hub that can verify the login across reloads. Filebox checks the roots again and initially loads only the visible files.
 
-The saved record contains the layout, root-relative paths, pins, compact reading positions and identifiers for validating the login and root mappings. It excludes file contents, temporary tabs, closed-tab history, search terms, selections and sandbox tokens. **Clear saved previews** removes these records and turns off restoration. Your currently open files and directory preferences stay in place.
+The saved record contains the layout, root-relative paths, compact reading positions and identifiers for validating the login and root mappings. It excludes file contents, temporary tabs, closed-tab history, search terms, selections and sandbox tokens. **Clear saved previews** removes these records and turns off restoration. Your currently open files and directory preferences stay in place.

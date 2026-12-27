@@ -19,7 +19,6 @@ export interface PreviewTab extends TabInput {
   id: string;
   resourceKey: string;
   title: string;
-  pinned: boolean;
   temporary: boolean;
   navigation?: { line: number; seq: number };
 }
@@ -65,7 +64,6 @@ export interface PreviewControls extends Layout {
   cacheEnabled: boolean;
   activate: (id: string) => void;
   focus: (paneId: string) => void;
-  togglePin: (id: string) => void;
   close: (id: string) => void;
   refresh: (id: string) => void;
   keep: (id: string) => void;

@@ -185,6 +185,12 @@ it('delivers search lines without resetting the viewer, closes search first, and
   expect(find('#preview')?.textContent).toBe('/b.txt');
   key('Escape');
   expect(find('#preview')).toBeNull();
+  const resume = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Show previews (2)');
+  expect(resume).toBeTruthy();
+  act(() => resume!.click());
+  expect(find('#preview')?.textContent).toBe('/b.txt');
+  key('ArrowLeft');
+  expect(find('#preview')?.textContent).toBe('/a.txt');
 });
 
 it('uses mobile Back to dismiss search, then the full-screen Explorer preview', async () => {

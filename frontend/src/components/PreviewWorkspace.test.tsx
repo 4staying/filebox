@@ -124,7 +124,7 @@ it('distinguishes parents, roves focus without activation, filters paths and con
   expect(all(tabSelector)).toHaveLength(3);
 });
 
-it('handles temporary and pinned tabs, explicit middle close, re-open and stale menu targets', () => {
+it('keeps a temporary tab, handles middle close, re-open and stale menu targets', () => {
   click('[title="Tab actions"]');
   item('Preview options');
   item('Temporary previews');
@@ -134,9 +134,8 @@ it('handles temporary and pinned tabs, explicit middle close, re-open and stale 
   click('[title="Tab actions"]');
   item('Keep open');
   expect(selectedTab(controller.get())!.temporary).toBe(false);
-  click('[aria-label="Pin b.md"]');
   click('[title="Tab actions"]');
-  item('Close unpinned tabs');
+  item('Close other tabs');
   expect(selectedTab(controller.get())!.id).toBe(id);
   open('/next.md');
   act(() => all(tabSelector)[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })));
@@ -149,4 +148,8 @@ it('handles temporary and pinned tabs, explicit middle close, re-open and stale 
   item('Reopen closed tab');
   expect(selectedTab(controller.get())?.path).toBe('/b.md');
   expect(selectedTab(controller.get())?.id).not.toBe(id);
+  click('[title="Tab actions"]');
+  item('Close all tabs');
+  expect(controller.get().panes).toHaveLength(0);
+  expect(controller.get().canReopen).toBe(true);
 });

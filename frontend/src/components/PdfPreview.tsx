@@ -437,8 +437,8 @@ function PdfDocumentViewer({
                 // Hide until the document reports page count. Use opacity,
                 // NEVER visibility:visible — a child with visibility:visible
                 // punches through an ancestor's visibility:hidden, which is
-                // how pinned inactive PDF panes used to paint over the
-                // active tab (see pinnedPaneHiddenStyle in previewShared).
+                // how inactive PDF panes used to paint over the active
+                // tab (see keepAliveParkStyle in previewKeepAlive).
                 opacity: numPages > 0 ? 1 : 0,
               }}
             >

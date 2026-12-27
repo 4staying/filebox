@@ -104,7 +104,7 @@ on its own, with no duplicate entries and no lost configuration.
   an option to open a sandboxed report in a new window
 - Optional Office conversion: Word and PowerPoint open as PDF, spreadsheets
   as per-sheet CSV
-- Pin tabs to protect them from replacement and bulk close. Reopen recently closed files and optionally restore tabs after reloading the page
+- Browse neighboring files in a temporary tab, reopen recently closed files and optionally restore tabs after reloading the page
 - Oversized files ask before loading instead of freezing the browser
 
 ### System monitoring

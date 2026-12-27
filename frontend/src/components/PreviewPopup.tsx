@@ -2,7 +2,6 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import type { PreviewControls, PreviewGroup, PreviewTab } from '../state/previewTabs';
 import { c, font, menuList, menuListItemStyle, menuListSubStyle, radius } from '../theme';
 import { IconCheck, IconChevronLeft, IconChevronRight, IconSearch } from './icons';
-import PinIcon from './PinIcon';
 import { DISMISS_PREVIEW_POPUP } from './previewPopups';
 
 export interface PopupAnchor {
@@ -180,7 +179,6 @@ function TabPicker({ preview, pane, dismiss }: PopupProps) {
               style={menuListItemStyle({ selected, hovered: i === current })}
             >
               <span style={styles.row}>
-                {tab.pinned && <PinIcon size={10} filled />}
                 <span style={menuList.itemTitle}>{tab.title}</span>
                 {preview.panes.length > 1 && <span style={{ flexShrink: 0, fontSize: 11 }}>Pane {paneNumber}</span>}
               </span>
@@ -226,9 +224,8 @@ function TabMenu({ preview: p, pane, anchor, dismiss, expand, expanded, split, s
     },
     { label: 'Clear saved previews', run: () => p.clearSaved() },
   ] : [
-    { label: tab.pinned ? 'Unpin tab' : 'Pin tab', run: () => p.togglePin(id) },
     ...(tab.temporary ? [{ label: 'Keep open', run: () => p.keep(id) }] : []),
-    { label: 'Copy to other pane', disabled: cannotSplit, hint, run: () => p.copy(id), divider: true },
+    { label: 'Copy to other pane', disabled: cannotSplit, hint, run: () => p.copy(id), divider: tab.temporary },
     {
       label: 'Move to other pane', disabled: cannotSplit || (!other && pane.tabs.length === 1),
       hint, run: () => p.move(id, other?.id ?? 'other'),
@@ -241,10 +238,10 @@ function TabMenu({ preview: p, pane, anchor, dismiss, expand, expanded, split, s
     { label: 'Hide previews', run: p.collapse },
     { label: 'Close tab', run: () => p.close(id), divider: true },
     ...(pane.tabs.length > 1 ? [
-      { label: 'Close other tabs', disabled: !pane.tabs.some(t => t.id !== id && !t.pinned), run: () => p.closeOthers(id) },
-      { label: 'Close tabs to the left', disabled: !pane.tabs.slice(0, index).some(t => !t.pinned), run: () => p.closeLeft(id) },
-      { label: 'Close tabs to the right', disabled: !pane.tabs.slice(index + 1).some(t => !t.pinned), run: () => p.closeRight(id) },
-      { label: 'Close unpinned tabs', disabled: !pane.tabs.some(t => !t.pinned), run: () => p.closeAll(pane.id) },
+      { label: 'Close other tabs', run: () => p.closeOthers(id) },
+      { label: 'Close tabs to the left', disabled: index === 0, run: () => p.closeLeft(id) },
+      { label: 'Close tabs to the right', disabled: index === pane.tabs.length - 1, run: () => p.closeRight(id) },
+      { label: 'Close all tabs', run: () => p.closeAll(pane.id) },
     ] : []),
     { label: 'Reopen closed tab', disabled: !p.canReopen, run: p.reopen },
     { label: 'Preview options', divider: true, run: () => setOptions(true), next: true },

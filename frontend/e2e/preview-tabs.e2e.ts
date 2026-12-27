@@ -44,7 +44,11 @@ test('short chip center, keyboard focus and middle click each have a single targ
   await expect(tabs.first()).toHaveAttribute('aria-selected', 'true');
   await expect(tabs.first()).toHaveCSS('outline-style', 'none');
   await expect(page.locator('[data-preview-tab]').first()).toHaveCSS('box-shadow', /0px 2px 0px 0px inset/);
-  await expect(page.getByLabel('Pin a.md', { exact: true })).toBeVisible();
+  const strip = page.getByRole('tablist');
+  await expect(strip.getByRole('button')).toHaveCount(files.length);
+  for (const name of files) {
+    await expect(strip.getByRole('button', { name: 'Close ' + name, exact: true })).toBeVisible();
+  }
   await page.keyboard.press('ArrowRight');
   await expect(tabs.nth(1)).toBeFocused();
   await expect(tabs.nth(1)).toHaveCSS('outline-style', 'solid');
@@ -55,22 +59,41 @@ test('short chip center, keyboard focus and middle click each have a single targ
   await expect(tabs.last()).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(tabs.last()).toHaveAttribute('aria-selected', 'true');
-  await tabs.first().click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Pin tab' }).click();
   await tabs.nth(1).click({ button: 'middle' });
-  await expect(tabs).toHaveCount(2);
-  await tabs.last().click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Close unpinned tabs' }).click();
-  await expect(tabs).toHaveCount(0);
+  await expect(tabs).toHaveText(['a.md', longName]);
+  await tabs.first().click({ button: 'right' });
+  await expect(page.getByRole('menu', { name: 'Tab actions' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /pin/i })).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Close other tabs' }).click();
+  await expect(page.getByRole('heading', { name: 'Study overview' })).toBeVisible();
   await page.getByLabel('Tab actions for a.md').click();
   await page.getByRole('menuitem', { name: 'Reopen closed tab' }).click();
-  await expect(tabs).toHaveCount(2);
+  await expect(tabs).toHaveText(['a.md', longName]);
   await page.getByTitle('Jump to open preview').click();
   await page.getByLabel('Filter open previews').fill('interval-3');
   await expect(page.getByRole('listbox', { name: 'Open previews' }).getByRole('option')).toHaveCount(1);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('listbox', { name: 'Open previews' })).toHaveCount(0);
   await expect(tabs).toHaveCount(2);
+});
+
+test('closing all tabs affects only the chosen pane and reopening restores both sides', async ({ page }) => {
+  await openFiles(page);
+  await page.getByLabel('Tab actions for ' + longName).click();
+  await page.getByRole('menuitem', { name: 'Move to other pane' }).click();
+  const panes = page.locator('[data-preview-header]');
+  await expect(panes).toHaveCount(2);
+  await panes.first().getByTitle('Tab actions').click();
+  await page.getByRole('menuitem', { name: 'Close all tabs', exact: true }).click();
+  await expect(panes).toHaveCount(1);
+  await expect(page.getByRole('heading', { name: 'Trial B' })).toBeVisible();
+  for (const name of [longName, 'b.md']) {
+    await page.getByLabel('Tab actions for ' + name).click();
+    await page.getByRole('menuitem', { name: 'Reopen closed tab' }).click();
+  }
+  await expect(panes).toHaveCount(2);
+  await expect(panes.first().getByRole('tab')).toHaveText(['a.md', 'b.md']);
+  await expect(panes.last().getByRole('tab', { selected: true })).toHaveText(longName);
 });
 
 test('reorder, split by dragging, cancel resize, move and merge without rereading a file', async ({ page }) => {
@@ -82,8 +105,7 @@ test('reorder, split by dragging, cancel resize, move and merge without rereadin
   await page.mouse.down();
   await page.mouse.move(second.x + second.width - 1, second.y + 12, { steps: 6 });
   await page.mouse.up();
-  // The final third of the chip contains separate pin and close buttons.
-  // Drop past its midpoint to move the first item behind it.
+  // The title ends before the separate close button.
   await expect(tabs.first()).toHaveText('b.md');
   const left = page.locator('[data-preview-header=left]');
   const right = page.locator('[data-preview-header=right]');

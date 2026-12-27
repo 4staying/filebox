@@ -1,10 +1,10 @@
 # Preview
 
-Click a file to read it in Filebox. The preview is read-only. To compare files or open the same PDF at two different pages, use [multi-tab preview](/features/tabs). Each tab keeps its own reading position, including tabs you haven't pinned.
+Click a file to read it in Filebox. The preview is read-only. To compare files or open the same PDF at two different pages, use [multi-tab preview](/features/tabs). For supported formats, Filebox automatically remembers where you stopped in each tab.
 
 ## Loading and refreshing
 
-Filebox can reuse recently read data when you switch tabs. Two views of the same PDF, image or text file can share a request. Closing one view leaves the other running. To limit reuse, turn off **Tab actions → Preview options → Cache inactive files**. Reading positions still work.
+Filebox can reuse recently read data when you switch tabs. It manages the cache within a memory limit, giving priority to files you read frequently or recently. Two views of the same PDF, image or text file can share a request. Closing one view leaves the other running. To limit reuse, turn off **Tab actions → Preview options → Cache inactive files**. Reading positions still work.
 
 | What you see | What to do |
 | --- | --- |

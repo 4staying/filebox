@@ -65,7 +65,7 @@ export function persist(scope: string, agent: PreviewAgent, state: Workspace, re
         id: pane.id,
         selected: Math.max(0, tabs.findIndex(t => t.id === pane.selectedTabId)),
         tabs: tabs.map(t => ({
-          root: t.root, path: t.path, pinned: t.pinned, mapping: mapping(scope, agent, t.root),
+          root: t.root, path: t.path, mapping: mapping(scope, agent, t.root),
           anchor: compactReading(reading.snapshot(t.id)),
         })),
       };
@@ -103,8 +103,8 @@ export function restore(scope: string, agent: PreviewAgent, reading: ReadingStor
       const tabs: PreviewTab[] = [];
       let selectedTabId = '';
       for (const [i, item] of group.tabs.entries()) {
-        const { root, path, pinned } = item;
-        if (typeof root !== 'string' || !validPath(path) || typeof pinned !== 'boolean') throw Error();
+        const { root, path } = item;
+        if (typeof root !== 'string' || !validPath(path)) throw Error();
         if (!agent.roots.some(r => r.name === root && r.enabled) || mapping(scope, agent, root) !== item.mapping) {
           pruned = true;
           continue;
@@ -112,7 +112,7 @@ export function restore(scope: string, agent: PreviewAgent, reading: ReadingStor
         const id = nextId();
         const title = path.split('/').pop()!;
         tabs.push({
-          id, title, agentId: agent.id, root, path, pinned, temporary: false,
+          id, title, agentId: agent.id, root, path, temporary: false,
           resourceKey: resourceKey(agent, root, path),
           entry: { entry_type: 'file', name: title, denied: false, size: null, modified: null },
         });

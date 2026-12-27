@@ -51,7 +51,11 @@ export function PreviewHost({ preview, panes, leftWidth, officeCapable }: Props)
   const tabs = preview.panes.flatMap(p => p.tabs);
   const [recent, setRecent] = useState<string[]>([]);
   const parked = selectDomParkTabIds(tabs, active, recent, narrow ? 1 : MAX_DOM_PARKED);
-  const mounted = [...recent.filter(id => parked.includes(id)), ...active];
+  // A pane swap changes physical order. Keep the focused reader most recent
+  // so hiding both panes at once retains the viewer the user last touched.
+  const focused = panes.find(p => p.id === preview.focusedPaneId)?.selectedTabId;
+  const mounted = [...recent.filter(id => parked.includes(id)), ...active.filter(id => id !== focused)];
+  if (visible && focused) mounted.push(focused);
   if (mounted.length !== recent.length || mounted.some((id, i) => id !== recent[i])) setRecent(mounted);
   useLayoutEffect(() => {
     present(visible ? panes.map(p => p.selectedTabId) : [], officeCapable);

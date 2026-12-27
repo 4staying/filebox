@@ -5,8 +5,6 @@ import {
   keepAliveStrategyForExt,
   keepAliveStrategyForPath,
   needsDomPark,
-  pinnedPaneHiddenHtmlStyle,
-  pinnedPaneHiddenStyle,
   selectDomParkTabIds,
 } from './previewKeepAlive';
 
@@ -41,66 +39,54 @@ describe('keepAliveStrategy', () => {
 
 describe('keepAliveParkStyle', () => {
   it('is offscreen + opacity 0 and never display:none or visibility:hidden', () => {
-    // Unified park: visibility punch-through is designed out — no
-    // visibility:hidden path remains for pinned inactive bodies.
     expect(keepAliveParkStyle.opacity).toBe(0);
     expect(keepAliveParkStyle.pointerEvents).toBe('none');
     expect(keepAliveParkStyle.display).not.toBe('none');
     expect(keepAliveParkStyle.position).toBe('absolute');
     expect(keepAliveParkStyle.left).toBe(-10000);
     expect(keepAliveParkStyle.visibility).toBeUndefined();
-    // Aliases converge on the same object / contract.
-    expect(pinnedPaneHiddenStyle.opacity).toBe(0);
-    expect(pinnedPaneHiddenStyle.left).toBe(-10000);
-    expect(pinnedPaneHiddenHtmlStyle.left).toBe(-10000);
-    expect(pinnedPaneHiddenStyle.display).not.toBe('none');
   });
 });
 
 describe('selectDomParkTabIds', () => {
   const tabs = [
-    { id: 'a', path: '/a.pdf', pinned: true },
-    { id: 'b', path: '/b.md', pinned: true },
-    { id: 'c', path: '/c.html', pinned: true },
-    { id: 'd', path: '/d.docx', pinned: true },
-    { id: 'e', path: '/e.pdf', pinned: true },
-    { id: 'f', path: '/f.pdf', pinned: false },
+    { id: 'a', path: '/a.pdf' },
+    { id: 'b', path: '/b.md' },
+    { id: 'c', path: '/c.html' },
+    { id: 'd', path: '/d.docx' },
+    { id: 'e', path: '/e.pdf' },
+    { id: 'f', path: '/f.pdf' },
   ];
 
-  it('ignores unpinned and state-strategy tabs', () => {
-    const ids = selectDomParkTabIds(tabs, 'active', ['a', 'b', 'c', 'd', 'e']);
-    expect(ids).not.toContain('b'); // md → state
-    expect(ids).not.toContain('f'); // unpinned
-    expect(ids).not.toContain('active');
+  it('keeps recent PDF and Office viewers without opening background files', () => {
+    const ids = selectDomParkTabIds(tabs, ['a'], ['a', 'd', 'e', 'b']);
+    expect(ids).toEqual(['d', 'e']);
   });
 
-  it('caps parked DOM keep-alives at MAX_DOM_PARKED, preferring recent activation', () => {
-    // Active is unrelated; park candidates: a,c,d,e (4 pdf/html/office) > 3.
-    const ids = selectDomParkTabIds(
-      tabs,
-      'other',
-      ['a', 'c', 'd', 'e'], // e most recent
-    );
+  it('prefers the sandbox even when it is oldest, then keeps the most recent viewers', () => {
+    const ids = selectDomParkTabIds(tabs, [], ['c', 'a', 'd', 'e']);
     expect(ids).toHaveLength(MAX_DOM_PARKED);
-    expect(ids).toEqual(['c', 'e', 'd']); // sandbox first, then newest pinned viewers
-    expect(ids).not.toContain('a'); // oldest dropped from park
+    expect(ids).toEqual(['c', 'e', 'd']);
+  });
+
+  it('evicts the oldest document regardless of strip order and does not resurrect it', () => {
+    const ids = selectDomParkTabIds(tabs, [], ['d', 'e', 'f', 'a']);
+    expect(ids).toEqual(['a', 'f', 'e']);
+    expect(selectDomParkTabIds(tabs, ['a', 'e'], ids)).toEqual(['f']);
+    expect(selectDomParkTabIds(tabs, [], ['e', 'a', 'd'], 1)).toEqual(['d']);
   });
 
   it('respects both visible selections, the narrow budget and never opens a lazy frame', () => {
     const frames = [
-      { id: 'live', path: '/live.html', pinned: false },
-      { id: 'lazy', path: '/lazy.html', pinned: true },
+      { id: 'live', path: '/live.ipynb' },
+      { id: 'lazy', path: '/lazy.html' },
     ];
     const all = [...tabs, ...frames];
     expect(selectDomParkTabIds(all, ['a', 'c'], ['live', 'a', 'c', 'd'], 1)).toEqual(['live']);
     expect(selectDomParkTabIds(all, ['a', 'c'], ['live', 'a', 'c', 'd'], 0)).toEqual([]);
   });
 
-  it('returns all candidates when under the cap', () => {
-    const few = [
-      { id: 'a', path: '/a.pdf', pinned: true },
-      { id: 'b', path: '/b.html', pinned: true },
-    ];
-    expect(selectDomParkTabIds(few, null, ['a', 'b'])).toEqual(['a', 'b']);
+  it('retains all existing viewers when under the cap', () => {
+    expect(selectDomParkTabIds(tabs, [], ['a', 'c'])).toEqual(['a', 'c']);
   });
 });

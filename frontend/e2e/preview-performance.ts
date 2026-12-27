@@ -34,9 +34,6 @@ try {
           await expect(pane.locator('[data-page-num="1"] canvas')).toBeVisible();
         }
       }
-      if (ext === 'pdf') {
-        for (const file of ['a.pdf', 'b.pdf']) await page.getByLabel('Pin ' + file, { exact: true }).click();
-      }
       const samples: { feedback: number; ready: number; error: number }[] = [];
       for (let i = 0; i < 55; i++) {
         if (i === 5) {
@@ -127,10 +124,6 @@ async function stress(browser: Browser) {
       await expect(page.locator('[data-preview-pane]').locator(
         '[data-page-num="1"] canvas, .markdown, table, .monaco-editor, img[src]',
       ).first()).toBeVisible({ timeout: 15_000 });
-      if (name.endsWith('.pdf')) {
-        await page.getByTitle('Tab actions', { exact: true }).click();
-        await page.getByRole('menuitem', { name: 'Pin tab', exact: true }).click();
-      }
     }
     await expect(page.getByRole('tab')).toHaveCount(20);
     const parked = await page.evaluate(async () => {
@@ -153,11 +146,8 @@ async function stress(browser: Browser) {
       return max;
     });
     expect(parked).toBeLessThanOrEqual(3);
-    for (const { name } of docs.filter(d => d.name.endsWith('.pdf'))) {
-      await page.getByLabel('Unpin ' + name, { exact: true }).click();
-    }
     await page.getByTitle('Tab actions', { exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Close unpinned tabs' }).click();
+    await page.getByRole('menuitem', { name: 'Close all tabs', exact: true }).click();
     await expect(page.locator('[data-preview-body], canvas, .monaco-editor')).toHaveCount(0);
     await page.requestGC();
     // Give scheduled model disposal and DOM cleanup one more paint cycle.

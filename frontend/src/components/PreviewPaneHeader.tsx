@@ -5,7 +5,6 @@ import type { PreviewControls, PreviewGroup, PreviewTab } from '../state/preview
 import { c, font, radius, shadow } from '../theme';
 import { IconChevronRight, IconClose, IconCollapse, IconExpand, IconMoreVertical, IconSplitView } from './icons';
 import { parentDir } from './parentDir';
-import PinIcon from './PinIcon';
 import { PreviewHeaderActions } from './PreviewHeaderActions';
 import { PreviewPopup, type PopupAnchor } from './PreviewPopup';
 
@@ -211,7 +210,6 @@ export function PreviewPaneHeader({
               const middle = (e: React.MouseEvent) => {
                 if (e.button === 1) e.preventDefault();
               };
-              const pin = tab.pinned ? 'Unpin' : 'Pin';
               return (
                 <div
                   key={tab.id}
@@ -246,7 +244,7 @@ export function PreviewPaneHeader({
                     type="button"
                     role="tab"
                     aria-selected={active}
-                    aria-description={tab.pinned ? 'Pinned' : tab.temporary ? 'Temporary preview' : undefined}
+                    aria-description={tab.temporary ? 'Temporary preview' : undefined}
                     tabIndex={focusId === tab.id ? 0 : -1}
                     style={{
                       ...styles.title, fontStyle: tab.temporary ? 'italic' : 'normal',
@@ -266,16 +264,6 @@ export function PreviewPaneHeader({
                     <span style={styles.signal}><Status preview={preview} tab={tab} /></span>
                     <span style={styles.name}>{tab.title}</span>
                     {suffix && <span style={styles.suffix}>{suffix}</span>}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={pin + ' ' + tab.title}
-                    title={tab.pinned ? 'Unpin tab' : 'Pin tab to prevent replacement and bulk close'}
-                    onClick={() => preview.togglePin(tab.id)}
-                    style={{ ...styles.small, color: tab.pinned ? c.accent : c.textMuted }}
-                    tabIndex={-1}
-                  >
-                    <PinIcon filled={tab.pinned} />
                   </button>
                   <button
                     type="button"
@@ -306,7 +294,6 @@ export function PreviewPaneHeader({
         </div>
       )}
       <div style={{ ...styles.tools, paddingInline: compact ? 6 : 10 }}>
-        {!showTabs && selected.pinned && <span style={{ color: c.accent }} role="img" aria-label="Pinned"><PinIcon filled /></span>}
         {!showTabs && <span style={styles.singleSignal}><Status preview={preview} tab={selected} /></span>}
         {onRevealInBrowser ? (
           <button
@@ -369,7 +356,7 @@ export function PreviewPaneHeader({
           )}
           <button
             type="button"
-            title={selected.pinned ? 'Close tab' : 'Close (Esc)'}
+            title="Close tab"
             aria-label="Close preview"
             onClick={() => preview.close(selected.id)}
             {...button('close')}
@@ -397,7 +384,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   chip: {
     display: 'flex', alignItems: 'center', paddingRight: 5, height: 31, flexShrink: 1,
-    minWidth: 'min(116px, 100%)', maxWidth: 'min(238px, 100%)',
+    minWidth: 'min(116px, 100%)', maxWidth: 'min(218px, 100%)',
     borderRight: `1px solid ${c.border}`, background: c.bgSubtle, color: c.textSecondary, userSelect: 'none',
   },
   title: {
