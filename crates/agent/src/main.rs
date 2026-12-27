@@ -7,6 +7,7 @@ mod config;
 mod tunnel;
 mod tunnel_mux;
 mod trusted_ports;
+mod switchboard;
 mod config_store;
 mod connection;
 mod content_cache;

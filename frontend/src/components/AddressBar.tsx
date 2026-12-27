@@ -2,6 +2,8 @@ import { listDirectory } from '../api/filesystem';
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import * as api from '../api/client';
 import { c, radius, font } from '../theme';
+import { useIsMobile } from '../state/useIsMobile';
+import { TextInput } from './TextInput';
 import { IconClose } from './icons';
 
 interface Props {
@@ -14,6 +16,7 @@ interface Props {
 }
 
 export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId, onNavigate }: Props) {
+  const isMobile = useIsMobile();
   const [editing, setEditing] = useState(false);
   const [typed, setTyped] = useState('');
   const [suggestions, setSuggestions] = useState<api.FsEntry[]>([]);
@@ -207,6 +210,7 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
     return <div style={styles.bar} />;
   }
 
+  const editButton = isMobile ? { ...styles.editBtn, ...styles.mobileEditor } : styles.editBtn;
   if (!editing) {
     // Display mode: root chip + clickable path segments + edit button
     const segments = currentPath.split('/').filter(Boolean);
@@ -238,7 +242,7 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
           tabIndex={0}
           onClick={startEditing}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') startEditing(); }}
-          style={styles.editBtn}
+          style={editButton}
           title="Edit path"
         >
           <svg style={{ display: 'block', width: 14, height: 14 }} viewBox="0 0 16 16" fill="none">
@@ -255,7 +259,9 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
     <div ref={barRef} style={styles.bar}>
       <span style={styles.rootChip}>{selectedRoot}</span>
       <div style={styles.inputWrap}>
-        <input
+        <TextInput compact={isMobile}
+          plain
+          frameStyle={styles.mobileEditor}
           ref={inputRef}
           type="text"
           value={typed}
@@ -301,7 +307,7 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
       <button
         type="button"
         onClick={() => setEditing(false)}
-        style={styles.editBtn}
+        style={editButton}
         title="Cancel editing"
         aria-label="Cancel editing path"
       >
@@ -361,6 +367,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 500,
     margin: '0 1px',
   },
+  mobileEditor: { height: 20, fontSize: 12 },
   editBtn: {
     display: 'inline-flex',
     alignItems: 'center',

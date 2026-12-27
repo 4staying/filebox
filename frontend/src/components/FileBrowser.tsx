@@ -10,7 +10,8 @@ import { isRetryableError, retryAsync } from '../api/retry';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
 import { useIsCoarsePointer } from '../state/useTouchDevice';
-import { c, radius, font, menuList, menuListItemStyle, menuListSubStyle } from '../theme';
+import { c, compactControl, radius, font, menuList, menuListItemStyle, menuListSubStyle } from '../theme';
+import { TextInput } from './TextInput';
 import { AddressBar } from './AddressBar';
 import { DirectoryTree } from './DirectoryTree';
 import {
@@ -822,6 +823,8 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
       togglePinForPath,
     ],
   );
+  const clearStyle = isMobile ? styles.filterClearMobile : styles.filterClear;
+  const clearIcon = isMobile ? <IconClose style={{ width: 14, height: 14 }} /> : '×';
   return (
     <div style={styles.container}>
       <div style={styles.toolbar}>
@@ -1087,8 +1090,10 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
       )}
       {filterOpen && (
         <div id="file-filter-panel" style={styles.filterBar}>
-          <div style={styles.filterRow}>
-            <input
+          <div style={isMobile ? { ...styles.filterRow, flexWrap: 'wrap' } : styles.filterRow}>
+            <TextInput compact={isMobile}
+              frameStyle={{ flex: '1 0 72px' }}
+              invalid={!!filterError}
               ref={filterInputRef}
               type="text"
               value={filterText}
@@ -1097,7 +1102,9 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
               style={{ ...styles.filterInput, borderColor: filterError ? c.danger : c.border }}
             />
             {filterText && (
-              <button onClick={() => setFilterText('')} style={styles.filterClear} title="Clear name filter">&times;</button>
+              <button onClick={() => setFilterText('')} style={clearStyle} title="Clear name filter" aria-label="Clear name filter">
+                {clearIcon}
+              </button>
             )}
             <DateFilterControl
               value={dateFilter}
@@ -1113,11 +1120,11 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
             {dateFilterActive && (
               <button
                 onClick={() => setDateFilter(EMPTY_DATE_FILTER)}
-                style={styles.filterClear}
+                style={clearStyle}
                 title="Clear date filter"
                 aria-label="Clear date filter"
               >
-                &times;
+                {clearIcon}
               </button>
             )}
             {(filterText || dateFilterActive) && !filterError && !dateRangeInvalid && (
@@ -1481,6 +1488,11 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '0 6px', borderRadius: radius.sm, border: 'none',
     background: 'transparent', color: c.textMuted, cursor: 'pointer', fontSize: 16,
     flexShrink: 0,
+  },
+  filterClearMobile: {
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+    height: compactControl.height, padding: 0, border: 0, flexShrink: 0,
+    background: 'transparent', color: c.textMuted, cursor: 'pointer',
   },
   filterCount: { color: c.textMuted, fontSize: 12, flexShrink: 0 },
   filterError: { color: c.danger, fontSize: 12, flexShrink: 0 },

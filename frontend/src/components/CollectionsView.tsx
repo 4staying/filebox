@@ -6,7 +6,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { AgentInfo, CollectionInfo, CollectionItem, FsEntry } from '../api/client';
 import * as api from '../api/client';
 import { statToFsEntry } from '../api/client';
-import { c, radius, font } from '../theme';
+import { c, radius, font, toolbarHeight } from '../theme';
+import { CompactSelect } from './CompactSelect';
+import { TextInput } from './TextInput';
 import { FileEntryList, type FileEntryListRowModel } from './FileEntryList';
 import { fileListStyles, sortFileListRows, type FileListSortKey } from './fileListShared';
 import type { FileRowMenuAction } from './FileRowActionMenu';
@@ -521,6 +523,9 @@ export function CollectionsView({
     return () => document.removeEventListener('keydown', onKey);
   }, [isMobile, active, activeTab, agent.id, listRows, openItem]);
 
+  const actionStyle = isMobile ? { ...styles.btn, ...styles.mobileAction } : styles.btn;
+  const nameField = { flex: 1, background: c.bgSubtle, height: toolbarHeight };
+
   if (collections.length === 0) {
     return (
       <div style={styles.emptyWrap}>
@@ -528,8 +533,9 @@ export function CollectionsView({
         <p style={styles.emptyHint}>Group files across roots.</p>
         {error && <p style={styles.errorText}>{error}</p>}
         {newOpen ? (
-          <div style={styles.newRow}>
-            <input
+          <div style={isMobile ? { ...styles.newRow, width: '100%', maxWidth: 320 } : styles.newRow}>
+            <TextInput compact={isMobile}
+              frameStyle={nameField}
               autoFocus
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
@@ -540,7 +546,7 @@ export function CollectionsView({
               placeholder="Collection name"
               style={styles.input}
             />
-            <button type="button" disabled={busy} onClick={createCollection} style={styles.btn}>
+            <button type="button" disabled={busy} onClick={createCollection} style={actionStyle}>
               Create
             </button>
           </div>
@@ -555,20 +561,24 @@ export function CollectionsView({
 
   return (
     <div style={styles.wrap}>
-      <div style={styles.toolbar}>
-        <select
+      <div style={isMobile && newOpen ? { ...styles.toolbar, padding: '8px 10px 6px', borderBottom: 0 } : styles.toolbar}>
+        <CompactSelect
+          compact={isMobile}
+          aria-label="Collection"
+          frameStyle={{ flex: '1 1 110px' }}
           value={selectedName ?? ''}
           onChange={(e) => setSelectedName(e.target.value)}
-          style={styles.select}
+          style={isMobile ? { height: toolbarHeight, background: c.bgSubtle } : styles.select}
         >
           {collections.map((c: CollectionInfo) => (
             <option key={c.name} value={c.name}>{c.name}</option>
           ))}
-        </select>
-        <button type="button" disabled={busy} onClick={() => setNewOpen((v) => !v)} style={styles.btn}>
+        </CompactSelect>
+        <button type="button" disabled={busy} aria-expanded={newOpen} onClick={() => setNewOpen((v) => !v)} style={actionStyle}>
           + New
         </button>
-        <button type="button" disabled={busy || !selected} onClick={deleteSelected} style={styles.btnDanger}>
+        <button type="button" disabled={busy || !selected} onClick={deleteSelected}
+          style={isMobile ? { ...styles.btnDanger, ...styles.mobileAction } : styles.btnDanger}>
           Delete
         </button>
         {agent.pending_collections_update && (
@@ -576,15 +586,16 @@ export function CollectionsView({
         )}
       </div>
       {newOpen && (
-        <div style={styles.newBar}>
-          <input
+        <div style={isMobile ? { ...styles.newBar, padding: '0 10px 8px' } : styles.newBar}>
+          <TextInput compact={isMobile}
+            frameStyle={nameField}
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && createCollection()}
             placeholder="New collection name"
             style={styles.input}
           />
-          <button type="button" disabled={busy} onClick={createCollection} style={styles.btn}>
+          <button type="button" disabled={busy} onClick={createCollection} style={actionStyle}>
             Create
           </button>
         </div>
@@ -625,6 +636,9 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '4px 10px', borderRadius: radius.sm, border: `1px solid ${c.border}`,
     background: c.bgSubtle, color: c.text, cursor: 'pointer', fontSize: 12,
     fontFamily: font.sans, whiteSpace: 'nowrap', flexShrink: 0,
+  },
+  mobileAction: {
+    height: toolbarHeight, minWidth: 60, padding: '0 8px',
   },
   btnPrimary: {
     padding: '6px 14px', borderRadius: radius.sm, border: 'none',

@@ -24,8 +24,9 @@ function render(id: string, isMobile = false, open = true) {
 }
 
 function submit() {
-  const field = host.querySelector('[aria-label="Filename contains"]')!;
-  act(() => (field.nextElementSibling as HTMLButtonElement).click());
+  const action = [...host.querySelectorAll('button')].find(button =>
+    button.textContent === 'Search' || button.textContent === 'Cancel');
+  act(() => action!.click());
 }
 
 function progress(id: string, nonce?: string) {
@@ -47,6 +48,23 @@ afterEach(() => {
   act(() => root.unmount());
   vi.useRealTimers();
   localStorage.clear();
+});
+
+it('keeps the mobile search fields compact when opening content options', () => {
+  render('A', true);
+  for (const label of ['Content', 'Options']) {
+    const button = [...host.querySelectorAll('button')].find(b => b.textContent?.startsWith(label));
+    act(() => button!.click());
+  }
+  const fields = host.querySelectorAll('input');
+  expect(fields).toHaveLength(6);
+  for (const field of fields) {
+    expect(field.style.fontSize).toBe('12.5px');
+    expect(field.style.fontWeight).toBe('400');
+    expect(field.style.fontFamily).not.toContain('mono');
+    expect(field.parentElement?.style.height).toBe('28px');
+  }
+  expect(host.querySelector('select')?.style.fontSize).toBe('12.5px');
 });
 
 it('keeps progress and cancellation bound to the same request across both real panels', () => {

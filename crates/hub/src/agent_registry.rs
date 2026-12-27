@@ -149,6 +149,7 @@ impl AgentConnection {
             },
             capabilities: AgentCapabilitiesInfo {
                 port_forward: self.capabilities.port_forward,
+                switchboard: self.capabilities.switchboard,
                 office_pdf_preview: self.capabilities.office_pdf_preview,
                 workspace_search: self.capabilities.workspace_search,
                 workspace_search_folders: self.capabilities.workspace_search_folders,
@@ -195,6 +196,7 @@ impl AgentConnection {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AgentCapabilitiesInfo {
     pub port_forward: bool,
+    pub switchboard: bool,
     pub office_pdf_preview: bool,
     pub office_max_src_bytes: Option<u64>,
     pub office_max_pdf_bytes: Option<u64>,

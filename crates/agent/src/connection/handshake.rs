@@ -89,6 +89,7 @@ pub(super) async fn connect_and_register(
     capabilities.pinned_folders = true;
     capabilities.collections = true;
     capabilities.port_forward = config.port_forward;
+    capabilities.switchboard = runtime.switchboard.is_some();
     capabilities.tunnel_mux = config.port_forward;
     capabilities.workspace_search = true;
     capabilities.workspace_search_folders = true;

@@ -105,6 +105,8 @@ pub fn validate_pinned_path(p: &str) -> Result<(), String> {
 pub struct Capabilities {
     #[serde(default)]
     pub port_forward: bool,
+    #[serde(default)]
+    pub switchboard: bool,
     pub fs_list: bool,
     pub fs_stat: bool,
     pub fs_read_range: bool,
@@ -177,6 +179,7 @@ impl Default for Capabilities {
     fn default() -> Self {
         Self {
             port_forward: false,
+            switchboard: false,
             fs_list: true,
             fs_stat: true,
             fs_read_range: true,

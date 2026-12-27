@@ -189,6 +189,22 @@ export function menuListSubStyle(selected: boolean, extra?: CSSProperties): CSSP
   };
 }
 
+export const compactText = {
+  fontFamily: font.sans,
+  fontSize: 12.5,
+  fontWeight: 400,
+} as const;
+
+/** Shared sizing for compact text fields and adjacent controls. */
+export const compactControl = {
+  ...compactText,
+  height: 28,
+  borderRadius: radius.sm,
+} as const;
+
+/** Fields and actions in a dense toolbar or inline editor. */
+export const toolbarHeight = 24;
+
 /** Layout for Agent Settings. */
 export const settingsLayout = {
   page: {

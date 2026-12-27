@@ -6,10 +6,9 @@ use filebox_protocol::message::HubMessage;
 use filebox_protocol::resources::{FileStat, FsEntryType};
 use rand::Rng;
 use crate::agent_registry::AgentStatus;
-use crate::agent_requests::{cleanup_pending as cleanup_pending_request, PendingResponseCleanup};
-use crate::state::{AppState, AuthenticatedSession, PendingResponse, PreviewSession, MAX_PENDING_RESPONSES, PREVIEW_SESSION_MAX_TOTAL, PREVIEW_SESSION_TTL};
+use crate::state::{AppState, AuthenticatedSession, PreviewSession, PREVIEW_SESSION_MAX_TOTAL, PREVIEW_SESSION_TTL};
 use crate::preview_doc;
-use super::hub_overloaded_response;
+use super::request_agent_once;
 
 // ── Sandboxed HTML Preview Sessions ─────────────────────────────────────────
 
@@ -235,77 +234,6 @@ pub(super) async fn request_preview_read_probe(
         return Err(preview_invalid_response(err));
     }
     Ok(())
-}
-
-pub(super) async fn request_agent_once(
-    state: &AppState,
-    session_id: &str,
-    agent_id: &str,
-    req_id: String,
-    msg: HubMessage,
-) -> Result<serde_json::Value, Response> {
-    let (resp_tx, mut resp_rx, response_owner) = crate::agent_requests::response_channel();
-    let send_ok = {
-        let inner = state.inner.read().await;
-        let Some(agent) = inner.agents.get(agent_id) else {
-            return Err((
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({
-                    "error": "backend_offline",
-                    "message": format!("Agent {} not found or offline", agent_id),
-                    "retryable": true,
-                })),
-            )
-                .into_response());
-        };
-        let connection_id = agent.connection_id;
-        let mut pending = inner.pending_responses.write().await;
-        if pending.len() >= MAX_PENDING_RESPONSES {
-            return Err(hub_overloaded_response());
-        }
-        pending.insert(
-            req_id.clone(),
-            PendingResponse {
-                tx: resp_tx,
-                agent_id: agent_id.to_string(),
-                connection_id,
-                session_id: Some(session_id.to_string()),
-                desired_roots: None,
-                desired_collections: None,
-            },
-        );
-        drop(pending);
-        inner.agents.send_to_agent(agent_id, msg)
-    };
-
-    if !send_ok {
-        cleanup_pending_request(state, &req_id).await;
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "backend_offline",
-                "message": "Failed to send request to agent",
-                "retryable": true,
-            })),
-        )
-        .into_response());
-    }
-
-    let cleanup = PendingResponseCleanup::new(state.clone(), req_id.clone(), Some(agent_id.to_string()), response_owner);
-    let resp = tokio::time::timeout(std::time::Duration::from_secs(30), resp_rx.recv()).await;
-    cleanup.finish(!matches!(resp, Ok(Some(_)))).await;
-    match resp {
-        Ok(Some(value)) => Ok(value),
-        _ => Err((
-            StatusCode::GATEWAY_TIMEOUT,
-            Json(serde_json::json!({
-                "error": "request_timeout",
-                "message": "Agent did not respond in time",
-                "retryable": true,
-            })),
-        )
-            .into_response()),
-    }
 }
 
 pub(super) fn preview_invalid_response(message: &str) -> Response {

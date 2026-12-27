@@ -50,6 +50,31 @@ async function resize(width: number) {
 
 const treeButton = () => host.querySelector<HTMLButtonElement>('button[title$="directory tree"][aria-pressed]')!;
 
+it('aligns each mobile filter and path editor with its own controls', async () => {
+  await mount(320, false);
+  const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+  await act(async () => button('Search and filter files').click());
+  const field = host.querySelector<HTMLInputElement>('#file-filter-panel input')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'notes');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const date = button('Filter by modification date');
+  await act(async () => date.click());
+  const shortcut = [...host.querySelectorAll('button')].find(b => b.textContent === 'Past week')!;
+  await act(async () => shortcut.click());
+  const height = field.parentElement!.style.height;
+  expect(height).toBe('28px');
+  for (const action of [date, button('Clear name filter'), button('Clear date filter')]) {
+    expect(action.style.height).toBe(height);
+  }
+  await act(async () => date.click());
+  await act(async () => host.querySelector<HTMLElement>('[title="Edit path"]')!.click());
+  const path = host.querySelector<HTMLInputElement>('input[placeholder="/path/to/directory"]')!;
+  expect(path.parentElement!.style.height).toBe('20px');
+  expect(button('Cancel editing path').style.height).toBe(path.parentElement!.style.height);
+});
+
 it('starts each mobile visit closed and keeps the desktop tree docked', async () => {
   await mount(1200, true);
   expect(treeButton().ariaPressed).toBe('true');

@@ -19,7 +19,7 @@ Agent 装在每台要浏览的机器上，主动出站连 Hub。安装步骤见 
 | `FILEBOX_AGENT_NAME` | 侧栏显示名 |
 | `FILEBOX_AGENT_DATA_DIR` | 状态目录 |
 | `FILEBOX_AGENT_TRUSTED_PORTS` | Agent 本地的可信 Web 端口；覆盖 TOML `trusted_ports`，包括空值覆盖（全部拒绝）；重启后生效 |
-| `FILEBOX_AGENT_PORT_FORWARD` | 设为 `off` / `false` / `0` 彻底关闭 Web 端口转发，重启后生效 |
+| `FILEBOX_AGENT_PORT_FORWARD` | 设为 `off` / `false` / `0` 同时关闭 Web 端口转发和本机接线板，重启后生效 |
 | `FILEBOX_ALLOW_INSECURE_HUB` | 允许明文 Hub（仅开发） |
 | `FILEBOX_AGENT_SOFFICE` / `_DIR` | LibreOffice（可选） |
 | `FILEBOX_AGENT_STATS_TTL_SECS` | sysinfo 缓存 TTL（默认 60） |

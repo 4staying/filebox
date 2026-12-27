@@ -7,8 +7,10 @@ import {
   officeConvert,
   type OfficePreviewOutput,
 } from '../api/client';
+import { useIsMobile } from '../state/useIsMobile';
 import { useSse } from '../state/events';
-import { c } from '../theme';
+import { c, toolbarHeight } from '../theme';
+import { CompactSelect } from './CompactSelect';
 import { FileDownloadLink } from './FileDownloadLink';
 import {
   LoadingOverlay,
@@ -101,6 +103,7 @@ function waitForDelay(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 export function OfficePreview({ agentId, root, path }: Props) {
+  const isMobile = useIsMobile();
   const [phase, setPhase] = useState<Phase>({ kind: 'converting', message: 'Preparing preview…' });
   const [retryToken, setRetryToken] = useState(0);
   const [selectedOutput, setSelectedOutput] = useState(0);
@@ -322,10 +325,12 @@ export function OfficePreview({ agentId, root, path }: Props) {
             fontSize: 12,
           }}>
             <span>Worksheet</span>
-            <select
+            <CompactSelect
+              compact={isMobile}
+              frameStyle={{ minWidth: 120, maxWidth: 320 }}
               value={selectedOutput}
               onChange={(event) => setSelectedOutput(Number(event.target.value))}
-              style={{
+              style={isMobile ? { height: toolbarHeight } : {
                 minWidth: 120,
                 maxWidth: 320,
                 padding: '4px 8px',
@@ -338,7 +343,7 @@ export function OfficePreview({ agentId, root, path }: Props) {
               {phase.outputs.map((item, index) => (
                 <option key={item.cache_key} value={index}>{item.label}</option>
               ))}
-            </select>
+            </CompactSelect>
           </div>
         )}
         <div style={{ flex: 1, minHeight: 0 }}>

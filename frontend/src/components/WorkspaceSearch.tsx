@@ -21,7 +21,9 @@ import {
   saveSearchOptions,
 } from './searchOptions';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
-import { c, radius, font } from '../theme';
+import { c, compactText, radius, font } from '../theme';
+import { TextInput } from './TextInput';
+import { CompactSelect } from './CompactSelect';
 
 /** Path header + border; context lines are fixed-pitch for VariableSizeList. */
 const HIT_PATH_H = 30;
@@ -225,13 +227,13 @@ export function WorkspaceSearch({
   ]);
 
   const content = (
-    <div style={styles.container}>
+    <div style={isMobile ? { ...styles.container, overflowY: 'auto' } : styles.container}>
       <div style={styles.toolbar}>
-        <div style={styles.queryRow}>
+        <div style={isMobile ? styles.mobileQueryRow : styles.queryRow}>
           <div
             role="group"
             aria-label="Search mode"
-            style={styles.modeSeg}
+            style={isMobile ? { ...styles.modeSeg, ...styles.mobileModeSeg } : styles.modeSeg}
           >
             <ModeButton
               active={mode === 'find'}
@@ -253,10 +255,11 @@ export function WorkspaceSearch({
             />
           </div>
 
-          <select
+          <CompactSelect
+            compact={isMobile}
             value={root}
             onChange={(e) => setRoot(e.target.value)}
-            style={styles.select}
+            style={isMobile ? undefined : styles.select}
             disabled={enabledRoots.length === 0 || loading}
             aria-label="Search root"
             title="Root"
@@ -265,9 +268,10 @@ export function WorkspaceSearch({
             {enabledRoots.map((r) => (
               <option key={r.name} value={r.name}>{r.name}</option>
             ))}
-          </select>
+          </CompactSelect>
 
-          <input
+          <TextInput compact={isMobile}
+            frameStyle={{ gridColumn: '2 / -1' }}
             value={folder}
             onChange={(e) => setFolder(e.target.value)}
             onKeyDown={onQueryKeyDown}
@@ -281,7 +285,8 @@ export function WorkspaceSearch({
             title="Folder under the selected root (/ = root)"
           />
 
-          <input
+          <TextInput compact={isMobile}
+            frameStyle={{ gridColumn: '1 / 3' }}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onQueryKeyDown}
@@ -312,6 +317,7 @@ export function WorkspaceSearch({
             disabled={!root && !loading}
             style={{
               ...(loading ? styles.cancelBtn : styles.searchBtn),
+              ...(isMobile ? { ...compactText, fontWeight: 500, padding: '0 10px' } : null),
               opacity: !root && !loading ? 0.55 : 1,
               cursor: !root && !loading ? 'default' : 'pointer',
             }}
@@ -368,9 +374,9 @@ export function WorkspaceSearch({
           <div id="search-options-panel" style={styles.optionsPanel}>
             <div style={styles.optionsGrid}>
               {mode !== 'folders' && (
-                <label style={styles.optFieldGrow}>
+                <label style={isMobile ? { ...styles.optFieldGrow, flex: '1 1 96px', minWidth: 0 } : styles.optFieldGrow}>
                   <span style={styles.fieldCaption}>File types</span>
-                  <input
+                  <TextInput compact={isMobile}
                     value={extensions}
                     onChange={(e) => setExtensions(e.target.value)}
                     onKeyDown={onQueryKeyDown}
@@ -386,10 +392,11 @@ export function WorkspaceSearch({
               )}
 
               {mode === 'content' && (
-                <label style={styles.optFieldNarrow}>
+                <label style={isMobile ? styles.mobileOptField : styles.optFieldNarrow}>
                   <span style={styles.fieldCaption}>Context</span>
-                  <input
+                  <TextInput compact={isMobile}
                     type="number"
+                    inputMode="numeric"
                     min={0}
                     max={MAX_CONTEXT}
                     value={contextLines}
@@ -402,10 +409,11 @@ export function WorkspaceSearch({
                 </label>
               )}
 
-              <label style={styles.optFieldNarrow}>
+              <label style={isMobile ? styles.mobileOptField : styles.optFieldNarrow}>
                 <span style={styles.fieldCaption}>Max depth</span>
-                <input
+                <TextInput compact={isMobile}
                   type="number"
+                  inputMode="numeric"
                   min={0}
                   max={HARD_MAX_DEPTH}
                   value={maxDepthText}
@@ -421,7 +429,7 @@ export function WorkspaceSearch({
 
             <label style={styles.ignoreLabel}>
               <span style={styles.fieldCaption}>Ignore folders</span>
-              <input
+              <TextInput compact={isMobile}
                 value={ignoreText}
                 onChange={(e) => setIgnoreText(e.target.value)}
                 onKeyDown={onQueryKeyDown}
@@ -473,7 +481,7 @@ export function WorkspaceSearch({
 
       {error && <div style={styles.error}>{error}</div>}
 
-      <div style={styles.resultsPanel}>
+      <div style={isMobile ? { ...styles.resultsPanel, minHeight: 112 } : styles.resultsPanel}>
         {result && !loading && (
           <div style={styles.resultsToolbar}>
             <div style={styles.meta}>
@@ -487,7 +495,8 @@ export function WorkspaceSearch({
                 scanned {result.scanned.toLocaleString()}
               </span>
             </div>
-            <input
+            <TextInput compact={isMobile}
+              frameStyle={{ flex: '1 1 128px', maxWidth: 280 }}
               value={resultFilter}
               onChange={(e) => setResultFilter(e.target.value)}
               placeholder="Filter results…"
@@ -789,6 +798,22 @@ const styles: Record<string, CSSProperties> = {
     flexWrap: 'wrap',
     gap: 8,
     alignItems: 'center',
+  },
+  mobileQueryRow: {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr) auto',
+    gap: 8,
+  },
+  mobileModeSeg: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(3, 1fr)',
+    gridColumn: '1 / -1',
+  },
+  mobileOptField: {
+    display: 'flex',
+    flexDirection: 'column',
+    flex: '0 0 72px',
+    minWidth: 0,
   },
   fieldCaption: {
     fontSize: 11,

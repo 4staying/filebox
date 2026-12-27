@@ -369,3 +369,43 @@ async fn protocol_sized_upload_chunks_and_empty_final_frames_publish_exact_bytes
         assert_eq!(std::fs::read(base.join("scratch/file.bin")).unwrap(), data);
     }
 }
+
+#[tokio::test]
+async fn switchboard_survives_reconnect_without_making_outlets_web_forwardable() {
+    use filebox_protocol::switchboard::{SwitchboardAction, SwitchboardUpdate};
+    let temp = tempfile::tempdir().unwrap();
+    let mut runtime = AgentRuntime::for_tests(temp.path());
+    runtime.switchboard = Some(crate::switchboard::start(temp.path().into(), Default::default(), vec![]));
+    let (sink, mut replies) = capture();
+    let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+    session.dispatch(HubMessage::SwitchboardRequest {
+        req_id: "reserve".into(),
+        update: Some(SwitchboardUpdate {
+            revision: 0, action: SwitchboardAction::Reserve { port: None, target: None },
+        }),
+    }).unwrap();
+    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = response(&mut replies).await
+        else { panic!("expected reserved outlet"); };
+    let port = board.outlets[0].port;
+    session.shutdown().await;
+    drop(session);
+    assert!(tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await.is_err());
+    let (sink, mut replies) = capture();
+    let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+    session.dispatch(HubMessage::ForwardsSetDesired {
+        req_id: "web".into(), desired_revision: 1,
+        forwards: vec![filebox_protocol::forwards::ForwardConfig {
+            port, name: "outlet".into(), keep_prefix: false, trusted: true,
+        }],
+    }).unwrap();
+    assert!(matches!(response(&mut replies).await, AgentMessage::ForwardsRejected { error, .. } if error == "port_not_trusted"));
+    assert!(session.runtime.resource_mgr.config.forwards.is_empty());
+    session.dispatch(HubMessage::TunnelOpen { ticket: "test".into(), port, compression: false }).unwrap();
+    assert!(matches!(response(&mut replies).await, AgentMessage::TunnelFailed { code, .. } if code == "port_not_trusted"));
+    session.dispatch(HubMessage::SwitchboardRequest { req_id: "status".into(), update: None }).unwrap();
+    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = response(&mut replies).await
+        else { panic!("expected switchboard status"); };
+    assert_eq!(board.outlets[0].port, port);
+    assert_eq!(board.revision, 1);
+    session.shutdown().await;
+}

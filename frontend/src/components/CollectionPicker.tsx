@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentInfo, CollectionInfo } from '../api/client';
 import * as api from '../api/client';
 import { useIsMobile } from '../state/useIsMobile';
-import { c, font, menuList, menuListItemStyle, menuListSubStyle, radius, shadow } from '../theme';
+import { c, font, menuList, menuListItemStyle, menuListSubStyle, radius, shadow, toolbarHeight } from '../theme';
+import { TextInput } from './TextInput';
 import { IconCheck, IconClose } from './icons';
 
 interface TargetFile {
@@ -296,7 +297,8 @@ export function CollectionPicker({ agent, target, anchorEl, anchorPoint, onClose
         </div>
         {creating ? (
           <div style={styles.createRow}>
-            <input
+            <TextInput compact={isMobile}
+              frameStyle={{ flex: 1, height: toolbarHeight, fontSize: 12, background: c.bgSubtle }}
               autoFocus
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
@@ -319,7 +321,7 @@ export function CollectionPicker({ agent, target, anchorEl, anchorPoint, onClose
               type="button"
               disabled={!!busy || !newName.trim()}
               onClick={createAndAdd}
-              style={styles.smallBtn}
+              style={isMobile ? { ...styles.smallBtn, ...styles.mobileAdd } : styles.smallBtn}
             >
               {busy === '__create__' ? '…' : 'Add'}
             </button>
@@ -492,6 +494,10 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 12,
     fontFamily: font.sans,
     flexShrink: 0,
+  },
+  mobileAdd: {
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+    height: toolbarHeight, borderRadius: radius.sm, padding: '0 8px',
   },
   newBtn: {
     margin: '0 8px 8px',

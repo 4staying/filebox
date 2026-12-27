@@ -26,6 +26,11 @@ pub struct OfficePreviewOutput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentMessage {
+    SwitchboardResponse {
+        req_id: String,
+        board: Option<crate::switchboard::SwitchboardState>,
+        error: Option<String>,
+    },
     TunnelFailed { ticket: String, code: String },
     ForwardsApplied {
         req_id: String,
@@ -227,6 +232,10 @@ fn is_false(v: &bool) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubMessage {
+    SwitchboardRequest {
+        req_id: String,
+        update: Option<crate::switchboard::SwitchboardUpdate>,
+    },
     TunnelOpen { ticket: String, port: u16, compression: bool },
     TunnelMuxOpen { ticket: String, compression: bool },
     ForwardsSetDesired {

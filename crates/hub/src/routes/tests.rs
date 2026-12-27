@@ -1421,3 +1421,64 @@ fn json_value_rejects_rawvalue_depth_bypass_payload() {
     }
     assert!(serde_json::from_str::<serde_json::Value>(&nested).is_err());
 }
+
+#[tokio::test]
+async fn switchboard_requires_auth_csrf_and_a_capable_online_agent() {
+    let state = AppState::new(&test_config(), false);
+    let (tx, mut rx) = mpsc::channel(8);
+    register_preview_agent(&state, tx).await;
+    let (session, _) = state.inner.write().await.sessions.create_session("admin", false);
+    let app = create_router(state.clone());
+    for (auth, csrf, expected) in [
+        (false, false, StatusCode::UNAUTHORIZED),
+        (true, false, StatusCode::FORBIDDEN),
+        (true, true, StatusCode::BAD_REQUEST),
+    ] {
+        let mut req = axum::http::Request::builder().method(Method::POST)
+            .uri("/api/agents/agent/switchboard").header(header::CONTENT_TYPE, "application/json");
+        if auth {
+            req = req.header(header::COOKIE, format!("filebox_session_92701c7f={}", session.session_id));
+        }
+        if csrf { req = req.header("x-csrf-token", &session.csrf_token); }
+        let body = r#"{"revision":0,"action":{"kind":"reserve","port":8000}}"#;
+        let response = app.clone().oneshot(req.body(axum::body::Body::from(body)).unwrap()).await.unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    {
+        let mut inner = state.inner.write().await;
+        let agent = inner.agents.get_mut("agent").unwrap();
+        agent.capabilities.switchboard = true;
+        agent.status = crate::agent_registry::AgentStatus::Offline;
+    }
+    let response = switchboard::status(State(state.clone()), Path("agent".into()), test_session()).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(rx.try_recv().is_err());
+    assert!(state.inner.read().await.pending_responses.read().await.is_empty());
+}
+
+#[tokio::test]
+async fn switchboard_relays_only_the_requested_change_and_surfaces_agent_rejection() {
+    use filebox_protocol::switchboard::{SwitchboardAction, SwitchboardUpdate};
+    let state = AppState::new(&test_config(), false);
+    let (tx, mut rx) = mpsc::channel(8);
+    register_preview_agent(&state, tx).await;
+    state.inner.write().await.agents.get_mut("agent").unwrap().capabilities.switchboard = true;
+    let request = SwitchboardUpdate {
+        revision: 3, action: SwitchboardAction::Connect { port: 9000, target: 9090 },
+    };
+    let waiter = tokio::spawn(switchboard::update(State(state.clone()), Path("agent".into()), test_session(), Json(request)));
+    let HubMessage::SwitchboardRequest { req_id, update: Some(update) } = rx.recv().await.unwrap()
+        else { panic!("expected switchboard request"); };
+    assert_eq!(update.revision, 3);
+    assert!(matches!(update.action, SwitchboardAction::Connect { port: 9000, target: 9090 }));
+    send_agent_value(&state, &req_id, serde_json::json!({
+        "type": "switchboard_response", "req_id": req_id, "error": "Outlet no longer exists.",
+    })).await;
+    let response = waiter.await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["message"], "Outlet no longer exists.");
+    let inner = state.inner.read().await;
+    assert!(inner.pending_responses.read().await.is_empty());
+    assert!(inner.agents.get("agent").unwrap().forwards.is_empty());
+}

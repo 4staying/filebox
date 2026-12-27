@@ -22,6 +22,7 @@ pub fn create_router(state: AppState) -> Router {
 
     // Protected routes (session cookie required)
     let protected = Router::new()
+        .route("/api/agents/{agent_id}/switchboard", get(switchboard::status).post(switchboard::update))
         .route("/api/agents/{agent_id}/forwards", get(forwards::list).post(forwards::add).patch(forwards::patch).delete(forwards::remove))
         .route("/api/events", get(events::sse_handler))
         .route("/api/session/refresh", post(session::session_refresh_handler))
@@ -161,6 +162,93 @@ pub fn create_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+async fn request_agent_once(
+    state: &AppState,
+    session_id: &str,
+    agent_id: &str,
+    req_id: String,
+    msg: filebox_protocol::message::HubMessage,
+) -> Result<serde_json::Value, Response> {
+    use crate::agent_requests::{cleanup_pending as cleanup_pending_request, PendingResponseCleanup};
+    use crate::state::{PendingResponse, MAX_PENDING_RESPONSES};
+
+    let (resp_tx, mut resp_rx, response_owner) = crate::agent_requests::response_channel();
+    let send_ok = {
+        let inner = state.inner.read().await;
+        let Some(agent) = inner.agents.get(agent_id) else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error": "backend_offline",
+                    "message": format!("Agent {} not found or offline", agent_id),
+                    "retryable": true,
+                })),
+            )
+                .into_response());
+        };
+        if matches!(&msg, filebox_protocol::message::HubMessage::SwitchboardRequest { .. }) {
+            if agent.status == crate::agent_registry::AgentStatus::Offline {
+                return Err((StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({
+                    "error": "backend_offline", "message": "Agent offline. Reconnect to manage local routes.",
+                    "retryable": true,
+                }))).into_response());
+            }
+            if !agent.capabilities.switchboard {
+                return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({
+                    "error": "unsupported_feature", "message": "Switchboard unavailable on this Agent.",
+                }))).into_response());
+            }
+        }
+        let connection_id = agent.connection_id;
+        let mut pending = inner.pending_responses.write().await;
+        if pending.len() >= MAX_PENDING_RESPONSES {
+            return Err(hub_overloaded_response());
+        }
+        pending.insert(
+            req_id.clone(),
+            PendingResponse {
+                tx: resp_tx,
+                agent_id: agent_id.to_string(),
+                connection_id,
+                session_id: Some(session_id.to_string()),
+                desired_roots: None,
+                desired_collections: None,
+            },
+        );
+        drop(pending);
+        inner.agents.send_to_agent(agent_id, msg)
+    };
+
+    if !send_ok {
+        cleanup_pending_request(state, &req_id).await;
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "backend_offline",
+                "message": "Failed to send request to agent",
+                "retryable": true,
+            })),
+        )
+        .into_response());
+    }
+
+    let cleanup = PendingResponseCleanup::new(state.clone(), req_id.clone(), Some(agent_id.to_string()), response_owner);
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(30), resp_rx.recv()).await;
+    cleanup.finish(!matches!(resp, Ok(Some(_)))).await;
+    match resp {
+        Ok(Some(value)) => Ok(value),
+        _ => Err((
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(serde_json::json!({
+                "error": "request_timeout",
+                "message": "Agent did not respond in time",
+                "retryable": true,
+            })),
+        )
+            .into_response()),
+    }
+}
+
 fn hub_overloaded_response() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
@@ -182,6 +270,7 @@ mod cancel;
 mod resources;
 mod collections;
 mod forwards;
+mod switchboard;
 
 use middleware::{security_headers, cache_headers, require_session};
 use session::{pow_challenge_handler, session_exchange_handler, session_logout_handler, login_audit_handler};

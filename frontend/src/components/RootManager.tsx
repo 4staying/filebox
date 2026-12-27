@@ -3,6 +3,7 @@ import * as api from '../api/client';
 import { friendlyMessage } from '../api/client';
 import { useIsMobile } from '../state/useIsMobile';
 import { c, radius, font, shadow } from '../theme';
+import { TextInput } from './TextInput';
 
 interface Props {
   agentId: string;
@@ -371,7 +372,7 @@ export function RootManager({ agentId, roots, onUpdate }: Props) {
         <div style={isMobile ? styles.addFormMobile : styles.addForm}>
           <label style={isMobile ? styles.fieldMobile : styles.field}>
             <span style={styles.fieldLabel}>Name</span>
-            <input
+            <TextInput compact={isMobile}
               value={newName}
               onChange={(e) => handleNameChange(e.target.value)}
               placeholder="e.g. projects"
@@ -395,7 +396,7 @@ export function RootManager({ agentId, roots, onUpdate }: Props) {
             }
           >
             <span style={styles.fieldLabel}>Path on agent</span>
-            <input
+            <TextInput compact={isMobile}
               value={newPath}
               onChange={(e) => handlePathChange(e.target.value)}
               placeholder="~/work/data or /abs/path"
@@ -798,6 +799,9 @@ const styles: Record<string, React.CSSProperties> = {
   },
   btnPrimaryFull: {
     width: '100%',
+    height: 28,
+    fontSize: 12.5,
+    padding: '0 10px',
   },
   btnWarn: {
     padding: '7px 14px',

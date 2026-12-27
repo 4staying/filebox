@@ -13,6 +13,7 @@ import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
 import { useIsCoarsePointer } from '../state/useTouchDevice';
 import { c, font, radius } from '../theme';
+import { CompactSelect } from './CompactSelect';
 import { formatDate, formatSize, getEntryIcon, IconFolder } from './fileListShared';
 import { FileRowActionMenu, type FileRowMenuAction } from './FileRowActionMenu';
 import {
@@ -612,16 +613,19 @@ function AgentExplorer({
         </div>
         {layout === 'wide' && <span style={styles.sortLabel}>Sort by</span>}
         <div style={{ display: status && layout !== 'wide' ? 'none' : 'contents' }}>
-          <select
+          <CompactSelect
+            compact={isMobile}
+            frameStyle={{ width: 90, flexShrink: layout === 'tiny' ? 1 : 0 }}
             value={sortBy}
             onChange={(event) => setSortBy(event.target.value as ExplorerSortKey)}
-            style={{ ...styles.sortSelect, ...(layout === 'tiny' ? { minWidth: 0, flexShrink: 1 } : {}) }}
+            style={isMobile ? { fontSize: 11.5, color: c.textSecondary }
+              : { ...styles.sortSelect, ...(layout === 'tiny' ? { minWidth: 0, flexShrink: 1 } : {}) }}
             aria-label="Sort Explorer by"
             title="Sort Explorer by"
           >
             <option value="name">Name</option>
             <option value="modified">Modified</option>
-          </select>
+          </CompactSelect>
           <button
             type="button"
             onClick={() => setSortAsc((current) => !current)}

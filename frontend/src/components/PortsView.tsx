@@ -3,8 +3,11 @@ import * as api from '../api/client';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
 import { useIsStandalone } from '../state/useIsStandalone';
-import { c, font, radius, settingsLayout, shadow } from '../theme';
+import { c, font, compactControl, radius, settingsLayout, shadow, toolbarHeight } from '../theme';
 import { IconCheck, IconClipboard, IconClose, IconOpenExternal, IconPorts, IconTrash } from './icons';
+import { CompactSelect } from './CompactSelect';
+import { TextInput } from './TextInput';
+import { Switchboard } from './Switchboard';
 
 interface Props {
   agent: api.AgentInfo;
@@ -34,35 +37,34 @@ function IconShield({ style }: { style?: CSSProperties }) {
   );
 }
 
-function WebModeSelect({ label, spa, keepPrefix, disabled, compact = false, onChange }: {
+function WebModeSelect({ label, spa, keepPrefix, disabled, height = compactControl.height, onChange }: {
   label: string;
   spa: boolean;
   keepPrefix?: boolean;
   disabled: boolean;
-  compact?: boolean;
+  height?: number;
   onChange: (spa: boolean) => void;
 }) {
   const active = spa && !keepPrefix;
   return (
-    <select
+    <CompactSelect
       aria-label={label}
       title={keepPrefix ? 'Turn off “App uses this base path” to choose a web mode.' : 'Web mode for this browser'}
       disabled={disabled || keepPrefix}
       value={keepPrefix ? 'prefix' : spa ? 'spa' : 'standard'}
       onChange={(event) => onChange(event.target.value === 'spa')}
+      arrowColor={active ? c.accent : c.textSecondary}
       style={{
-        ...styles.select,
-        ...(compact ? { height: 30, lineHeight: '28px' } : null),
+        height,
         color: active ? c.accent : keepPrefix ? c.textMuted : c.text,
         background: active ? c.accentBg : keepPrefix ? c.bgSubtle : c.surface,
         borderColor: active ? c.accent : c.border,
-        cursor: disabled || keepPrefix ? 'default' : 'pointer',
       }}
     >
       <option value="standard">Standard</option>
       <option value="spa">Compatibility (SPA)</option>
       {keepPrefix && <option value="prefix">App base path</option>}
-    </select>
+    </CompactSelect>
   );
 }
 
@@ -72,7 +74,7 @@ function ActionIconButton({
   disabled = false,
   active = false,
   danger = false,
-  size = 28,
+  size = compactControl.height,
   onClick,
   children,
 }: {
@@ -118,6 +120,9 @@ function ActionIconButton({
 
 function PortsViewContent({ agent, onRefresh }: Props) {
   const isMobile = useIsMobile();
+  const actionHeight = isMobile ? toolbarHeight : compactControl.height;
+  const [local, setLocal] = useState(false);
+  const switchboard = local && agent.capabilities?.switchboard;
   const isStandalone = useIsStandalone();
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
   const [port, setPort] = useState('');
@@ -225,19 +230,42 @@ function PortsViewContent({ agent, onRefresh }: Props) {
     });
   }
 
+  const cardHeader = isMobile ? { ...styles.cardHeaderRow, padding: '10px 12px' } : styles.cardHeaderRow;
   const previewPort = /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535 ? Number(port) : '<port>';
   const previewBasePath = `/_fwd/${encodeURIComponent(agent.id)}/${previewPort}/`;
 
   return (
     <div style={styles.page}>
-      <header style={{ ...styles.pageHeader, ...(isMobile ? styles.pageHeaderMobile : null) }}>
+      <header style={{ ...styles.pageHeader, ...(isMobile ? styles.pageHeaderMobile : null), flexWrap: 'wrap' }}>
         <div style={styles.pageHeaderText}>
           <p style={styles.eyebrow}>{agent.name}</p>
           <h2 style={styles.pageTitle}>Ports</h2>
           {agent.capabilities?.port_forward && (
-            <p style={styles.subtitle}>Open the agent’s local web apps through this Hub.</p>
+            <p style={styles.subtitle}>{switchboard
+              ? 'Connect local ports on this Agent.'
+              : 'Open local web apps through this Hub.'}</p>
           )}
         </div>
+        {agent.capabilities?.switchboard && (
+          <div role="tablist" aria-label="Port tools" style={styles.tabs}>
+            {['Web forwarding', 'Switchboard'].map((label, index) => {
+              const selected = local === (index === 1);
+              return (
+                <button key={label} type="button" role="tab" aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => setLocal(index === 1)}
+                  onKeyDown={event => {
+                    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                    event.preventDefault();
+                    setLocal(!local);
+                    event.currentTarget.parentElement?.querySelector<HTMLButtonElement>('[aria-selected="false"]')?.focus();
+                  }}
+                  style={{ ...styles.tab, ...(selected ? styles.tabActive : null) }}
+                >{label}</button>
+              );
+            })}
+          </div>
+        )}
       </header>
 
       <section
@@ -248,7 +276,9 @@ function PortsViewContent({ agent, onRefresh }: Props) {
         }}
       >
         <div style={{ ...styles.stack, ...(isMobile ? styles.stackMobile : null) }}>
-          {!agent.capabilities?.port_forward ? (
+          {switchboard ? (
+            <Switchboard key={agent.registration_id} agent={agent} />
+          ) : !agent.capabilities?.port_forward ? (
             <div style={styles.card}>
               <div style={styles.unavailableBody}>
                 <div style={styles.emptyIconWrap}>
@@ -273,69 +303,67 @@ function PortsViewContent({ agent, onRefresh }: Props) {
 
               {/* ── Forward a local port ── */}
               <div style={styles.card}>
-                <div style={styles.cardHeaderRow}>
+                <div style={cardHeader}>
                   <h3 style={styles.cardTitle}>Forward a port</h3>
-                  <span style={styles.cardMeta}>Loopback only (127.0.0.1)</span>
+                  <span style={styles.cardMeta}>{isMobile ? 'Loopback only' : 'Loopback only (127.0.0.1)'}</span>
                 </div>
-                <form noValidate onSubmit={add} style={styles.form}>
+                <form noValidate onSubmit={add} style={{ ...styles.form, ...(isMobile ? { padding: 12 } : null) }}>
                   <div style={styles.formFields}>
-                    <label style={{ ...styles.field, flex: '0 0 96px' }}>
-                      <span style={styles.fieldLabel}>Port</span>
-                      <input
-                        aria-label="Port"
-                        type="number"
-                        min="1"
-                        max="65535"
-                        step="1"
-                        required
-                        value={port}
-                        onChange={(event) => { setPort(event.target.value); clearAddError(); }}
+                    <div style={styles.fieldPair}>
+                      <label style={{ ...styles.field, flex: '0 0 76px' }}>
+                        <span style={styles.fieldLabel}>Port</span>
+                        <TextInput
+                          aria-label="Port"
+                          type="number"
+                          inputMode="numeric"
+                          min="1"
+                          max="65535"
+                          step="1"
+                          required
+                          value={port}
+                          onChange={(event) => { setPort(event.target.value); clearAddError(); }}
+                          disabled={busy === 'add'}
+                          placeholder="9001"
+                        />
+                      </label>
+                      <label style={{ ...styles.field, flex: 1 }}>
+                        <span style={styles.fieldLabel}>
+                          Name <span style={styles.optionalTag}>(optional)</span>
+                        </span>
+                        <TextInput
+                          aria-label="Name (optional)"
+                          value={name}
+                          onChange={(event) => { setName(event.target.value); clearAddError(); }}
+                          disabled={busy === 'add'}
+                          placeholder="Local app"
+                        />
+                      </label>
+                    </div>
+                    <div style={styles.fieldPair}>
+                      <label style={{ ...styles.field, flex: 1 }}>
+                        <span style={styles.fieldLabel}>Web mode</span>
+                        <WebModeSelect
+                          label="Web mode"
+                          spa={draftSpa}
+                          keepPrefix={keepPrefix}
+                          disabled={busy === 'add'}
+                          onChange={setDraftSpa}
+                        />
+                      </label>
+                      <button
+                        type="submit"
+                        disabled={!!busy}
+                        onMouseEnter={() => setHoveredSubmit(true)}
+                        onMouseLeave={() => setHoveredSubmit(false)}
                         style={{
-                          ...styles.input,
-                          fontFamily: font.mono,
-                          fontVariantNumeric: 'tabular-nums',
-                          ...(isMobile ? { fontSize: 16 } : null),
+                          ...styles.primaryButton,
+                          ...(hoveredSubmit && !busy ? styles.primaryButtonHover : null),
+                          ...(busy ? { opacity: 0.6, cursor: 'default' } : null),
                         }}
-                        disabled={busy === 'add'}
-                        placeholder="9001"
-                      />
-                    </label>
-                    <label style={{ ...styles.field, flex: '1 1 160px' }}>
-                      <span style={styles.fieldLabel}>
-                        Name <span style={styles.optionalTag}>(optional)</span>
-                      </span>
-                      <input
-                        aria-label="Name (optional)"
-                        value={name}
-                        onChange={(event) => { setName(event.target.value); clearAddError(); }}
-                        style={isMobile ? { ...styles.input, fontSize: 16 } : styles.input}
-                        disabled={busy === 'add'}
-                        placeholder="Local app"
-                      />
-                    </label>
-                    <label style={{ ...styles.field, flex: '0 0 168px' }}>
-                      <span style={styles.fieldLabel}>Web mode</span>
-                      <WebModeSelect
-                        label="Web mode"
-                        spa={draftSpa}
-                        keepPrefix={keepPrefix}
-                        disabled={busy === 'add'}
-                        onChange={setDraftSpa}
-                      />
-                    </label>
-                    <button
-                      type="submit"
-                      disabled={!!busy}
-                      onMouseEnter={() => setHoveredSubmit(true)}
-                      onMouseLeave={() => setHoveredSubmit(false)}
-                      style={{
-                        ...styles.primaryButton,
-                        ...(hoveredSubmit && !busy ? styles.primaryButtonHover : null),
-                        ...(busy ? { opacity: 0.6, cursor: 'default' } : null),
-                      }}
-                    >
-                      {busy === 'add' ? 'Saving…' : 'Add port'}
-                    </button>
+                      >
+                        {busy === 'add' ? 'Saving…' : 'Add port'}
+                      </button>
+                    </div>
                   </div>
 
                   {error && errorNotice(error, 'add')}
@@ -370,7 +398,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
 
               {/* ── Forwarded ports list ── */}
               <div style={styles.card}>
-                <div style={styles.cardHeaderRow}>
+                <div style={cardHeader}>
                   <h3 style={styles.cardTitle}>Forwarded ports</h3>
                   {forwards.length > 0 && (
                     <span style={styles.countPill}>{forwards.length}</span>
@@ -401,7 +429,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                           key={forward.port}
                           style={{
                             ...styles.row,
-                            padding: isMobile ? '12px 14px' : '14px 20px',
+                            padding: isMobile ? '12px' : '14px 20px',
                             ...(index === forwards.length - 1 ? { borderBottom: 'none' } : null),
                           }}
                         >
@@ -415,14 +443,17 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                               )}
                             </div>
 
-                            <div style={{ ...styles.actions, gap: isMobile ? 4 : 6 }}>
-                              <div style={{ flex: '0 0 auto' }}>
+                            <div style={{
+                              ...styles.actions,
+                              ...(isMobile ? { gap: 4, flex: '1 1 320px' } : { gap: 6, width: 296 }),
+                            }}>
+                              <div style={{ flex: '1 1 144px', minWidth: 0 }}>
                                 <WebModeSelect
                                   label={`Web mode for ${forward.name}`}
+                                  height={actionHeight}
                                   spa={spa}
                                   keepPrefix={forward.keep_prefix}
                                   disabled={!!busy}
-                                  compact
                                   onChange={(enabled) => setSpa(forward.port, enabled)}
                                 />
                               </div>
@@ -434,11 +465,12 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                                   onMouseLeave={() => setHoveredOpen(null)}
                                   style={{
                                     ...styles.openButton,
+                                    height: actionHeight,
                                     ...(hoveredOpen === forward.port ? styles.openButtonHover : null),
                                   }}
                                 >
                                   <span>Open</span>
-                                  <IconOpenExternal style={{ width: 12, height: 12 }} />
+                                  {!isMobile && <IconOpenExternal style={{ width: 12, height: 12 }} />}
                                 </a>
                               ) : (
                                 <button
@@ -451,7 +483,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                                         ? 'Agent offline'
                                         : 'Waiting for sync'
                                   }
-                                  style={styles.openButtonDisabled}
+                                  style={{ ...styles.openButtonDisabled, height: actionHeight }}
                                 >
                                   Open
                                 </button>
@@ -460,7 +492,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                                 label={`Copy link for ${forward.name}`}
                                 title={copyLinkActive ? 'Copied!' : 'Copy link'}
                                 active={copyLinkActive}
-                                size={30}
+                                size={actionHeight}
                                 onClick={async () => {
                                   const ok = await copyToClipboard(new URL(path, window.location.origin).href, path);
                                   setErrors((previous) => ({
@@ -477,7 +509,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                                 label={`Delete ${forward.name}`}
                                 title="Delete port"
                                 disabled={!!busy}
-                                size={30}
+                                size={actionHeight}
                                 danger
                                 onClick={() => void change(async () => {
                                   const result = await api.deleteForward(agent.id, forward.port);
@@ -490,8 +522,8 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                             </div>
                           </div>
 
-                          <div style={styles.rowMeta}>
-                            <div style={styles.basePathGroup}>
+                          <div style={{ ...styles.rowMeta, paddingLeft: isMobile ? 0 : 15 }}>
+                            <div style={isMobile ? { ...styles.basePathGroup, flexGrow: 1, justifyContent: 'space-between' } : styles.basePathGroup}>
                               <code style={styles.basePathCode}>{base}</code>
                               <ActionIconButton
                                 label={`Copy base path for ${forward.name}`}
@@ -563,7 +595,17 @@ const styles = {
   pageHeader: settingsLayout.pageHeader,
   pageHeaderMobile: {
     padding: '14px 16px 12px',
+    flexDirection: 'column',
+    gap: 10,
   },
+  tabs: {
+    display: 'flex', padding: 3, gap: 2, background: c.bgMuted, borderRadius: radius.md,
+  },
+  tab: {
+    fontFamily: font.sans, fontSize: 12.5, fontWeight: 500, color: c.textSecondary, cursor: 'pointer',
+    background: 'transparent', border: 0, borderRadius: radius.sm, padding: '6px 11px',
+  },
+  tabActive: { color: c.accent, background: c.surface, boxShadow: shadow.sm },
   pageHeaderText: settingsLayout.pageHeaderText,
   eyebrow: settingsLayout.eyebrow,
   pageTitle: settingsLayout.pageTitle,
@@ -606,7 +648,6 @@ const styles = {
   cardMeta: {
     fontSize: 11.5,
     color: c.textMuted,
-    fontFamily: font.mono,
   },
   countPill: {
     fontSize: 11.5,
@@ -655,11 +696,16 @@ const styles = {
     padding: '16px 20px 14px',
   },
   formFields: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    alignItems: 'flex-end',
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 232px), 1fr))',
     gap: 10,
     flex: '1 0 100%',
+    minWidth: 0,
+  },
+  fieldPair: {
+    display: 'flex',
+    alignItems: 'flex-end',
+    gap: 8,
     minWidth: 0,
   },
   field: {
@@ -678,63 +724,24 @@ const styles = {
     color: c.textMuted,
     fontWeight: 400,
   },
-  input: {
-    display: 'block',
-    boxSizing: 'border-box',
-    width: '100%',
-    height: 32,
-    padding: '0 10px',
-    borderWidth: 1,
-    borderStyle: 'solid',
-    borderColor: c.border,
-    borderRadius: radius.sm,
-    background: c.surface,
-    color: c.text,
-    fontFamily: font.sans,
-    fontSize: 12.5,
-  },
-  select: {
-    boxSizing: 'border-box',
-    height: 32,
-    width: '100%',
-    minWidth: 136,
-    maxWidth: '100%',
-    padding: '0 8px',
-    borderWidth: 1,
-    borderStyle: 'solid',
-    borderColor: c.border,
-    borderRadius: radius.sm,
-    background: c.surface,
-    color: c.text,
-    fontFamily: font.sans,
-    fontSize: 12,
-    fontWeight: 500,
-    lineHeight: '30px',
-  },
   primaryButton: {
+    ...compactControl,
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    height: 32,
-    boxSizing: 'border-box',
-    padding: '0 14px',
-    borderWidth: 1,
-    borderStyle: 'solid',
-    borderColor: c.accent,
-    borderRadius: radius.sm,
+    minWidth: 76,
+    padding: '0 10px',
+    border: 0,
     background: c.accent,
     color: c.onAccent,
-    fontFamily: font.sans,
-    fontSize: 12.5,
     fontWeight: 500,
     cursor: 'pointer',
     whiteSpace: 'nowrap',
     flexShrink: 0,
-    transition: 'background 0.12s, border-color 0.12s',
+    transition: 'background 0.12s',
   },
   primaryButtonHover: {
     background: c.accentHover,
-    borderColor: c.accentHover,
   },
   formFooter: {
     flex: '1 0 100%',
@@ -849,7 +856,6 @@ const styles = {
   actions: {
     display: 'flex',
     alignItems: 'center',
-    flexWrap: 'wrap',
     maxWidth: '100%',
   },
   openButton: {
@@ -857,9 +863,8 @@ const styles = {
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    height: 30,
     boxSizing: 'border-box',
-    padding: '0 10px',
+    padding: '0 8px',
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: c.border,
@@ -884,9 +889,8 @@ const styles = {
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    height: 30,
     boxSizing: 'border-box',
-    padding: '0 10px',
+    padding: '0 8px',
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: c.border,
@@ -941,7 +945,6 @@ const styles = {
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: '6px 14px',
-    paddingLeft: 15,
     minWidth: 0,
   },
   basePathGroup: {
