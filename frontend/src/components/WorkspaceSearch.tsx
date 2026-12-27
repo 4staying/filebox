@@ -23,6 +23,7 @@ import {
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { c, compactText, radius, font } from '../theme';
 import { TextInput } from './TextInput';
+import { CompactSelect } from './CompactSelect';
 
 /** Path header + border; context lines are fixed-pitch for VariableSizeList. */
 const HIT_PATH_H = 30;
@@ -254,10 +255,11 @@ export function WorkspaceSearch({
             />
           </div>
 
-          <select
+          <CompactSelect
+            compact={isMobile}
             value={root}
             onChange={(e) => setRoot(e.target.value)}
-            style={isMobile ? { ...styles.select, ...compactText, minWidth: 0, maxWidth: '100%', width: '100%' } : styles.select}
+            style={isMobile ? undefined : styles.select}
             disabled={enabledRoots.length === 0 || loading}
             aria-label="Search root"
             title="Root"
@@ -266,7 +268,7 @@ export function WorkspaceSearch({
             {enabledRoots.map((r) => (
               <option key={r.name} value={r.name}>{r.name}</option>
             ))}
-          </select>
+          </CompactSelect>
 
           <TextInput compact={isMobile}
             frameStyle={{ gridColumn: '2 / -1' }}

@@ -4,7 +4,8 @@ import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
 import { useIsStandalone } from '../state/useIsStandalone';
 import { c, font, compactControl, radius, settingsLayout, shadow } from '../theme';
-import { IconCheck, IconChevronRight, IconClipboard, IconClose, IconOpenExternal, IconPorts, IconTrash } from './icons';
+import { IconCheck, IconClipboard, IconClose, IconOpenExternal, IconPorts, IconTrash } from './icons';
+import { CompactSelect } from './CompactSelect';
 import { TextInput } from './TextInput';
 import { Switchboard } from './Switchboard';
 
@@ -45,30 +46,23 @@ function WebModeSelect({ label, spa, keepPrefix, disabled, onChange }: {
 }) {
   const active = spa && !keepPrefix;
   return (
-    <span style={{ position: 'relative', display: 'block' }}>
-      <select
-        aria-label={label}
-        title={keepPrefix ? 'Turn off “App uses this base path” to choose a web mode.' : 'Web mode for this browser'}
-        disabled={disabled || keepPrefix}
-        value={keepPrefix ? 'prefix' : spa ? 'spa' : 'standard'}
-        onChange={(event) => onChange(event.target.value === 'spa')}
-        style={{
-          ...styles.select,
-          color: active ? c.accent : keepPrefix ? c.textMuted : c.text,
-          background: active ? c.accentBg : keepPrefix ? c.bgSubtle : c.surface,
-          borderColor: active ? c.accent : c.border,
-          cursor: disabled || keepPrefix ? 'default' : 'pointer',
-        }}
-      >
-        <option value="standard">Standard</option>
-        <option value="spa">Compatibility (SPA)</option>
-        {keepPrefix && <option value="prefix">App base path</option>}
-      </select>
-      <IconChevronRight style={{
-        position: 'absolute', right: 7, top: '50%', width: 12, height: 12, pointerEvents: 'none',
-        transform: 'translateY(-50%) rotate(90deg)', color: active ? c.accent : c.textSecondary,
-      }} />
-    </span>
+    <CompactSelect
+      aria-label={label}
+      title={keepPrefix ? 'Turn off “App uses this base path” to choose a web mode.' : 'Web mode for this browser'}
+      disabled={disabled || keepPrefix}
+      value={keepPrefix ? 'prefix' : spa ? 'spa' : 'standard'}
+      onChange={(event) => onChange(event.target.value === 'spa')}
+      arrowColor={active ? c.accent : c.textSecondary}
+      style={{
+        color: active ? c.accent : keepPrefix ? c.textMuted : c.text,
+        background: active ? c.accentBg : keepPrefix ? c.bgSubtle : c.surface,
+        borderColor: active ? c.accent : c.border,
+      }}
+    >
+      <option value="standard">Standard</option>
+      <option value="spa">Compatibility (SPA)</option>
+      {keepPrefix && <option value="prefix">App base path</option>}
+    </CompactSelect>
   );
 }
 
@@ -721,18 +715,6 @@ const styles = {
   optionalTag: {
     color: c.textMuted,
     fontWeight: 400,
-  },
-  select: {
-    ...compactControl,
-    display: 'block',
-    appearance: 'none',
-    width: '100%',
-    padding: '0 22px 0 8px',
-    border: `1px solid ${c.border}`,
-    fontWeight: 400,
-    outlineColor: c.accent,
-    outlineOffset: -1,
-    outlineWidth: 1,
   },
   primaryButton: {
     ...compactControl,

@@ -9,7 +9,8 @@ import {
 } from '../api/client';
 import { useIsMobile } from '../state/useIsMobile';
 import { useSse } from '../state/events';
-import { c, compactText } from '../theme';
+import { c } from '../theme';
+import { CompactSelect } from './CompactSelect';
 import { FileDownloadLink } from './FileDownloadLink';
 import {
   LoadingOverlay,
@@ -324,13 +325,14 @@ export function OfficePreview({ agentId, root, path }: Props) {
             fontSize: 12,
           }}>
             <span>Worksheet</span>
-            <select
+            <CompactSelect
+              compact={isMobile}
+              frameStyle={{ minWidth: 120, maxWidth: 320 }}
               value={selectedOutput}
               onChange={(event) => setSelectedOutput(Number(event.target.value))}
-              style={{
+              style={isMobile ? { height: 24 } : {
                 minWidth: 120,
-                maxWidth: isMobile ? 'min(320px, 100%)' : 320,
-                ...(isMobile ? compactText : null),
+                maxWidth: 320,
                 padding: '4px 8px',
                 border: `1px solid ${c.border}`,
                 borderRadius: 6,
@@ -341,7 +343,7 @@ export function OfficePreview({ agentId, root, path }: Props) {
               {phase.outputs.map((item, index) => (
                 <option key={item.cache_key} value={index}>{item.label}</option>
               ))}
-            </select>
+            </CompactSelect>
           </div>
         )}
         <div style={{ flex: 1, minHeight: 0 }}>

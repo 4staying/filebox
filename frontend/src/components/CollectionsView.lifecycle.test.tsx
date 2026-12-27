@@ -6,8 +6,6 @@ import { rotateSession } from '../state/sessionScope';
 import type { PreviewControls } from '../state/previewTabs';
 import { CollectionsView } from './CollectionsView';
 
-vi.mock('../state/useIsMobile', () => ({ useIsMobile: () => false }));
-
 const path = '/recovered.txt';
 const stat = { path, entry_type: 'file' as const, size: 1, modified: null, denied: false };
 const agent = {
@@ -45,6 +43,27 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it('aligns the mobile collection picker and actions with the new collection field', async () => {
+  vi.stubGlobal('innerWidth', 375);
+  await show();
+  const picker = host.querySelector<HTMLSelectElement>('select[aria-label="Collection"]')!;
+  expect(picker.value).toBe('notes');
+  expect(picker.style.appearance).toBe('none');
+  expect(picker.parentElement?.querySelector('svg')?.style.pointerEvents).toBe('none');
+  const button = (label: string) => [...host.querySelectorAll('button')].find(b => b.textContent === label)!;
+  const toolbar = button('+ New').parentElement!;
+  const closedPadding = toolbar.style.paddingBottom;
+  act(() => button('+ New').click());
+  const field = host.querySelector('input[placeholder="New collection name"]')!;
+  expect(picker.style.height).toBe('24px');
+  expect(field.parentElement?.style.height).toBe(picker.style.height);
+  for (const label of ['+ New', 'Delete', 'Create']) {
+    expect(button(label).style.height).toBe(picker.style.height);
+  }
+  act(() => button('+ New').click());
+  expect(toolbar.style.paddingBottom).toBe(closedPadding);
 });
 
 it.each([false, true])('unblocks expired negative rows in the actual list (re-entry %s)', async reenter => {
