@@ -1,3 +1,5 @@
+import { previewRowActions } from './previewRowActions';
+import type { WorkspacePreview } from '../app/navigation';
 import { currentSession } from '../state/sessionScope';
 import { rootIdentity, rootMappings } from '../state/rootIdentity';
 import { useLatestRequest } from '../hooks/useLatestRequest';
@@ -13,13 +15,15 @@ import { FileEntryList, type FileEntryListRowModel } from './FileEntryList';
 import { fileListStyles, sortFileListRows, type FileListSortKey } from './fileListShared';
 import type { FileRowMenuAction } from './FileRowActionMenu';
 import { IconCheck, IconClipboard, IconFolder, IconTrash } from './icons';
-import type { PreviewControls } from '../state/previewTabs';
+import { selectedTab, type PreviewControls, type OpenOptions } from '../state/previewTabs';
 import { useIsMobile } from '../state/useIsMobile';
 
 interface Props {
   agent: AgentInfo;
   previewTabs: PreviewControls;
-  onFileSelect: (root: string, path: string, entry: FsEntry) => void;
+  onCollectionBrowse?: (browse: ((step: number) => boolean) | null) => void;
+  onFileSelect: WorkspacePreview['openFile'];
+  canOpenOther?: boolean;
   onOpenInFiles: (root: string, path: string) => void;
   onRefresh: () => void;
   /** False when parked behind mobile preview or another view. */
@@ -91,7 +95,9 @@ function basenameFromPath(path: string): string {
 export function CollectionsView({
   agent,
   previewTabs,
+  onCollectionBrowse,
   onFileSelect,
+  canOpenOther = false,
   onOpenInFiles,
   onRefresh,
   active = true,
@@ -162,13 +168,19 @@ export function CollectionsView({
   const mappings = rootMappings(agent.roots);
   const metaKey = useMemo(() => {
     const roots = agent.roots;
-    const id = agent.id;
-    return (item: CollectionItem) => JSON.stringify([rootIdentity(id, roots, item.root), item.path]);
-  // Only remapping a root changes its identity. Health telemetry must not restart probes.
+    const { id, registration_id } = agent;
+    return (item: CollectionItem) => JSON.stringify([registration_id, rootIdentity(id, roots, item.root), item.path]);
+  // Registration changes reset stale file metadata. Health telemetry must not restart probes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agent.id, mappings]);
+  }, [agent.id, agent.registration_id, mappings]);
 
-  const activeTab = previewTabs.activeTab;
+  const activeTab = selectedTab(previewTabs);
+  const { reportUnavailable } = previewTabs;
+  const dragScope = useMemo(() => active && previewTabs.visible
+    ? { agentId: agent.id, registrationId: agent.registration_id, mapping: mappings,
+        openFile: onFileSelect, selection: JSON.stringify([selectedName, activeTab?.id, previewTabs.focusedPaneId]) }
+    : undefined, [active, previewTabs.visible, agent.id, agent.registration_id, mappings, onFileSelect,
+      selectedName, activeTab?.id, previewTabs.focusedPaneId]);
 
   const rawListRows: FileEntryListRowModel[] = useMemo(() => {
     if (!selected) return [];
@@ -262,10 +274,12 @@ export function CollectionsView({
               }
               if (cancelled || session.aborted) return;
               if (probes.current.get(key) !== probe || getMeta(key)) continue;
+              if (status !== 'ok') reportUnavailable(item.root, item.path, status === 'denied');
               cacheMeta(key, { status, size, modified });
               setMetaVersion((v) => v + 1);
             } catch (error) {
               if (!cancelled && !session.aborted && probes.current.get(key) === probe && isAccessDenied(error)) {
+                reportUnavailable(item.root, item.path, true);
                 cacheMeta(key, { status: 'denied', size: null, modified: null });
                 setMetaVersion(v => v + 1);
               }
@@ -282,14 +296,15 @@ export function CollectionsView({
       cancelled = true;
       abort.abort();
     };
-  }, [agent.id, agent.status, selectedItems, selectedItemsKey, metaKey]);
+  }, [agent.id, agent.status, selectedItems, selectedItemsKey, metaKey, reportUnavailable]);
 
   // A cached click must supersede an older slow stat too. Cancel on changes
   // of collection, preview selection or layout, as well as on unmount.
   const selection = useLatestRequest();
   const target = useRef<string | null>(null);
   useLayoutEffect(() => selection.cancel, [
-    selection, agent.id, selectedName, previewTabs.activeTabId, isMobile,
+    selection, agent.id, selectedName, activeTab?.id, previewTabs.focusedPaneId, previewTabs.visible,
+    agent.registration_id, active, isMobile,
   ]);
   useLayoutEffect(() => {
     if (target.current && !selectedItems.some(item => metaKey(item) === target.current)) {
@@ -298,7 +313,7 @@ export function CollectionsView({
   }, [selectedItems, selection, metaKey]);
 
   const openItem = useCallback(
-    async (item: CollectionItem) => {
+    async (item: CollectionItem, opts?: OpenOptions) => {
       setError(null);
       const key = metaKey(item);
       const cached = getMeta(key);
@@ -326,6 +341,7 @@ export function CollectionsView({
           const stat = await statPath(agent.id, item.root, item.path, signal);
           if (signal.aborted || session.aborted) return;
           if (!stat || stat.denied || stat.entry_type !== 'file') {
+            reportUnavailable(item.root, item.path, !!stat?.denied);
             cacheMeta(key, { status: stat?.denied ? 'denied' : 'missing', size: null, modified: null });
             setMetaVersion(v => v + 1);
             setError(!stat ? 'File not found' : stat.denied ? 'Access denied' : 'Not a file');
@@ -335,10 +351,12 @@ export function CollectionsView({
           setMetaVersion(v => v + 1);
           entry = statToFsEntry(stat, item.path);
         }
-        onFileSelect(item.root, item.path, entry);
+        if (opts) onFileSelect(item.root, item.path, entry, opts);
+        else onFileSelect(item.root, item.path, entry);
       } catch (error) {
         if (signal.aborted || session.aborted) return;
         if (isAccessDenied(error)) {
+          reportUnavailable(item.root, item.path, true);
           cacheMeta(key, { status: 'denied', size: null, modified: null });
           setMetaVersion(v => v + 1);
           setError('Access denied');
@@ -348,7 +366,7 @@ export function CollectionsView({
         selection.finish(signal);
       }
     },
-    [agent.id, onFileSelect, selection, metaKey],
+    [agent.id, onFileSelect, selection, metaKey, reportUnavailable],
   );
 
   const removeItem = useCallback(
@@ -401,13 +419,6 @@ export function CollectionsView({
       setBusy(false);
     }
   };
-
-  const handleSelectRow = useCallback(
-    (row: FileEntryListRowModel) => {
-      openItem(row.data as CollectionItem);
-    },
-    [openItem],
-  );
 
   const handleOpenInFilesRow = useCallback(
     (row: FileEntryListRowModel) => {
@@ -462,6 +473,15 @@ export function CollectionsView({
       row: FileEntryListRowModel,
       ctx: { copyPath: () => void; copied: boolean; close: () => void },
     ): FileRowMenuAction[] => [
+      ...(!row.entry.denied && !row.unavailable
+        ? previewRowActions(canOpenOther).map(action => ({
+          ...action,
+          onSelect: () => {
+            ctx.close();
+            void openItem(row.data as CollectionItem, { mode: action.id });
+          },
+        }))
+        : []),
       {
         kind: 'button',
         id: 'open-in-files',
@@ -495,33 +515,25 @@ export function CollectionsView({
         },
       },
     ],
-    [busy, handleOpenInFilesRow, handleRemoveRow],
+    [busy, handleOpenInFilesRow, handleRemoveRow, canOpenOther, openItem],
   );
 
-  // ← → flip through collection files (same affordance as Files directory nav).
-  useEffect(() => {
-    if (isMobile || !active || !activeTab || activeTab.agentId !== agent.id) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-        return;
-      }
-      const navigable = listRows.filter((r) => !r.entry.denied && !r.unavailable);
-      const currentKey = `${activeTab.root}::${activeTab.path}`;
-      const idx = navigable.findIndex((r) => {
+  // The workspace owns the only document shortcut listener. The collection
+  // supplies its sorted candidates and keeps its async access checks.
+  useLayoutEffect(() => {
+    if (!onCollectionBrowse || isMobile || !active || !activeTab || activeTab.agentId !== agent.id) return;
+    onCollectionBrowse(step => {
+      const files = listRows.filter(r => !r.entry.denied && !r.unavailable);
+      const index = files.findIndex(r => {
         const item = r.data as CollectionItem;
-        return `${item.root}::${item.path}` === currentKey;
+        return item.root === activeTab.root && item.path === activeTab.path;
       });
-      if (idx === -1) return;
-      const nextIdx = e.key === 'ArrowRight' ? idx + 1 : idx - 1;
-      if (nextIdx < 0 || nextIdx >= navigable.length) return;
-      e.preventDefault();
-      openItem(navigable[nextIdx].data as CollectionItem);
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [isMobile, active, activeTab, agent.id, listRows, openItem]);
+      if (index < 0 || !files[index + step]) return false;
+      void openItem(files[index + step].data as CollectionItem, { mode: 'browse' });
+      return true;
+    });
+    return () => onCollectionBrowse(null);
+  }, [onCollectionBrowse, isMobile, active, activeTab, agent.id, listRows, openItem]);
 
   const actionStyle = isMobile ? { ...styles.btn, ...styles.mobileAction } : styles.btn;
   const nameField = { flex: 1, background: c.bgSubtle, height: toolbarHeight };
@@ -610,7 +622,9 @@ export function CollectionsView({
           onToggleSort={toggleSort}
           showRootColumn
           emptyMessage="Empty — add from Files."
-          onRowClick={(row) => handleSelectRow(row)}
+          dragScope={dragScope}
+          onRowClick={(row, _, keep, side) => void openItem(row.data as CollectionItem,
+            side ? { mode: 'drop', side } : keep ? { mode: 'keep' } : undefined)}
           renderNameHoverActions={renderNameHoverActions}
           getRowMenuActions={getRowMenuActions}
           allowHoverActionsWhenBlocked

@@ -1,11 +1,14 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { c } from '../theme';
+import { keepAliveParkStyle } from './previewKeepAlive';
 
 interface Props {
   splitRatio: number;
   onSplitRatioChange: (ratio: number) => void;
   /** When false, the list panel expands to full width (no preview column). */
   showPreview: boolean;
+  /** Keep the stable viewer host for sandbox frames while the preview is collapsed. */
+  parkPreview?: boolean;
   /** Focus Preview mode: park the left navigator off-flow so preview fills 100%. */
   listCollapsed?: boolean;
   list: ReactNode;
@@ -42,6 +45,7 @@ export function WorkspaceSplit({
   splitRatio,
   onSplitRatioChange,
   showPreview,
+  parkPreview = false,
   listCollapsed = false,
   list,
   preview,
@@ -192,8 +196,13 @@ export function WorkspaceSplit({
           title="Drag to resize"
         />
       )}
-      {showPreview && (
-        <div key="preview" style={styles.previewPanel}>
+      {(showPreview || parkPreview) && (
+        <div
+          key="preview"
+          inert={!showPreview || undefined}
+          aria-hidden={!showPreview || undefined}
+          style={showPreview ? styles.previewPanel : keepAliveParkStyle}
+        >
           {preview}
         </div>
       )}

@@ -1,19 +1,9 @@
-import { useState, useEffect, useRef, useCallback, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { withCsrf } from '../api/client';
-import { fetchWithRetry } from '../api/retry';
-import {
-  useMounted,
-  useFileGate,
-  FileGateError,
-  LargeFileWarning,
-  LoadingOverlay,
-  gateLoadingMessage,
-  previewLoadingMessage,
-  readBodyWithProgress,
-  PREVIEW_SIZE_THRESHOLDS,
-  styles,
-} from './previewShared';
-import { getViewerState, setViewerState } from './previewKeepAlive';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { PREVIEW_SIZE_THRESHOLDS } from '../state/preview/resources';
+import { useFetchBytes, useFileGate } from './useViewerResource';
+import { gateLoadingMessage, previewLoadingMessage, styles } from './previewPresentation';
+import { FileGateError, LargeFileWarning, LoadingOverlay } from './previewShared';
+import { useReading } from '../state/preview/reading';
 import { FileDownloadLink } from './FileDownloadLink';
 
 // Extracted from PreviewPane so the TIFF decoder (UTIF, ~50KB) can be lazy-
@@ -36,8 +26,6 @@ interface Props {
   path: string;
   url: string;
   ext: string;
-  /** Pin state-restore key (see previewKeepAlive). */
-  stateKey?: string;
 }
 
 function clampZoom(z: number): number {
@@ -104,7 +92,10 @@ async function maybeDownscaleBlob(
   } catch {
     return blob;
   }
-  throwIfAborted(signal);
+  if (signal?.aborted) {
+    bitmap.close();
+    throwIfAborted(signal);
+  }
   const { width, height } = bitmap;
   const pixels = width * height;
   const edge = Math.max(width, height);
@@ -144,22 +135,65 @@ async function maybeDownscaleBlob(
   }
 }
 
-export function ImagePreview({ agentId, root, path, url, ext, stateKey }: Props) {
+export function ImagePreview({ agentId, root, path, url, ext }: Props) {
   const gate = useFileGate({ agentId, root, path, threshold: PREVIEW_SIZE_THRESHOLDS.image });
   const fileSize = gate.size;
+  const mayLoad = !gate.sizeUnknown && !gate.error && (!gate.isLarge || gate.bypassed);
+  const {
+    data, mime, loading, retrying, cancel, retry, received, total, slow, error, version,
+  } = useFetchBytes(url, mayLoad, agentId);
+  if (gate.sizeUnknown) {
+    return (
+      <div style={styles.imageViewer}>
+        <LoadingOverlay
+          message={gateLoadingMessage(gate.retrying, gate.slow)}
+          onCancel={gate.cancel}
+        />
+      </div>
+    );
+  }
+  if (gate.error) return <FileGateError message={gate.error} onRetry={gate.retry} />;
+
+  if (gate.isLarge && !gate.bypassed) {
+    return (
+      <LargeFileWarning
+        size={fileSize!}
+        flavor="image"
+        onForceLoad={gate.forceLoad}
+        agentId={agentId}
+        root={root}
+        path={path}
+      />
+    );
+  }
+
+  if (loading) {
+    const title = fileSize
+      ? `Loading image (${(fileSize / (1024 * 1024)).toFixed(1)} MB)`
+      : 'Loading image...';
+    return (
+      <div style={styles.imageViewer}>
+        <LoadingOverlay message={previewLoadingMessage(retrying, title, { received, total: total ?? fileSize }, slow)}
+          onCancel={cancel} />
+      </div>
+    );
+  }
+  if (error || !data) return <FileGateError message={error || 'Missing image data'} onRetry={retry} />;
+  return <ImageViewer key={version} {...{ agentId, root, path, ext, mime, data, retry }} />;
+}
+
+function ImageViewer({
+  agentId, root, path, ext, mime, data, retry,
+}: Omit<Props, 'url'> & { mime: string; data: ArrayBuffer; retry: () => void }) {
   const [objectURL, setObjectURL] = useState<string | null>(null);
-  const [imgLoading, setImgLoading] = useState(false);
-  const [imgRetrying, setImgRetrying] = useState(false);
+  const [imgLoading, setImgLoading] = useState(true);
   const [slowLoading, setSlowLoading] = useState(false);
-  const [received, setReceived] = useState(0);
-  const [total, setTotal] = useState<number | null>(null);
   const [imgError, setImgError] = useState<string | null>(null);
-  const [retryKey, setRetryKey] = useState(0);
-  const savedImage = stateKey ? getViewerState(stateKey) : undefined;
-  const initialImage = savedImage?.kind === 'image' ? savedImage : null;
+  const reading = useReading('image');
+  const [initialImage] = useState(reading.read);
   const [zoom, setZoom] = useState(initialImage?.zoom ?? 1);
   const [rotation, setRotation] = useState(initialImage?.rotation ?? 0);
-  const [pos, setPos] = useState<{ x: number; y: number }>(initialImage?.pos ?? { x: 0, y: 0 });
+  const [pos, setPos] = useState({ x: initialImage?.x ?? 0, y: initialImage?.y ?? 0 });
   const [dragging, setDragging] = useState(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const dragStartRef = useRef<{ x: number; y: number; posX: number; posY: number } | null>(null);
@@ -172,157 +206,76 @@ export function ImagePreview({ agentId, root, path, url, ext, stateKey }: Props)
     midY: number;
   } | null>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const mounted = useMounted();
-  const abortRef = useRef<AbortController | null>(null);
-  const objectURLRef = useRef<string | null>(null);
-  const slowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Refs so onLoad/onError always see the latest in-flight decode flag
-  // without depending on a render-closure that can go stale across retries.
-  const decodingRef = useRef(false);
-  const zoomRef = useRef(initialImage?.zoom ?? 1);
-  const posRef = useRef(initialImage?.pos ?? { x: 0, y: 0 });
-  const rotationRef = useRef(rotation);
-  rotationRef.current = rotation;
+  const zoomRef = useRef(zoom);
+  const posRef = useRef(pos);
+  const imageRef = useRef<HTMLImageElement | null>(null);
+  const width = useRef(initialImage?.width ?? 0);
+  const abort = useRef<AbortController | null>(null);
 
-  // Pin = keep state: persist view transform when this body unmounts
-  // (pinned inactive light types no longer stay in the DOM park).
-  useEffect(() => {
-    if (!stateKey) return;
-    return () => {
-      setViewerState(stateKey, {
-        kind: 'image',
-        zoom: zoomRef.current,
-        rotation: rotationRef.current,
-        pos: posRef.current,
-      });
+  // Translations are screen pixels. Scale them with the untransformed image
+  // width so the same document point stays at the center after a resize.
+  useLayoutEffect(() => {
+    const img = imageRef.current;
+    if (imgLoading || !img || imgError) return;
+    const resize = () => {
+      const nextWidth = img.offsetWidth;
+      if (!nextWidth || width.current === nextWidth) return;
+      const ratio = width.current ? nextWidth / width.current : 1;
+      width.current = nextWidth;
+      const { x, y } = posRef.current;
+      posRef.current = { x: x * ratio, y: y * ratio };
+      setPos(posRef.current);
     };
-  }, [stateKey]);
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(img);
+    return () => observer.disconnect();
+  }, [imgLoading, imgError]);
 
-  const isTiff = ext === 'tiff' || ext === 'tif';
+  useLayoutEffect(() => {
+    if (imgLoading || imgError) return;
+    reading.save({ kind: 'image', zoom, rotation, ...pos, width: width.current });
+  }, [imgLoading, imgError, pos, reading, rotation, zoom]);
 
-  const releaseObjectURL = useCallback(() => {
-    if (objectURLRef.current) {
-      URL.revokeObjectURL(objectURLRef.current);
-      objectURLRef.current = null;
-    }
-    if (mounted.current) {
-      setObjectURL(null);
-    }
-  }, [mounted]);
-
-  const clearSlowTimer = useCallback(() => {
-    if (slowTimerRef.current) {
-      clearTimeout(slowTimerRef.current);
-      slowTimerRef.current = null;
-    }
-  }, []);
-
-  const finishDecodeOk = useCallback(() => {
-    if (!mounted.current || !decodingRef.current) return;
-    decodingRef.current = false;
-    clearSlowTimer();
-    setImgLoading(false);
-    setSlowLoading(false);
-  }, [mounted, clearSlowTimer]);
-
-  const finishDecodeErr = useCallback((message: string) => {
-    if (!mounted.current || !decodingRef.current) return;
-    decodingRef.current = false;
-    clearSlowTimer();
-    setImgLoading(false);
-    setSlowLoading(false);
-    setImgError(message);
-  }, [mounted, clearSlowTimer]);
-
-  const startLoad = useCallback(() => {
-    if (!mounted.current) return;
-
-    abortRef.current?.abort();
-    clearSlowTimer();
-    releaseObjectURL();
-    decodingRef.current = false;
-
-    setImgLoading(true);
-    setImgRetrying(false);
-    setSlowLoading(false);
-    setReceived(0);
-    setTotal(null);
-    setImgError(null);
-
+  useEffect(() => {
     const controller = new AbortController();
-    abortRef.current = controller;
-
-    slowTimerRef.current = setTimeout(() => {
-      if (mounted.current && !controller.signal.aborted) {
-        setSlowLoading(true);
-      }
-    }, 8000);
-
+    const { signal } = controller;
+    let localURL: string | undefined;
+    abort.current = controller;
     void (async () => {
       try {
-        const blob = await fetchWithRetry(url, withCsrf({ signal: controller.signal }), {
-          maxAttempts: 3,
-          // No wall-clock cap: large images on slow storage must be allowed
-          // to finish; hub/agent timeouts bound dead connections.
-          maxDurationMs: null,
-          agentId,
-          consume: async (res) => {
-            const bytes = await readBodyWithProgress(res, (receivedBytes, totalBytes) => {
-              if (mounted.current) {
-                setReceived(receivedBytes);
-                setTotal(totalBytes);
-              }
-            });
-            throwIfAborted(controller.signal);
-            if (isTiff) {
-              return await decodeTiff(bytes, controller.signal);
-            }
-            const mime = res.headers.get('content-type') || '';
-            return new Blob([bytes], { type: mime });
-          },
-          onRetry: () => {
-            if (mounted.current) setImgRetrying(true);
-          },
-        });
-        throwIfAborted(controller.signal);
-        const scaled = await maybeDownscaleBlob(
-          blob,
-          isTiff ? 'png' : ext,
-          controller.signal,
-        );
-        throwIfAborted(controller.signal);
-        if (!mounted.current || controller.signal.aborted) return;
-        const objURL = URL.createObjectURL(scaled);
-        objectURLRef.current = objURL;
-        decodingRef.current = true;
-        setObjectURL(objURL);
-        setImgRetrying(false);
-      } catch (e: unknown) {
-        const err = e as { name?: string; message?: string };
-        if (err?.name === 'AbortError') return;
-        if (!mounted.current) return;
-        decodingRef.current = false;
-        clearSlowTimer();
-        setImgLoading(false);
-        setSlowLoading(false);
-        setImgRetrying(false);
-        setImgError(err?.message || 'Failed to load image');
+        const isTiff = ext === 'tiff' || ext === 'tif';
+        const blob = isTiff
+          ? await decodeTiff(data.slice(0), signal)
+          : new Blob([data], { type: mime });
+        const scaled = await maybeDownscaleBlob(blob, isTiff ? 'png' : ext, signal);
+        if (signal.aborted) return;
+        localURL = URL.createObjectURL(scaled);
+        setObjectURL(localURL);
+      } catch (e) {
+        if (!signal.aborted) {
+          setImgError(e instanceof Error ? e.message : 'Could not decode image');
+          setImgLoading(false);
+        }
       }
     })();
-  }, [mounted, releaseObjectURL, clearSlowTimer, url, isTiff, ext, agentId]);
+    return () => {
+      controller.abort();
+      if (localURL) URL.revokeObjectURL(localURL);
+    };
+  }, [data, ext, mime]);
 
-  const cancelLoad = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    decodingRef.current = false;
-    clearSlowTimer();
-    releaseObjectURL();
-    if (mounted.current) {
-      setImgLoading(false);
-      setSlowLoading(false);
-      setImgError('Cancelled');
-    }
-  }, [mounted, releaseObjectURL, clearSlowTimer]);
+  useEffect(() => {
+    if (!imgLoading) return;
+    const timer = setTimeout(() => setSlowLoading(true), 8000);
+    return () => clearTimeout(timer);
+  }, [imgLoading]);
+
+  const cancelLoad = () => {
+    abort.current?.abort();
+    setImgError('Cancelled');
+    setImgLoading(false);
+  };
 
   const resetView = useCallback(() => {
     zoomRef.current = 1;
@@ -331,31 +284,6 @@ export function ImagePreview({ agentId, root, path, url, ext, stateKey }: Props)
     setRotation(0);
     setPos({ x: 0, y: 0 });
   }, []);
-
-  const handleRetry = useCallback(() => {
-    setImgError(null);
-    resetView();
-    setRetryKey((k) => k + 1);
-    startLoad();
-  }, [startLoad, resetView]);
-
-  // Auto-load once gate allows (size known + not large + not bypassed).
-  useEffect(() => {
-    if (gate.sizeUnknown || gate.error) return;
-    if (gate.isLarge && !gate.bypassed) return;
-    startLoad();
-  }, [gate.sizeUnknown, gate.error, gate.isLarge, gate.bypassed, startLoad]);
-
-  // Cleanup on unmount: abort in-flight fetch + release object URL.
-  useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
-      clearSlowTimer();
-      if (objectURLRef.current) URL.revokeObjectURL(objectURLRef.current);
-      objectURLRef.current = null;
-      decodingRef.current = false;
-    };
-  }, [clearSlowTimer]);
 
   const applyZoomAt = useCallback((nextZoom: number, clientX: number, clientY: number) => {
     const stage = stageRef.current;
@@ -543,31 +471,6 @@ export function ImagePreview({ agentId, root, path, url, ext, stateKey }: Props)
     );
   };
 
-  if (gate.sizeUnknown) {
-    return (
-      <div style={styles.imageViewer}>
-        <LoadingOverlay
-          message={gateLoadingMessage(gate.retrying)}
-          onCancel={gate.cancel}
-        />
-      </div>
-    );
-  }
-  if (gate.error) return <FileGateError message={gate.error} onRetry={gate.retry} />;
-
-  if (gate.isLarge && !gate.bypassed) {
-    return (
-      <LargeFileWarning
-        size={fileSize!}
-        flavor="image"
-        onForceLoad={gate.forceLoad}
-        agentId={agentId}
-        root={root}
-        path={path}
-      />
-    );
-  }
-
   const interactive = !imgLoading && !imgError;
   const canPan = interactive && zoom > 1;
   const cursor = !interactive
@@ -578,14 +481,7 @@ export function ImagePreview({ agentId, root, path, url, ext, stateKey }: Props)
     <div style={styles.imageViewer}>
       {imgLoading && (
         <LoadingOverlay
-          message={previewLoadingMessage(
-            imgRetrying,
-            fileSize
-              ? `Loading image (${(fileSize / (1024 * 1024)).toFixed(1)} MB)`
-              : 'Loading image...',
-            { received, total: total ?? fileSize ?? null },
-            slowLoading,
-          )}
+          message={slowLoading ? 'Still decoding image...' : 'Decoding image...'}
           onCancel={cancelLoad}
         />
       )}
@@ -593,7 +489,7 @@ export function ImagePreview({ agentId, root, path, url, ext, stateKey }: Props)
         <div style={styles.largeImageWarning}>
           <p style={styles.errorText}>{imgError}</p>
           <div style={{ display: 'flex', gap: 12 }}>
-            <button onClick={handleRetry} style={styles.retryBtn}>Retry</button>
+            <button onClick={retry} style={styles.retryBtn}>Retry</button>
             <FileDownloadLink agentId={agentId} root={root} path={path} style={styles.downloadLink} />
           </div>
         </div>
@@ -609,7 +505,7 @@ export function ImagePreview({ agentId, root, path, url, ext, stateKey }: Props)
             onPointerCancel={onPointerUp}
           >
             <img
-              key={retryKey}
+              ref={imageRef}
               src={objectURL || undefined}
               alt={path}
               draggable={false}
@@ -623,8 +519,11 @@ export function ImagePreview({ agentId, root, path, url, ext, stateKey }: Props)
                 userSelect: 'none',
                 pointerEvents: 'none',
               }}
-              onLoad={finishDecodeOk}
-              onError={() => finishDecodeErr('Failed to decode image (data may be corrupt)')}
+              onLoad={() => setImgLoading(false)}
+              onError={() => {
+                setImgLoading(false);
+                setImgError('Failed to decode image (data may be corrupt)');
+              }}
             />
           </div>
           {interactive && (

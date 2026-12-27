@@ -21,6 +21,8 @@ pub struct Session {
     /// Stable for the life of the login. Used for cancel ownership, preview
     /// ownership, and SSE liveness so cookie-id rotation cannot orphan work.
     pub principal_id: String,
+    /// Public partition for sessionStorage. Never accepted as a credential.
+    pub workspace_scope: String,
     /// Synchronizer token for CSRF defense. Sent to the browser as a
     /// non-HttpOnly cookie + login JSON; must be echoed on API requests via
     /// the `X-CSRF-Token` header. Headerless GETs use short-lived access tokens
@@ -118,6 +120,7 @@ impl SessionStore {
         let session = Session {
             session_id: session_id.clone(),
             principal_id,
+            workspace_scope: generate_session_id(),
             csrf_token,
             username: username.to_string(),
             permissions: vec![
@@ -196,6 +199,7 @@ impl SessionStore {
             let new_session = Session {
                 session_id: new_id.clone(),
                 principal_id: current.principal_id.clone(),
+                workspace_scope: current.workspace_scope.clone(),
                 // Keep CSRF across cookie-id rotation so open tabs that already hold
                 // the synchronizer (header / readable cookie) keep working.
                 // GET access tokens are bound to principal_id, not cookie id.
@@ -448,6 +452,7 @@ mod tests {
         Session {
             session_id: session_id.to_string(),
             principal_id: "principal-1".to_string(),
+            workspace_scope: "scope".into(),
             csrf_token: "csrf-old".to_string(),
             username: "admin".to_string(),
             permissions: vec!["view_files".to_string()],
@@ -463,6 +468,10 @@ mod tests {
         let (session, _) = store.create_session("admin", false);
         let sid = session.session_id.clone();
         let principal = session.principal_id.clone();
+        assert_ne!(session.workspace_scope, principal);
+        assert_ne!(session.workspace_scope, sid);
+        assert_ne!(session.workspace_scope, session.csrf_token);
+        assert_ne!(session.workspace_scope, store.create_session("admin", false).0.workspace_scope);
 
         let (refreshed, new_cookie) = store.refresh_session_after_auth(&sid).unwrap();
 
@@ -484,6 +493,7 @@ mod tests {
 
         assert_ne!(rotated.session_id, session_id);
         assert_eq!(rotated.principal_id, "principal-1");
+        assert_eq!(rotated.workspace_scope, "scope");
         // Old id stays resolvable during the grace window (parallel requests / SSE).
         assert!(store.get_session(&session_id).is_some());
         assert_eq!(
@@ -578,6 +588,7 @@ mod tests {
             Session {
                 session_id: session_id.clone(),
                 principal_id: "p".to_string(),
+                workspace_scope: "scope".into(),
                 csrf_token: "csrf-test".to_string(),
                 username: "admin".to_string(),
                 permissions: vec![],
@@ -594,6 +605,7 @@ mod tests {
         let s = Session {
             session_id: "x".to_string(),
             principal_id: "p".to_string(),
+            workspace_scope: "scope".into(),
             csrf_token: "csrf-test".to_string(),
             username: "admin".to_string(),
             permissions: vec![],
@@ -610,6 +622,7 @@ mod tests {
         let s = Session {
             session_id: "x".to_string(),
             principal_id: "p".to_string(),
+            workspace_scope: "scope".into(),
             csrf_token: "csrf-test".to_string(),
             username: "admin".to_string(),
             permissions: vec![],
@@ -650,6 +663,7 @@ mod tests {
             Session {
                 session_id: expired_id.clone(),
                 principal_id: "expired-principal".to_string(),
+                workspace_scope: "scope".into(),
                 csrf_token: "csrf-test".to_string(),
                 username: "admin".to_string(),
                 permissions: vec![],

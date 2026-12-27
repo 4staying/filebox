@@ -12,7 +12,7 @@ import {
   quartoMonarchLanguage,
   quartoLanguageConfiguration,
 } from './quartoLanguage';
-import { extToLang, isTextFile } from '../components/previewShared';
+import { extToLang, isTextFile } from '../components/previewFormats';
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
 

@@ -29,7 +29,7 @@ features:
     link: /features/preview
     linkText: Preview types
   - title: Multi-tab workspace
-    details: Keep reports, figures, code and tables open together. Switch, pin and close previews with familiar tab controls.
+    details: Keep reports, figures, code and tables open together. Drag tabs to reorder them or compare two files side by side.
     link: /features/tabs
     linkText: Using tabs
   - title: Search & collections

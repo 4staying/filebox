@@ -68,14 +68,14 @@ describe('ExplorerView touch & contextual row actions', () => {
     vi.useRealTimers();
   });
 
-  async function mount(opts: { width: number; coarse: boolean }) {
+  async function mount(opts: { width: number; mapping?: string; coarse: boolean }) {
     vi.stubGlobal('innerWidth', opts.width);
     stubCoarsePointer(opts.coarse);
     await act(async () => {
       root.render(
         <ExplorerView
           agentId="agent-1"
-          roots={[{ name: 'demo', enabled: true, path_display: '/srv/demo', pinned_folders: [] }]}
+          roots={[{ name: 'demo', enabled: true, path_display: opts.mapping ?? '/srv/demo', pinned_folders: [] }]}
           active
           currentDir={{ root: 'demo', path: '/' }}
           onNavigateDir={onNavigateDir}
@@ -86,6 +86,15 @@ describe('ExplorerView touch & contextual row actions', () => {
       );
     });
   }
+
+  it('dismisses an open row menu when the root is remapped', async () => {
+    await mount({ width: 390, coarse: true });
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for summary.md"]')!.click());
+    expect(host.querySelector('[role="menu"]')).not.toBeNull();
+    await mount({ width: 390, coarse: true, mapping: '/different' });
+    expect(host.querySelector('[role="menu"]')).toBeNull();
+    expect(onFileSelect).not.toHaveBeenCalled();
+  });
 
   it('replaces cramped mobile inline buttons with a single ⋯ menu button and bottom sheet', async () => {
     await mount({ width: 390, coarse: true });

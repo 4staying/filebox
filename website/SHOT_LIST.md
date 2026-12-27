@@ -25,10 +25,11 @@
 | 11-settings*.png | Settings / Add Root |
 | 12-audit.png | 登录审计 |
 | 13-mobile*.png | 窄屏 |
-| 14-tabs-pdf.png | 多标签：6 个标签，当前 PDF（热图 + QC 表），图标签已固定；视口 1600×1000 |
+| 14-tabs-pdf.png | 打开 6 个标签，当前显示 PDF（热图和 QC 表），视口 1600×1000 |
 | 14b-tabs-code.png / 14c-tabs-image.png | 多标签：切到代码 / 图片标签 |
-| 14d-tabs-context-menu.png | 标签右键菜单（Pin / Close / 左侧 / 右侧 / 全部） |
+| 14d-tabs-context-menu.png | 标签右键菜单，含分栏、移动和批量关闭操作 |
 | 14e-tabs-picker.png | Open previews 跳转列表 |
+| 14f-preview-split.png / 14g-preview-narrow.png | 双栏对照和窄屏标签菜单，由预览浏览器测试生成 |
 | hero-tabs-pdf-{1600,2400}.webp | 首页 hero（桌面，源自 14-tabs-pdf.png） |
 | hero-tabs-pdf-mobile-{800,1200}.webp | 首页 hero（手机：预览区裁切，标签与表格更易读） |
 

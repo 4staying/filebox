@@ -1,59 +1,90 @@
 import type { FsEntry } from '../api/client';
-
-export interface PreviewTab {
-  id: string;
-  agentId: string;
-  root: string;
-  path: string;
-  entry: FsEntry;
-  /** Visible tab title — the file's basename. */
-  title: string;
-  /** Refresh generation — bumped to force the preview body to remount. */
-  rev: number;
-  /**
-   * User opt-in: keep this tab's viewer state when inactive (DOM park for
-   * HTML/PDF/Office; registry restore for light types — see
-   * previewKeepAlive / PreviewWorkspace). Unpinned tabs mount nothing
-   * while inactive and do not retain viewer state.
-   */
-  pinned: boolean;
-}
+import type { ResourceStore } from './preview/resources';
+import type { ReadingStore } from './preview/reading';
 
 export interface TabInput {
   agentId: string;
   root: string;
   path: string;
   entry: FsEntry;
-  /**
-   * Force a remount of the preview body when the file already has a tab
-   * (re-fetch content). Only "explicitly look again" intents set this —
-   * currently the search pane's "Open in preview" action. Plain file-list
-   * clicks keep the old no-refresh semantics so an already-open viewer
-   * (PDF page, image zoom, scroll position) is never reset by a click.
-   */
-  refresh?: boolean;
 }
 
-// Public controls shared by preview hosts. Opening files and invalidating
-// roots belong to the workspace and are deliberately absent here.
-export interface PreviewControls {
+export interface OpenOptions {
+  mode?: 'background' | 'other' | 'keep' | 'browse' | 'drop';
+  side?: 'left' | 'right';
+  line?: number;
+}
+
+export interface PreviewTab extends TabInput {
+  id: string;
+  resourceKey: string;
+  title: string;
+  temporary: boolean;
+  navigation?: { line: number; seq: number };
+}
+
+export interface PreviewGroup {
+  id: string;
   tabs: PreviewTab[];
-  activeTabId: string | null;
-  activeTab: PreviewTab | null;
-  /** Replace the active tab's contents in-place (used by arrow navigation). */
-  replaceActive: (input: TabInput) => void;
-  /** Activate a tab by id. */
-  activate: (tabId: string) => void;
-  /** Bump a tab's refresh generation so its preview body remounts. */
-  refresh: (tabId: string) => void;
-  /** Pin/unpin a tab: pinned tabs keep viewer state when inactive. */
-  togglePin: (tabId: string) => void;
-  /** Close a tab by id; if it was active, activate the nearest neighbor. */
-  close: (tabId: string) => void;
-  /** Close every tab. */
-  closeAll: () => void;
-  /** Close every tab before the referenced tab. */
-  closeLeft: (tabId: string) => void;
-  /** Close every tab after the referenced tab. */
-  closeRight: (tabId: string) => void;
+  selectedTabId: string;
+}
+
+export interface Layout {
+  panes: PreviewGroup[];
+  focusedPaneId: string;
+  ratio: number;
+}
+
+export function selectedTab(layout: Layout) {
+  const pane = layout.panes.find(p => p.id === layout.focusedPaneId);
+  return pane?.tabs.find(t => t.id === pane.selectedTabId);
+}
+
+// A read-only projection and commands with explicit targets. An instance ID
+// remains unique for the entire login, even across Agent switches and reopens.
+export interface PreviewControls extends Layout {
+  resources: ResourceStore;
+  reading: ReadingStore;
+  agentId?: string;
+  registrationId?: string;
+  notice: string | null;
+  dismissNotice: () => void;
+  reportUnavailable: (root: string, path: string, denied: boolean) => void;
+  visible: boolean;
+  narrow: boolean;
+  offline: boolean;
+  canReopen: boolean;
+  temporaryMode: boolean;
+  restoreEnabled: boolean;
+  restoreAvailable: boolean;
+  splitEnabled: boolean;
+  /** Desktop split commands can request more space from the navigator. */
+  canSplit: boolean;
+  splitRequest: number;
+  cacheEnabled: boolean;
+  activate: (id: string) => void;
+  focus: (paneId: string) => void;
+  close: (id: string) => void;
+  refresh: (id: string) => void;
+  keep: (id: string) => void;
+  closeLeft: (id: string) => void;
+  closeRight: (id: string) => void;
+  closeOthers: (id: string) => void;
+  closeAll: (paneId: string) => void;
+  move: (id: string, targetPaneId: string, index?: number) => void;
+  split: (id: string, side: 'left' | 'right') => void;
+  swapPanes: (id: string) => void;
+  copy: (id: string) => void;
+  reopen: () => void;
+  setRatio: (ratio: number) => void;
+  setTemporaryMode: (enabled: boolean) => void;
+  setRestoreEnabled: (enabled: boolean) => void;
+  setSplitEnabled: (enabled: boolean) => void;
+  setCacheEnabled: (enabled: boolean) => void;
+  clearSaved: () => void;
+  collapse: () => void;
+  resume: () => void;
+  browse: (id: string, input: TabInput) => void;
+  navigated: (id: string, seq: number) => void;
+  present: (ids: string[], officeCapable: boolean) => void;
 }

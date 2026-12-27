@@ -14,10 +14,10 @@ function usePanel(): PanelControls {
 
 // Coordinate intents spanning multiple domains. Each domain owns its state,
 // persistence, and effects. Search overlays the active workspace view.
-export function useWorkspaceNavigation(agents: AgentInfo[], isMobile: boolean) {
+export function useWorkspaceNavigation(agents: AgentInfo[], isMobile: boolean, confirmedAgents: AgentInfo[], loggedIn: boolean | null, offline: boolean) {
   const { selectedAgent, setSelectedAgentId, view, setView } = useWorkspaceSelection(agents);
-  const preview = useWorkspacePreview(selectedAgent, view, isMobile);
-  const { closeAll } = preview.tabs;
+  const preview = useWorkspacePreview(selectedAgent, view, isMobile, confirmedAgents, loggedIn, offline);
+  const { collapse } = preview.tabs;
   const position = useBrowsePosition(selectedAgent);
   const { applyNav } = position;
   const drawer = usePanel();
@@ -35,11 +35,10 @@ export function useWorkspaceNavigation(agents: AgentInfo[], isMobile: boolean) {
     selectAgent(id) {
       setSelectedAgentId(id);
       setView('files');
-      closeAll();
       if (isMobile) drawer.close();
     },
     navigate(next) {
-      if (isMobile && next !== view) closeAll();
+      if (isMobile && next !== view) collapse();
       if (next === view) setSameViewTick(n => n + 1);
       setView(next);
       if (isMobile) drawer.close();
@@ -53,13 +52,13 @@ export function useWorkspaceNavigation(agents: AgentInfo[], isMobile: boolean) {
       else panel.show();
       if (isMobile) drawer.close();
     },
-    previewHit(root, path) {
+    previewHit(root, path, line) {
       if (isMobile) panel.close();
       if (view !== 'explorer') setView('files');
       const name = path.split('/').filter(Boolean).pop() ?? path;
       preview.openFile(root, path, {
         name, entry_type: 'file', size: null, modified: null, denied: false,
-      }, { refresh: true });
+      }, { mode: 'keep', line: line ?? undefined });
     },
   };
 
@@ -68,7 +67,7 @@ export function useWorkspaceNavigation(agents: AgentInfo[], isMobile: boolean) {
   const revealFolder = useCallback((root: string, path: string) => {
     if (isMobile) {
       closeSearch();
-      closeAll();
+      collapse();
     }
     if (viewRef.current === 'explorer') {
       // Repeated reveals of the same directory must re-arm the notice.
@@ -77,13 +76,13 @@ export function useWorkspaceNavigation(agents: AgentInfo[], isMobile: boolean) {
       setView('files');
     }
     applyNav(root, path);
-  }, [isMobile, closeSearch, closeAll, setView, applyNav]);
+  }, [isMobile, closeSearch, collapse, setView, applyNav]);
 
   const browser: FolderNavigation = { ...position, revealFolder, explorerLocate };
 
   function openPin(root: string, path: string) {
     if (isMobile) {
-      closeAll();
+      collapse();
       drawer.close();
     }
     setView('files');

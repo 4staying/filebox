@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as api from '../api/client';
 import { rotateSession } from '../state/sessionScope';
-import type { PreviewControls } from '../state/previewTabs';
+import { PreviewController } from '../state/preview/controller';
 import { CollectionsView } from './CollectionsView';
 
 const path = '/recovered.txt';
@@ -18,9 +18,10 @@ const agent = {
 let root: Root;
 let host: HTMLDivElement;
 const select = vi.fn();
-const show = (visible = true) => act(async () => root.render(visible && (
+const reportUnavailable = vi.fn();
+const show = (visible = true, previewVisible = true) => act(async () => root.render(visible && (
   <CollectionsView agent={agent} onFileSelect={select}
-    previewTabs={{ activeTab: null, activeTabId: null } as PreviewControls}
+    previewTabs={{ ...new PreviewController(new AbortController().signal).get(), visible: previewVisible, reportUnavailable }}
     onOpenInFiles={vi.fn()} onRefresh={vi.fn()} />
 )));
 const click = () => act(async () => host.querySelector<HTMLElement>('[title="data/recovered.txt"]')!.click());
@@ -34,6 +35,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400);
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
   select.mockClear();
+  reportUnavailable.mockClear();
   host = document.createElement('div');
   root = createRoot(host);
 });
@@ -143,3 +145,22 @@ it.each(['Access denied: sensitive file', 'permission_denied: Failed to stat fil
     expect(select).toHaveBeenCalledOnce();
   },
 );
+
+
+it('does not reopen a collapsed workspace when the selected row finishes checking', async () => {
+  const probe = vi.spyOn(api, 'fsStat').mockImplementation(() => new Promise(() => {}));
+  await show();
+  await click();
+  expect(probe).toHaveBeenCalledTimes(2);
+  const signal = probe.mock.calls[1][3]!;
+  expect(signal.aborted).toBe(false);
+  await show(true, false);
+  expect(signal.aborted).toBe(true);
+  expect(select).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('reports fresh background refusals to the preview owner (denied=%s)', async denied => {
+  vi.spyOn(api, 'fsStat').mockResolvedValue({ stat: denied ? { ...stat, denied } : null });
+  await show();
+  expect(reportUnavailable).toHaveBeenCalledExactlyOnceWith('data', path, denied);
+});

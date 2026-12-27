@@ -67,14 +67,14 @@ describe('FileBrowser touch & contextual row actions', () => {
     vi.useRealTimers();
   });
 
-  async function mount(opts: { width: number; coarse?: boolean; pinned?: string[]; currentPath?: string }) {
+  async function mount(opts: { width: number; mapping?: string; coarse?: boolean; pinned?: string[]; currentPath?: string }) {
     vi.stubGlobal('innerWidth', opts.width);
     stubCoarsePointer(opts.coarse ?? false);
     await act(async () => {
       root.render(
         <FileBrowser
           agentId="agent-1"
-          roots={[{ name: 'work', enabled: true, path_display: '/srv/work', pinned_folders: opts.pinned ?? [] }]}
+          roots={[{ name: 'work', enabled: true, path_display: opts.mapping ?? '/srv/work', pinned_folders: opts.pinned ?? [] }]}
           selectedRoot="work"
           currentPath={opts.currentPath ?? '/docs'}
           onApplyNav={onApplyNav}
@@ -86,6 +86,32 @@ describe('FileBrowser touch & contextual row actions', () => {
       );
     });
   }
+
+  it('consumes root menu Escape before the preview shortcut runs', async () => {
+    await mount({ width: 1100 });
+    const rootButton = host.querySelector<HTMLButtonElement>('button[title="Root: work"]')!;
+    act(() => rootButton.click());
+    const shortcut = vi.fn();
+    document.addEventListener('keydown', shortcut);
+    try {
+      const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      act(() => { rootButton.dispatchEvent(event); });
+      expect(rootButton.getAttribute('aria-expanded')).toBe('false');
+      expect(event.defaultPrevented).toBe(true);
+      expect(shortcut).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('keydown', shortcut);
+    }
+  });
+
+  it('dismisses an open row menu when the root is remapped', async () => {
+    await mount({ width: 390, coarse: true });
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for analysis.pdf"]')!.click());
+    expect(host.querySelector('[role="menu"]')).not.toBeNull();
+    await mount({ width: 390, coarse: true, mapping: '/different' });
+    expect(host.querySelector('[role="menu"]')).toBeNull();
+    expect(onFileSelect).not.toHaveBeenCalled();
+  });
 
   it('shows a single trailing menu button on mobile and opens file actions without navigating', async () => {
     await mount({ width: 390, coarse: true });

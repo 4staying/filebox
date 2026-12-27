@@ -373,6 +373,7 @@ mod tests {
         };
         for second in 1..=6 { sample(second); }
         let session = crate::auth::Session {
+            workspace_scope: "scope".into(),
             session_id: "cookie".into(), principal_id: "login".into(), username: "user".into(),
             csrf_token: String::new(), permissions: vec![], created_at: 6, expires_at: 600, ttl_secs: 594,
         };

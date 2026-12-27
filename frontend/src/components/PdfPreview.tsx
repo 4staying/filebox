@@ -1,19 +1,15 @@
-import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, type ReactNode } from 'react';
 import { Document, Page, pdfjs } from 'react-pdf';
 
-import { fileRawUrl, friendlyMessage, withCsrf } from '../api/client';
-import { fetchWithRetry } from '../api/retry';
+import { fileRawUrl } from '../api/client';
+import { PDF_ZOOM_OPTIONS, readPdfZoomPref, writePdfZoomPref, type PdfZoomMode } from '../state/preview/pdfZoom';
+import { useReading } from '../state/preview/reading';
 import { c, radius, shadow, font } from '../theme';
 import { FileDownloadLink } from './FileDownloadLink';
-import {
-  LoadingOverlay,
-  LargeFileWarning,
-  useFileGate,
-  FileGateError,
-  PREVIEW_SIZE_THRESHOLDS,
-  previewLoadingMessage,
-  readBodyWithProgress,
-} from './previewShared';
+import { PREVIEW_SIZE_THRESHOLDS } from '../state/preview/resources';
+import { useFileGate, useFetchBytes } from './useViewerResource';
+import { previewLoadingMessage } from './previewPresentation';
+import { LoadingOverlay, LargeFileWarning, FileGateError } from './previewShared';
 
 // Vite bundles the worker with the app via new URL(...). Avoids CDN dep
 // and keeps the install offline-capable.
@@ -45,41 +41,6 @@ interface Props {
 const ESTIMATED_ASPECT = 1.414; // A4 portrait, common default before we know real height
 /** Typical PDF page width in points — used for placeholders in scale mode. */
 const NOMINAL_PAGE_WIDTH_PT = 612;
-
-const PDF_ZOOM_PREF_KEY = 'filebox.pdfZoom';
-
-/** Fit container width, or an absolute pdf.js scale (1 = 100%). */
-type PdfZoomMode = 'fit' | number;
-
-const PDF_ZOOM_OPTIONS: { value: PdfZoomMode; label: string }[] = [
-  { value: 'fit', label: 'Adaptive' },
-  { value: 0.5, label: '50%' },
-  { value: 0.75, label: '75%' },
-  { value: 1, label: '100%' },
-  { value: 1.25, label: '125%' },
-  { value: 1.5, label: '150%' },
-  { value: 2, label: '200%' },
-];
-
-export function readPdfZoomPref(): PdfZoomMode {
-  try {
-    const raw = sessionStorage.getItem(PDF_ZOOM_PREF_KEY);
-    if (raw === 'fit' || raw === null) return 'fit';
-    const n = Number(raw);
-    if (PDF_ZOOM_OPTIONS.some((o) => o.value === n)) return n;
-  } catch {
-    /* ignore */
-  }
-  return 'fit';
-}
-
-export function writePdfZoomPref(mode: PdfZoomMode) {
-  try {
-    sessionStorage.setItem(PDF_ZOOM_PREF_KEY, String(mode));
-  } catch {
-    /* ignore */
-  }
-}
 
 function isPdfContentFailure(message: string): boolean {
   const value = message.toLowerCase();
@@ -126,91 +87,59 @@ export function PdfPreview({
     path,
     threshold: PREVIEW_SIZE_THRESHOLDS.pdf,
   });
-  // Hoisted above all effects: several of them (slow-load timer, and the
-  // render guard below) depend on it. Declaring it lower would hit the
-  // temporal dead zone when the effect dependency arrays evaluate at render.
   const mayLoad = !gate.sizeUnknown && !gate.error && !(gate.isLarge && !gate.bypassed);
   const rawUrl = url ?? fileRawUrl(agentId, root, path);
-  // Fetch the body ourselves (session cookie + CSRF) instead of giving pdf.js
-  // a URL. pdf.js defaults to 64 KiB Range requests; each one is a Hub stat +
-  // Agent open over the WS, which is the same 50KB-then-stall pattern as
-  // images. One sequential GET rides the agent's 512 KiB chunks + content cache.
-  const [pdfData, setPdfData] = useState<ArrayBuffer | null>(null);
-  const [received, setReceived] = useState(0);
-  const [total, setTotal] = useState<number | null>(null);
-  const [fetchRetrying, setFetchRetrying] = useState(false);
+  const { data, error, received, total, retrying, retry, cancel, slow, version } =
+    useFetchBytes(rawUrl, mayLoad, agentId);
+
+  if (gate.sizeUnknown) return <LoadingOverlay message="Checking PDF size..." onCancel={gate.cancel} />;
+  if (gate.error) return <FileGateError message={gate.error} onRetry={onRetry || gate.retry} />;
+  if (gate.isLarge && !gate.bypassed) {
+    return <LargeFileWarning size={gate.size!} flavor="PDF" onForceLoad={gate.forceLoad}
+      agentId={agentId} root={root} path={downloadPath} />;
+  }
+  if (error) return <FileGateError message={error} onRetry={onRetry || retry} />;
+  if (!data) {
+    const title = gate.size
+      ? `Loading PDF (${(gate.size / (1024 * 1024)).toFixed(1)} MB)`
+      : 'Loading PDF...';
+    return <LoadingOverlay message={previewLoadingMessage(retrying, title, { received, total: total ?? gate.size }, slow)}
+      onCancel={cancel} />;
+  }
+
+  // Swap only after a complete new version is published. Keep the previous
+  // document readable during a refresh, even on transient network errors.
+  return (
+    <PdfDocumentViewer key={version} data={data} retry={retry}
+      agentId={agentId} root={root} path={downloadPath} onRetry={onRetry} />
+  );
+}
+
+function PdfDocumentViewer({
+  agentId, root, path: downloadPath, onRetry, data, retry,
+}: Props & { data: ArrayBuffer; retry: () => void }) {
+  const reading = useReading('pdf');
+  const [initial] = useState(reading.read);
   const [numPages, setNumPages] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
   const [forceReconvertOnRetry, setForceReconvertOnRetry] = useState(false);
   const [containerWidth, setContainerWidth] = useState<number>(0);
   const [slowLoad, setSlowLoad] = useState(false);
   const [visiblePages, setVisiblePages] = useState<Set<number>>(new Set());
-  const [fetchNonce, setFetchNonce] = useState(0);
-  const abortRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    if (!mayLoad) {
-      abortRef.current?.abort();
-      abortRef.current = null;
-      setPdfData(null);
-      setReceived(0);
-      setTotal(null);
-      setFetchRetrying(false);
-      return;
-    }
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setError(null);
-    setPdfData(null);
-    setReceived(0);
-    setTotal(gate.size ?? null);
-    setFetchRetrying(false);
-    setNumPages(0);
-    void (async () => {
-      try {
-        const data = await fetchWithRetry(rawUrl, withCsrf({ signal: controller.signal }), {
-          maxAttempts: 3,
-          maxDurationMs: null,
-          agentId,
-          consume: async (res) => readBodyWithProgress(res, (loaded, length) => {
-            if (!controller.signal.aborted) {
-              setReceived(loaded);
-              setTotal(length);
-            }
-          }),
-          onRetry: () => {
-            if (!controller.signal.aborted) setFetchRetrying(true);
-          },
-        });
-        if (controller.signal.aborted) return;
-        // Hand bytes to pdf.js only after the GET has finished (and
-        // Content-Length matched). Partial bodies make xref/parse errors.
-        setPdfData(data);
-        setFetchRetrying(false);
-      } catch (err: unknown) {
-        const e = err as { name?: string };
-        if (controller.signal.aborted || e?.name === 'AbortError') return;
-        setError(friendlyMessage(err));
-        setFetchRetrying(false);
-      }
-    })();
-    return () => {
-      controller.abort();
-      if (abortRef.current === controller) abortRef.current = null;
-    };
-  }, [mayLoad, rawUrl, agentId, fetchNonce, gate.size]);
   // Store per-page aspect ratio (height / width) instead of absolute height
   // so placeholders stay correct when the container resizes (pageWidth
   // changes) — no need to invalidate the cache on resize.
   const [pageAspects, setPageAspects] = useState<Record<number, number>>({});
   // Intrinsic page widths (PDF user units) for accurate scale-mode placeholders.
   const [pageBaseWidths, setPageBaseWidths] = useState<Record<number, number>>({});
-  const [zoomMode, setZoomMode] = useState<PdfZoomMode>(() => readPdfZoomPref());
+  const [zoomMode, setZoomMode] = useState<PdfZoomMode>(() => initial?.zoom ?? readPdfZoomPref());
   const numPagesRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const placeholderRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   const setZoom = useCallback((mode: PdfZoomMode) => {
+    const saved = reading.read();
+    if (saved) reading.save({ ...saved, zoom: mode });
     setZoomMode(mode);
     writePdfZoomPref(mode);
     // Multi-page: while placeholders resize, IntersectionObserver can briefly
@@ -218,14 +147,14 @@ export function PdfPreview({
     // current anchor so zoom does not mount every canvas at once.
     setVisiblePages((prev) => {
       const n = numPagesRef.current;
-      const anchor = prev.size > 0 ? Math.min(...prev) : 1;
+      const anchor = saved?.page ?? (prev.size > 0 ? Math.min(...prev) : 1);
       const next = new Set<number>();
       for (let p = anchor; p <= Math.min(n || anchor + 1, anchor + 2); p++) {
         if (p >= 1) next.add(p);
       }
       return next.size > 0 ? next : new Set([1]);
     });
-  }, []);
+  }, [reading]);
 
   // Responsive page width: measure the *scroll* pane (not the zoom dock).
   // Coalesce to one update per frame and ignore sub-pixel noise so a parent
@@ -248,26 +177,87 @@ export function PdfPreview({
     };
   }, []);
 
-  // Slow-load detection: 8s timer, started only once the gate clears us to
-  // actually load (mayLoad). Without the mayLoad guard the timer would run
-  // while the user is still staring at the LargeFileWarning, expire, and flip
-  // slowLoad=true — so when they finally click "Load anyway" the overlay
-  // would wrongly say "still loading..." even though the fetch just started.
   useEffect(() => {
-    if (!mayLoad) return;
-    if (numPages > 0) {
-      setSlowLoad(false);
-      return;
-    }
+    if (numPages || error) return;
     const t = setTimeout(() => setSlowLoad(true), 8000);
     return () => clearTimeout(t);
-  }, [numPages, mayLoad]);
+  }, [numPages, error]);
 
   // Fit-width (Adaptive): leave a little padding. Scale modes use pdf.js
   // `scale` (1 = 100%) so 100% is true document size, not "100% of pane".
   const fitWidth = containerWidth > 0 ? Math.max(200, containerWidth - 24) : undefined;
   const layoutReady = zoomMode === 'fit' ? fitWidth != null : true;
   const layoutKey = zoomMode === 'fit' ? `fit:${fitWidth ?? 0}` : `scale:${zoomMode}`;
+
+  // The top of the viewport is a document position, independent of zoom,
+  // pane width and the estimated heights of pages rendered much later.
+  const pagesRef = useRef<HTMLDivElement | null>(null);
+  const applied = useRef<{ top: number; left: number } | null>(null);
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll || !numPages || !layoutReady) return;
+    const capture = () => {
+      if (!scroll.clientHeight || !placeholderRefs.current.size) return;
+      if (applied.current?.top === scroll.scrollTop && applied.current?.left === scroll.scrollLeft) return;
+      const top = scroll.getBoundingClientRect().top;
+      // Binary search through the virtual slots, including unrendered pages.
+      let low = 1;
+      let high = numPages;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        const slot = placeholderRefs.current.get(mid);
+        if (!slot) return;
+        if (slot.getBoundingClientRect().bottom <= top) low = mid + 1;
+        else high = mid;
+      }
+      const rect = placeholderRefs.current.get(low)?.getBoundingClientRect();
+      if (!rect?.height) return;
+      return {
+        kind: 'pdf' as const,
+        page: low,
+        zoom: zoomMode,
+        fraction: scroll.scrollTop === 0 ? 0 : (top - rect.top) / rect.height,
+        left: scroll.scrollLeft / Math.max(1, scroll.scrollWidth - scroll.clientWidth),
+      };
+    };
+    const onScroll = () => {
+      const next = capture();
+      if (!next) return;
+      applied.current = { top: scroll.scrollTop, left: scroll.scrollLeft };
+      reading.save(next);
+    };
+    reading.capture(capture);
+    scroll.addEventListener('scroll', onScroll);
+    return () => scroll.removeEventListener('scroll', onScroll);
+  }, [numPages, layoutReady, reading, zoomMode]);
+
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    const pages = pagesRef.current;
+    if (!scroll || !pages || !numPages || !layoutReady) return;
+    const restore = () => {
+      // The browser may update scrollTop before dispatching "scroll". Never
+      // undo this pending input while an earlier page reports its final size.
+      const last = applied.current;
+      if (last && (scroll.scrollTop !== Math.min(last.top, scroll.scrollHeight - scroll.clientHeight)
+        || scroll.scrollLeft !== Math.min(last.left, scroll.scrollWidth - scroll.clientWidth))) return;
+      const anchor = reading.read();
+      if (!anchor) return;
+      const rect = placeholderRefs.current.get(anchor.page)?.getBoundingClientRect();
+      if (!rect?.height || !scroll.clientHeight) return;
+      const pageTop = scroll.scrollTop + rect.top - scroll.getBoundingClientRect().top;
+      scroll.scrollTop = anchor.page === 1 && anchor.fraction === 0
+        ? 0 : pageTop + anchor.fraction * rect.height;
+      scroll.scrollLeft = anchor.left * Math.max(0, scroll.scrollWidth - scroll.clientWidth);
+      // Ignore the deferred scroll event from this correction. A user
+      // movement to any other coordinate immediately takes ownership.
+      applied.current = { top: scroll.scrollTop, left: scroll.scrollLeft };
+    };
+    restore();
+    const observer = new ResizeObserver(restore);
+    observer.observe(pages);
+    return () => observer.disconnect();
+  }, [layoutKey, layoutReady, numPages, reading, pageAspects, pageBaseWidths]);
 
   // Virtualization: track which page placeholders are inside the viewport
   // (plus a generous rootMargin buffer) and only mount real <Page> for those.
@@ -322,9 +312,11 @@ export function PdfPreview({
     setNumPages(n);
     setError(null);
     setForceReconvertOnRetry(false);
-    // First page always rendered initially (covers the "open at top" case).
-    // The observer will add more as the user scrolls.
-    setVisiblePages(new Set([1]));
+    const page = Math.min(n, initial?.page ?? 1);
+    if (!initial || page !== initial.page) {
+      reading.save({ kind: 'pdf', zoom: zoomMode, page, fraction: 0, left: 0 });
+    }
+    setVisiblePages(new Set([page]));
     setPageAspects({});
     setPageBaseWidths({});
   };
@@ -380,29 +372,6 @@ export function PdfPreview({
     );
   };
 
-  const retryLoad = useCallback(() => {
-    abortRef.current?.abort();
-    setError(null);
-    numPagesRef.current = 0;
-    setNumPages(0);
-    setPdfData(null);
-    setForceReconvertOnRetry(false);
-    setFetchNonce((n) => n + 1);
-  }, []);
-
-  const cancelFetch = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setPdfData(null);
-    setError('Cancelled');
-    setFetchRetrying(false);
-  }, []);
-
-  // Document is mounted only when mayLoad (declared above the effects) is
-  // true: either the file is under threshold, or the user clicked "Load
-  // anyway". Mounting it earlier would make react-pdf start fetching/parsing
-  // immediately, which is exactly what the gate exists to prevent.
-
   const widestLayout = useMemo(() => {
     if (zoomMode === 'fit') return fitWidth ?? 0;
     let maxBase = NOMINAL_PAGE_WIDTH_PT;
@@ -418,47 +387,11 @@ export function PdfPreview({
     // Shell owns the zoom dock; only the inner pane scrolls — so the toolbar
     // never rides along with page content at 150%/200%.
     <div style={styles.shell}>
-      <div ref={scrollRef} style={styles.scroll}>
-        {gate.sizeUnknown && (
-          <LoadingOverlay
-            message="Checking PDF size..."
-            onCancel={gate.cancel}
-          />
-        )}
-
-        {gate.error && (
-          <FileGateError message={gate.error} onRetry={onRetry || gate.retry} />
-        )}
-
-        {gate.isLarge && !gate.bypassed && (
-          <LargeFileWarning
-            size={gate.size!}
-            flavor="PDF"
-            onForceLoad={gate.forceLoad}
-            agentId={agentId}
-            root={root}
-            path={path}
-          />
-        )}
-
-        {mayLoad && !error && (!pdfData || numPages === 0) && (
-          <LoadingOverlay
-            message={
-              !pdfData
-                ? previewLoadingMessage(
-                    fetchRetrying,
-                    gate.size
-                      ? `Loading PDF (${(gate.size / (1024 * 1024)).toFixed(1)} MB)`
-                      : 'Loading PDF...',
-                    { received, total: total ?? gate.size ?? null },
-                    slowLoad,
-                  )
-                : slowLoad
-                  ? 'Download finished, still opening PDF...'
-                  : 'Download finished, opening PDF...'
-            }
-            onCancel={!pdfData ? cancelFetch : undefined}
-          />
+      <div ref={scrollRef} data-pdf-scroll style={styles.scroll}>
+        {!error && !numPages && (
+          <LoadingOverlay message={slowLoad
+            ? 'Download finished, still opening PDF...'
+            : 'Download finished, opening PDF...'} />
         )}
 
         {error && (
@@ -471,7 +404,7 @@ export function PdfPreview({
                   if (onRetry) {
                     onRetry({ forceReconvert: forceReconvertOnRetry });
                   } else {
-                    retryLoad();
+                    retry();
                   }
                 }}
                 style={styles.retryBtn}
@@ -488,13 +421,14 @@ export function PdfPreview({
           </div>
         )}
 
-        {mayLoad && pdfData && !error && (
+        {!error && (
           <CompletePdfDocument
-            data={pdfData}
+            data={data}
             onLoadSuccess={onLoadSuccess}
             onLoadError={onLoadError}
           >
             <div
+              ref={pagesRef}
               style={{
                 ...styles.pagesColumn,
                 alignItems: wideOverflow ? 'flex-start' : 'center',
@@ -503,8 +437,8 @@ export function PdfPreview({
                 // Hide until the document reports page count. Use opacity,
                 // NEVER visibility:visible — a child with visibility:visible
                 // punches through an ancestor's visibility:hidden, which is
-                // how pinned inactive PDF panes used to paint over the
-                // active tab (see pinnedPaneHiddenStyle in previewShared).
+                // how inactive PDF panes used to paint over the active
+                // tab (see keepAliveParkStyle in previewKeepAlive).
                 opacity: numPages > 0 ? 1 : 0,
               }}
             >
@@ -574,6 +508,11 @@ export function PdfPreview({
 
       {numPages > 0 && (
         <div style={styles.zoomBar} role="toolbar" aria-label="PDF zoom">
+          {initial && initial.page > numPages && (
+            <span role="status" style={{ fontSize: 11, color: c.textSecondary }}>
+              This document now ends at page {numPages}.
+            </span>
+          )}
           <div style={styles.zoomChips}>
             {PDF_ZOOM_OPTIONS.map((opt) => {
               const active = opt.value === zoomMode;
@@ -652,6 +591,7 @@ const styles: Record<string, React.CSSProperties> = {
     // user interaction. `stable` keeps the gutter constant so the width is
     // invariant to overflow state, breaking the feedback loop.
     scrollbarGutter: 'stable',
+    overflowAnchor: 'none',
   },
   pagesColumn: {
     display: 'flex',

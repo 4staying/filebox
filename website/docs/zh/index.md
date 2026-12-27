@@ -29,7 +29,7 @@ features:
     link: /zh/features/preview
     linkText: 预览类型
   - title: 多标签工作区
-    details: 同时打开报告、图、代码与表格，使用熟悉的标签操作切换、固定和关闭预览。
+    details: 同时打开报告、图片、代码和表格，拖动标签调整顺序，或将两个文件分栏对照。
     link: /zh/features/tabs
     linkText: 多标签用法
   - title: 搜索与合集

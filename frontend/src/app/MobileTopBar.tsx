@@ -47,6 +47,7 @@ export function MobileTopBar({ selectedAgent, view, onBack, onMenu, onSearch, on
       {onBack && (
         <button
           type="button"
+          data-preview-back
           onClick={onBack}
           style={styles.backBtn}
           title={

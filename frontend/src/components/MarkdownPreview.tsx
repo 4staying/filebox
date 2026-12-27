@@ -1,19 +1,11 @@
-import { useEffect, useRef } from 'react';
+import { memo, useLayoutEffect, useRef } from 'react';
 import { MarkdownContent } from './MarkdownContent';
 
-import {
-  useFetchText,
-  useFileGate,
-  FileGateError,
-  LargeFileWarning,
-  PREVIEW_SIZE_THRESHOLDS,
-  CopyButton,
-  LoadingOverlay,
-  gateLoadingMessage,
-  previewLoadingMessage,
-  styles,
-} from './previewShared';
-import { getViewerState, setViewerState } from './previewKeepAlive';
+import { PREVIEW_SIZE_THRESHOLDS } from '../state/preview/resources';
+import { useFetchText, useFileGate } from './useViewerResource';
+import { gateLoadingMessage, previewLoadingMessage, styles } from './previewPresentation';
+import { FileGateError, LargeFileWarning, CopyButton, LoadingOverlay } from './previewShared';
+import { useReading } from '../state/preview/reading';
 import { FileDownloadLink } from './FileDownloadLink';
 
 interface Props {
@@ -21,40 +13,17 @@ interface Props {
   agentId: string;
   root: string;
   path: string;
-  /** Pin state-restore key (see previewKeepAlive). */
-  stateKey?: string;
 }
 
-export function MarkdownPreview({ url, agentId, root, path, stateKey }: Props) {
+export function MarkdownPreview({ url, agentId, root, path }: Props) {
   const gate = useFileGate({ agentId, root, path, threshold: PREVIEW_SIZE_THRESHOLDS.markdown });
   const canLoad = !gate.sizeUnknown && !gate.error && (!gate.isLarge || gate.bypassed);
   const { text, error, loading, retrying, cancel, retry, received, total, slow } = useFetchText(url, canLoad, agentId);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-
-  // Pin = keep state: restore scroll after content mounts; save on unmount.
-  useEffect(() => {
-    if (!stateKey || !text) return;
-    const el = scrollRef.current;
-    if (!el) return;
-    const saved = getViewerState(stateKey);
-    if (saved?.kind === 'scroll') {
-      el.scrollTop = saved.scrollTop;
-      if (saved.scrollLeft != null) el.scrollLeft = saved.scrollLeft;
-    }
-    return () => {
-      setViewerState(stateKey, {
-        kind: 'scroll',
-        scrollTop: el.scrollTop,
-        scrollLeft: el.scrollLeft,
-      });
-    };
-  }, [stateKey, text]);
-
   if (gate.sizeUnknown) {
     return (
       <div style={styles.container}>
         <LoadingOverlay
-          message={gateLoadingMessage(gate.retrying)}
+          message={gateLoadingMessage(gate.retrying, gate.slow)}
           onCancel={gate.cancel}
         />
       </div>
@@ -95,19 +64,80 @@ export function MarkdownPreview({ url, agentId, root, path, stateKey }: Props) {
     );
   }
 
-  const raw = text!;
+  return <MarkdownDocument raw={text!} />;
+}
+
+const MarkdownDocument = memo(function MarkdownDocument({ raw }: { raw: string }) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const reading = useReading('markdown');
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const content = contentRef.current;
+    if (!el || !content) return;
+    const blocks = content.children;
+    let appliedTop: number | undefined;
+    let appliedLeft: number | undefined;
+    const capture = () => {
+      if (!el.isConnected || (el.scrollTop === appliedTop && el.scrollLeft === appliedLeft)) return;
+      const position = { kind: 'markdown' as const, top: el.scrollTop, left: el.scrollLeft };
+      if (position.top === 0 || !blocks.length) return position;
+      const top = el.getBoundingClientRect().top;
+      let lo = 0;
+      let hi = blocks.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (blocks[mid].getBoundingClientRect().bottom <= top) lo = mid + 1;
+        else hi = mid;
+      }
+      const rect = blocks[lo].getBoundingClientRect();
+      return rect.height ? { ...position, block: lo, offset: top - rect.top } : position;
+    };
+    const restore = () => {
+      if (appliedTop != null && el.scrollTop !== Math.min(appliedTop, el.scrollHeight - el.clientHeight)) return;
+      const saved = reading.read();
+      if (!saved) return;
+      const rect = saved.block != null && blocks[saved.block]?.getBoundingClientRect();
+      el.scrollTop = rect && rect.height && saved.offset != null
+        ? el.scrollTop + rect.top - el.getBoundingClientRect().top + saved.offset
+        : saved.top;
+      el.scrollLeft = saved.left;
+      appliedTop = el.scrollTop;
+      appliedLeft = el.scrollLeft;
+    };
+    const onScroll = () => {
+      const position = capture();
+      if (!position) return;
+      appliedTop = el.scrollTop;
+      appliedLeft = el.scrollLeft;
+      reading.save(position);
+    };
+    reading.capture(capture);
+    restore();
+    el.addEventListener('scroll', onScroll);
+    // Late image loads, fonts and pane resizes move the block without a
+    // user scroll. Reapply the latest anchor, never a stale mount snapshot.
+    const observer = new ResizeObserver(restore);
+    observer.observe(content);
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      observer.disconnect();
+    };
+  }, [raw, reading]);
+
   const isTruncated = raw.length > 500000;
   const displayText = isTruncated ? raw.slice(0, 500000) + '\n\n---\n*File truncated*' : raw;
 
   return (
-    <div ref={scrollRef} style={styles.markdownContainer}>
+    <div ref={scrollRef} style={{ ...styles.markdownContainer, overflowAnchor: 'none' }}>
       <div style={styles.codeToolbar}>
         <span style={styles.metaInfo}>{raw.length.toLocaleString()} chars{isTruncated ? ' (truncated)' : ''}</span>
         <CopyButton text={raw} />
       </div>
-      <div className="markdown" style={{ ...styles.markdown, marginTop: 0 }}>
+      <div ref={contentRef} className="markdown" style={{ ...styles.markdown, marginTop: 0 }}>
         <MarkdownContent text={displayText} />
       </div>
     </div>
   );
-}
+});

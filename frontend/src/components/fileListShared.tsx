@@ -624,7 +624,9 @@ export function useFileListLayout(
   const bodyHeight = headerInsidePanel
     ? Math.max(0, listHeight - FILE_LIST_COL_HEADER_HEIGHT)
     : Math.max(0, listHeight);
-  const hoverNamePad = fileListHoverNamePad(opts.extraHoverActions);
+  // In a split workspace the name column can be narrower than the actions.
+  // A zero inset puts them in the metadata area instead of over the filename.
+  const hoverNamePad = layoutWidth > 0 && layoutWidth < 460 ? 0 : fileListHoverNamePad(opts.extraHoverActions);
 
   return {
     gridTemplateColumns,

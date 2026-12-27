@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
-import { currentSession } from './sessionScope';
+import { currentSession, workspaceScopes } from './sessionScope';
 import * as api from '../api/client';
 import { syncAgentOnlineStatus } from './agentReconnect';
 
@@ -65,7 +65,8 @@ export function useHealth(enabled: boolean, intervalMs = 5000) {
         setAgents(agentData);
       }
       if (!dirty.current) {
-        setConfirmedAgents(previous => JSON.stringify(previous) === agentKey ? previous : agentData);
+        setConfirmedAgents(previous => JSON.stringify(previous) === agentKey &&
+          workspaceScopes.get(previous) === workspaceScopes.get(agentData) ? previous : agentData);
       }
       const healthKey = JSON.stringify(healthData);
       if (healthKey !== prevHealthRef.current) {

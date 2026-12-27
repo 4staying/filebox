@@ -4,7 +4,7 @@ import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { remarkMathCompat } from '../lib/remarkMathCompat';
 import { c } from '../theme';
-import { styles } from './previewShared';
+import { styles } from './previewPresentation';
 
 export function MarkdownContent({ text }: { text: string }) {
   return (

@@ -1,18 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 
-import {
-  useFetchText,
-  useFileGate,
-  FileGateError,
-  LargeFileWarning,
-  PREVIEW_SIZE_THRESHOLDS,
-  CopyButton,
-  LoadingOverlay,
-  gateLoadingMessage,
-  previewLoadingMessage,
-  styles,
-} from './previewShared';
-import { getViewerState, setViewerState } from './previewKeepAlive';
+import { PREVIEW_SIZE_THRESHOLDS } from '../state/preview/resources';
+import { useFetchText, useFileGate } from './useViewerResource';
+import { gateLoadingMessage, previewLoadingMessage, styles } from './previewPresentation';
+import { FileGateError, LargeFileWarning, CopyButton, LoadingOverlay } from './previewShared';
+import { useReading } from '../state/preview/reading';
 import { FileDownloadLink } from './FileDownloadLink';
 import {
   CSV_PREVIEW_ROWS,
@@ -29,11 +21,9 @@ interface Props {
   downloadPath?: string;
   agentId: string;
   root: string;
-  /** Pin state-restore key (see previewKeepAlive). */
-  stateKey?: string;
 }
 
-export function CsvPreview({ url, ext, agentId, root, path, downloadPath = path, stateKey }: Props) {
+export function CsvPreview({ url, ext, agentId, root, path, downloadPath = path }: Props) {
   const gate = useFileGate({ agentId, root, path, threshold: PREVIEW_SIZE_THRESHOLDS.csv });
   const isTooLarge = gate.size !== null && gate.size > CSV_PREVIEW_MAX_BYTES;
   const canLoad = !gate.sizeUnknown
@@ -41,37 +31,11 @@ export function CsvPreview({ url, ext, agentId, root, path, downloadPath = path,
     && !isTooLarge
     && (!gate.isLarge || gate.bypassed);
   const { text, error, loading, retrying, cancel, retry, received, total, slow } = useFetchText(url, canLoad, agentId);
-  const savedCsv = stateKey ? getViewerState(stateKey) : undefined;
-  const [view, setView] = useState<'table' | 'raw'>(
-    savedCsv?.kind === 'csv' ? savedCsv.view : 'table',
-  );
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const viewRef = useRef(view);
-  viewRef.current = view;
-
-  // Pin = keep state: restore scroll/view after content mounts; save on unmount.
-  useEffect(() => {
-    if (!stateKey || !text) return;
-    const el = scrollRef.current;
-    if (!el) return;
-    const saved = getViewerState(stateKey);
-    if (saved?.kind === 'csv') {
-      el.scrollTop = saved.scrollTop;
-    }
-    return () => {
-      setViewerState(stateKey, {
-        kind: 'csv',
-        scrollTop: el.scrollTop,
-        view: viewRef.current,
-      });
-    };
-  }, [stateKey, text]);
-
   if (gate.sizeUnknown) {
     return (
       <div style={styles.container}>
         <LoadingOverlay
-          message={gateLoadingMessage(gate.retrying)}
+          message={gateLoadingMessage(gate.retrying, gate.slow)}
           onCancel={gate.cancel}
         />
       </div>
@@ -139,7 +103,53 @@ export function CsvPreview({ url, ext, agentId, root, path, downloadPath = path,
     );
   }
 
-  const raw = text!;
+  return <CsvDocument raw={text!} ext={ext} />;
+}
+
+const CsvDocument = memo(function CsvDocument({ raw, ext }: { raw: string; ext: string }) {
+  const reading = useReading('csv');
+  const [view, setView] = useState<'table' | 'raw'>(() => reading.read()?.view ?? 'table');
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const tableRef = useRef<HTMLDivElement | null>(null);
+  const rawRef = useRef<HTMLPreElement | null>(null);
+
+  useLayoutEffect(() => {
+    const outer = scrollRef.current;
+    const inner = view === 'table' ? tableRef.current : rawRef.current;
+    if (!outer || !inner) return;
+    const saved = reading.read();
+    const row = inner.querySelector('tbody tr');
+    const capture = () => {
+      if (!outer.isConnected || !inner.isConnected) return;
+      const rowHeight = row?.getBoundingClientRect().height;
+      return {
+        ...reading.read(),
+        kind: 'csv' as const, view,
+        outer: { top: outer.scrollTop, left: outer.scrollLeft },
+        [view]: { top: inner.scrollTop, left: inner.scrollLeft },
+        ...(rowHeight ? { record: Math.floor((outer.scrollTop + inner.scrollTop) / rowHeight) } : {}),
+      };
+    };
+    const save = () => {
+      const position = capture();
+      if (position) reading.save(position);
+    };
+    if (saved) {
+      outer.scrollTop = saved.view === view ? saved.outer.top : 0;
+      outer.scrollLeft = saved.view === view ? saved.outer.left : 0;
+      inner.scrollTop = saved[view]?.top ?? 0;
+      inner.scrollLeft = saved[view]?.left ?? 0;
+    }
+    reading.capture(capture);
+    save();
+    outer.addEventListener('scroll', save);
+    inner.addEventListener('scroll', save);
+    return () => {
+      outer.removeEventListener('scroll', save);
+      inner.removeEventListener('scroll', save);
+    };
+  }, [view, raw, reading]);
+
   const defaultDelim = ext === 'tsv' ? '\t' : ',';
   const delim = detectCsvDelimiter(raw, defaultDelim);
   const delimLabel = delim === '\t' ? 'tab' : delim;
@@ -151,7 +161,7 @@ export function CsvPreview({ url, ext, agentId, root, path, downloadPath = path,
   const maxCols = rows.reduce((m, r) => Math.max(m, r.length), 0);
 
   return (
-    <div ref={scrollRef} style={styles.codeContainer}>
+    <div ref={scrollRef} style={{ ...styles.codeContainer, display: 'flex', flexDirection: 'column' }}>
       <div style={styles.codeToolbar}>
         <span style={styles.metaInfo}>
           {parsed.totalRecords.toLocaleString()} rows{isTruncated ? ` (showing first ${CSV_PREVIEW_ROWS})` : ''}, delim: {delimLabel}
@@ -168,14 +178,14 @@ export function CsvPreview({ url, ext, agentId, root, path, downloadPath = path,
         </div>
       </div>
       {view === 'raw' ? (
-        <pre style={{
+        <pre ref={rawRef} style={{
           ...styles.code,
           whiteSpace: 'pre',
           wordBreak: 'normal',
           overflow: 'auto',
         }}>{parsed.rawRecords.join('\n')}{isTruncated ? '\n\n... (truncated)' : ''}</pre>
       ) : (
-        <div style={styles.csvTableWrap}>
+        <div ref={tableRef} style={styles.csvTableWrap}>
           <table style={styles.csvTable}>
             {header.length > 0 && (
               <thead>
@@ -200,4 +210,4 @@ export function CsvPreview({ url, ext, agentId, root, path, downloadPath = path,
       )}
     </div>
   );
-}
+});

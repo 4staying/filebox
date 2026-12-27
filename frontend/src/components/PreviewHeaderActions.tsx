@@ -18,7 +18,7 @@ interface Props {
 
 // ── Preview header actions ───────────────────────────────────────────────
 // Compact tactile ghost icon buttons shared by the desktop tabbed header
-// (PreviewWorkspace) and the mobile single-tab header (MobilePreview).
+// and the mobile preview header.
 export const PreviewHeaderActions = memo(function PreviewHeaderActions({
   agentId, tab, roots, onRefresh, onAddToCollection, collectionPickerOpen = false,
 }: Props) {

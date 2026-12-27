@@ -1,5 +1,5 @@
 import type { AgentInfo, FsEntry } from '../api/client';
-import type { PreviewControls } from '../state/previewTabs';
+import type { PreviewControls, OpenOptions } from '../state/previewTabs';
 import type { View } from './views';
 
 // Public navigation contracts. Components receive the capabilities they use,
@@ -25,7 +25,7 @@ export interface FolderNavigation {
 export interface WorkspacePreview {
   tabs: PreviewControls;
   showMobilePreview: boolean;
-  openFile: (root: string, path: string, entry: FsEntry, opts?: { refresh?: boolean }) => void;
+  openFile: (root: string, path: string, entry: FsEntry, opts?: OpenOptions) => void;
 }
 
 export interface PanelControls {
@@ -36,5 +36,5 @@ export interface PanelControls {
 
 export interface SearchControls extends PanelControls {
   toggle: () => void;
-  previewHit: (root: string, path: string) => void;
+  previewHit: (root: string, path: string, line?: number | null) => void;
 }

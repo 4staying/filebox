@@ -56,6 +56,10 @@ export function IconScrollBottom({ style }: SvgProps) {
   return <Svg style={style}><path d="M8 2v8M4.5 7 8 10.5 11.5 7M3 13.5h10" /></Svg>;
 }
 
+export function IconSplitView({ style }: SvgProps) {
+  return <Svg style={style}><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" /><path d="M8 3v10" /></Svg>;
+}
+
 export function IconExpand({ style }: SvgProps) {
   return <Svg style={style}><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" /></Svg>;
 }
