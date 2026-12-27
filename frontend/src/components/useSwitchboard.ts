@@ -16,8 +16,9 @@ function sample(board: api.SwitchboardState, previous?: Sample): Sample {
   const rates: Sample['rates'] = new Map();
   if (previous && time - previous.time >= 500) {
     const seconds = (time - previous.time) / 1000;
+    const last = new Map(previous.board.outlets.map(item => [item.port, item]));
     for (const outlet of board.outlets) {
-      const before = previous.board.outlets.find(item => item.port === outlet.port);
+      const before = last.get(outlet.port);
       if (before) rates.set(outlet.port, {
         up: Math.max(0, Math.round((outlet.bytes_up - before.bytes_up) / seconds)),
         down: Math.max(0, Math.round((outlet.bytes_down - before.bytes_down) / seconds)),

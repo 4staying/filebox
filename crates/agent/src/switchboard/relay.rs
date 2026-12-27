@@ -3,7 +3,7 @@ use std::sync::{Arc, atomic::{AtomicU64, AtomicU8, Ordering::Relaxed}};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinSet;
 
 use filebox_protocol::switchboard::OutletStatus;
@@ -53,13 +53,24 @@ impl Counters {
     }
 }
 
+pub(super) type Replacement = (TcpListener, oneshot::Sender<()>);
+
 pub(super) async fn serve(
-    listener: TcpListener, route: watch::Receiver<Option<Arc<Target>>>,
+    mut listener: TcpListener, mut replacements: mpsc::Receiver<Replacement>,
+    route: watch::Receiver<Option<Arc<Target>>>,
     stats: Arc<Counters>, slots: Arc<Semaphore>,
 ) {
     let mut sessions = JoinSet::new();
     loop {
         let mut client = tokio::select! {
+            // Keep the session set alive. Acknowledge only after dropping
+            // the old listening socket, so its port can be reused immediately.
+            replacement = replacements.recv() => {
+                let Some((socket, applied)) = replacement else { break; };
+                listener = socket;
+                let _ = applied.send(());
+                continue;
+            }
             Some(_) = sessions.join_next() => continue,
             result = listener.accept() => match result {
                 Ok((client, _)) => client,

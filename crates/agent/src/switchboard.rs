@@ -1,15 +1,16 @@
 //! Fixed loopback sockets belong to the Agent, independent of the Hub session.
 //! A bounded worker serializes edits and persists them off the WS reader.
+use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use filebox_protocol::message::AgentMessage;
-use filebox_protocol::switchboard::{SwitchboardAction, SwitchboardState, SwitchboardUpdate, MAX_OUTLETS};
+use filebox_protocol::switchboard::{SwitchboardAction, SwitchboardState, SwitchboardUpdate};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, watch, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinHandle;
 
 use crate::trusted_ports::TrustedPorts;
@@ -69,11 +70,16 @@ struct Saved {
     outlets: Vec<Wire>,
 }
 
+struct Listener {
+    task: JoinHandle<()>,
+    replacements: mpsc::Sender<relay::Replacement>,
+}
+
 struct Outlet {
     port: u16,
     route: watch::Sender<Option<Arc<Target>>>,
     stats: Arc<Counters>,
-    listener: Option<JoinHandle<()>>,
+    listener: Option<Listener>,
     error: Option<String>,
 }
 
@@ -89,17 +95,29 @@ impl Outlet {
         Wire { port: self.port, target: self.route.borrow().as_ref().map(|t| t.port) }
     }
 
-    fn listen(&mut self, socket: TcpListener, slots: Arc<Semaphore>) {
+    async fn listen(&mut self, socket: TcpListener, slots: Arc<Semaphore>) {
         self.error = None;
-        self.listener = Some(tokio::spawn(relay::serve(
-            socket, self.route.subscribe(), self.stats.clone(), slots,
-        )));
+        if let Some(listener) = &self.listener {
+            if let Ok(permit) = listener.replacements.reserve().await {
+                let (ack, applied) = oneshot::channel();
+                permit.send((socket, ack));
+                if applied.await.is_err() {
+                    self.error = Some("Listener stopped. Retrying…".into());
+                }
+                return;
+            }
+        }
+        let (replacements, rx) = mpsc::channel(1);
+        let task = tokio::spawn(relay::serve(
+            socket, rx, self.route.subscribe(), self.stats.clone(), slots,
+        ));
+        self.listener = Some(Listener { task, replacements });
     }
 }
 
 impl Drop for Outlet {
     fn drop(&mut self) {
-        if let Some(task) = &self.listener { task.abort(); }
+        if let Some(listener) = &self.listener { listener.task.abort(); }
     }
 }
 
@@ -118,9 +136,9 @@ impl Board {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
             Err(e) => return Err(format!("Cannot load switchboard.json: {e}")),
         };
-        if saved.outlets.len() > MAX_OUTLETS || saved.outlets.iter().enumerate().any(|(i, w)| {
-            w.port == 0 || w.target == Some(0) || saved.outlets[..i].iter().any(|o| o.port == w.port)
-                || saved.outlets.iter().any(|o| Some(o.port) == w.target)
+        let ports: HashSet<_> = saved.outlets.iter().map(|wire| wire.port).collect();
+        if ports.len() != saved.outlets.len() || ports.contains(&0) || saved.outlets.iter().any(|w| {
+            w.target.is_some_and(|port| port == 0 || ports.contains(&port))
         }) {
             return Err("Invalid outlets in switchboard.json".into());
         }
@@ -136,9 +154,9 @@ impl Board {
     // Agent-local Web policy before even attempting to bind a saved socket.
     async fn restore(&mut self, forwards: &[u16]) {
         for outlet in &mut self.outlets {
-            if outlet.listener.as_ref().is_some_and(|task| !task.is_finished()) { continue; }
+            if outlet.listener.as_ref().is_some_and(|listener| !listener.task.is_finished()) { continue; }
             match bind(outlet.port, &self.trusted, forwards).await {
-                Ok(socket) => outlet.listen(socket, self.slots.clone()),
+                Ok(socket) => outlet.listen(socket, self.slots.clone()).await,
                 Err(error) => {
                     if outlet.error.as_ref() != Some(&error) {
                         tracing::warn!(%error, "Switchboard outlet unavailable");
@@ -192,23 +210,34 @@ impl Board {
         let find = |port| self.outlets.iter().position(|o| o.port == port).ok_or("Outlet no longer exists.");
         match action {
             Reserve { port, target } => {
-                if wires.len() >= MAX_OUTLETS { return Err("All three outlets are in use.".into()); }
-                let socket = self.reserve(port, target, forwards).await?;
+                let socket = self.reserve(port, target, forwards, &wires).await?;
                 let wire = Wire { port: socket.local_addr().map_err(|e| e.to_string())?.port(), target };
                 wires.push(wire);
                 self.save(wires).await?;
                 let mut outlet = Outlet::new(wire);
-                outlet.listen(socket, self.slots.clone());
+                outlet.listen(socket, self.slots.clone()).await;
                 self.outlets.push(outlet);
+            }
+            Rebind { port, new_port } => {
+                let index = find(port)?;
+                if port == new_port { return Ok(()); }
+                // Both bind and persistence must succeed before the live
+                // listener changes. Retain the target, sessions and counters.
+                let socket = self.reserve(Some(new_port), None, forwards, &wires).await?;
+                wires[index].port = new_port;
+                self.save(wires).await?;
+                let outlet = &mut self.outlets[index];
+                outlet.port = new_port;
+                outlet.listen(socket, self.slots.clone()).await;
             }
             Release { port } => {
                 let index = find(port)?;
                 wires.remove(index);
                 self.save(wires).await?;
                 let mut outlet = self.outlets.remove(index);
-                if let Some(task) = outlet.listener.take() {
-                    task.abort();
-                    let _ = task.await;
+                if let Some(listener) = outlet.listener.take() {
+                    listener.task.abort();
+                    let _ = listener.task.await;
                 }
             }
             Check { port } => {
@@ -228,21 +257,24 @@ impl Board {
         Ok(())
     }
 
-    async fn reserve(&self, port: Option<u16>, target: Option<u16>, forwards: &[u16]) -> Result<TcpListener, String> {
+    async fn reserve(&self, port: Option<u16>, target: Option<u16>, forwards: &[u16], wires: &[Wire]) -> Result<TcpListener, String> {
         if self.trusted == TrustedPorts::All {
             return Err("No outlet is available because trusted_ports = all reserves every port for Web forwarding.".into());
         }
-        let conflict = |p| Some(p) == target || self.outlets.iter().any(|o| {
-            o.port == p || o.wire().target == Some(p)
-        });
+        let mut occupied = HashSet::new();
+        occupied.extend(target);
+        for wire in wires {
+            occupied.insert(wire.port);
+            occupied.extend(wire.target);
+        }
         if let Some(port) = port {
-            if conflict(port) { return Err(format!("Port {port} is already an outlet or a target.")); }
+            if occupied.contains(&port) { return Err(format!("Port {port} is already an outlet or a target.")); }
             return bind(port, &self.trusted, forwards).await;
         }
         // Prefer memorable consecutive numbers. Bind directly, without a
         // separate availability probe or any change to the Web allowlist.
         let candidates = (12480..=u16::MAX).chain(1024..12480)
-            .filter(|&p| !self.trusted.allows(p) && !forwards.contains(&p) && !conflict(p));
+            .filter(|&p| !self.trusted.allows(p) && !forwards.contains(&p) && !occupied.contains(&p));
         for candidate in candidates.take(64) {
             if let Ok(socket) = bind(candidate, &self.trusted, forwards).await { return Ok(socket); }
         }

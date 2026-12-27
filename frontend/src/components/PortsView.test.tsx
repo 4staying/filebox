@@ -514,3 +514,35 @@ it('never sends an offline switchboard edit or polls legacy Agents', async () =>
   expect(host.querySelector('form')).toBeNull();
   expect(api.getSwitchboard).not.toHaveBeenCalled();
 });
+
+it('keeps Add outlet visible after three ports and lets the user edit the fourth fixed port', async () => {
+  const outlets = [12480, 12481, 12482, 12483].map(port => ({ ...outlet, port }));
+  vi.mocked(api.getSwitchboard).mockResolvedValue({ revision: 3, outlets: outlets.slice(0, 3) });
+  const update = vi.mocked(api.updateSwitchboard);
+  update.mockResolvedValueOnce({ revision: 4, outlets })
+    .mockRejectedValueOnce({ message: 'Port already in use.' })
+    .mockResolvedValueOnce({ revision: 5, outlets: [...outlets.slice(0, 3), { ...outlet, port: 12500 }] });
+  await render(localAgent);
+  await clickButton('Switchboard');
+  await clickButton('Add outlet');
+  input('Fixed port', '12483');
+  input('Target port', '3000');
+  await submit();
+  expect(host.querySelectorAll('article')).toHaveLength(4);
+  await clickButton('Edit fixed port 12483');
+  const submitEdit = async () => {
+    await act(async () => host.querySelector('[aria-label="Outlet 12483"] form')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  };
+  input('Fixed port for 12483', '12482');
+  await submitEdit();
+  expect(update).toHaveBeenCalledOnce();
+  input('Fixed port for 12483', '12490');
+  await submitEdit();
+  expect(host.querySelector('[aria-label="Outlet 12483"] [role=alert]')?.textContent).toContain('Port already in use.');
+  input('Fixed port for 12483', '12500');
+  await submitEdit();
+  expect(update).toHaveBeenLastCalledWith('a1', 4, { kind: 'rebind', port: 12483, new_port: 12500 }, expect.any(AbortSignal));
+  expect(host.querySelector('[aria-label="Outlet 12500"]')?.textContent).toContain(':3000');
+  expect(host.textContent).toContain('Add outlet');
+});

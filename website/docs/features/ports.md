@@ -82,10 +82,12 @@ The Hub presents loopback `Host` / `Origin` / `Referer` headers to the local ser
 
 Select an online Agent and open **Ports → Switchboard**. Update both the Hub and Agent if the tab is missing. The Agent's `port_forward = false` setting also disables Switchboard.
 
-1. Enter a **Fixed port** or leave it blank for automatic selection. Optionally enter a **Target port** and click **Reserve outlet**. Each Agent can hold up to three outlets.
+1. Enter a **Fixed port** or leave it blank for automatic selection. Optionally enter a **Target port** and click **Reserve outlet**. Use **Add outlet** to create more addresses.
 2. Use the copied address, for example `127.0.0.1:12480`, in a client on that Agent. Enter a new target port or pick a shortcut to switch services. Multiple outlets can use the same service.
 3. **Check target** attempts a local TCP connection. The panel shows the last connection result and per-outlet session and traffic counters. Counters reset on restart.
 4. **Disconnect** leaves the outlet bound. Switching or disconnecting affects new connections only. **Release** closes the outlet and all its sessions.
+
+To change an existing address, click **Edit port** next to **Fixed outlet**, enter the new port and click **Save**. Existing sessions keep running. New clients should use the new address. If the new port is unavailable or the change cannot be saved, the original address keeps working.
 
 An outlet must be outside the entire `trusted_ports` policy and every saved Web forward. For example, with `trusted_ports = "8888,9000-9010"`, port `9005` is ineligible even if you have never added that forward. With `"all"`, no outlet is available. Targets can be any local service, including those outside the allowlist. Outlets cannot target themselves or each other.
 

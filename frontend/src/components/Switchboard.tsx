@@ -30,6 +30,7 @@ function OnlineBoard({ agent }: { agent: AgentInfo }) {
   const { data, busy, error, pollError, setError, change } = useSwitchboard(agent.id);
   const mobile = useIsMobile();
   const [adding, setAdding] = useState(false);
+  const [errorPort, setErrorPort] = useState<number>();
   const [recent, setRecent] = useState<number[]>([]);
   const outlets = data?.board.outlets ?? [];
   const choices = new Map<number, string>();
@@ -37,8 +38,15 @@ function OnlineBoard({ agent }: { agent: AgentInfo }) {
   for (const outlet of outlets) if (outlet.target) choices.set(outlet.target, '');
   for (const app of agent.forwards ?? []) choices.set(app.port, app.name);
   for (const outlet of outlets) choices.delete(outlet.port);
+  const shortcuts = [...choices].slice(0, 7);
+
+  function warn(message: string, port?: number) {
+    setErrorPort(port);
+    setError(message);
+  }
 
   async function apply(action: SwitchboardAction) {
+    setErrorPort(action.kind === 'reserve' ? undefined : action.port);
     const before = outlets.find(o => o.port === action.port)?.target;
     const ok = await change(action);
     if (ok && action.kind !== 'check') {
@@ -49,30 +57,33 @@ function OnlineBoard({ agent }: { agent: AgentInfo }) {
     return ok;
   }
 
-  const controls = { apply, busy, warn: setError, outlets, mobile };
+  const controls = { apply, busy, warn, outlets, mobile };
+  const notice = error && <div role="alert" style={{ ...s.warning, ...s.heading }}>
+    <span>{error}</span>
+    <button type="button" style={s.flat} aria-label="Dismiss error" onClick={() => warn('')}><IconClose /></button>
+  </div>;
   return (
     <>
       {pollError && <div role="alert" style={s.warning}>{pollError} Retrying…</div>}
       {!data && !pollError && <div role="status" style={s.note}>Loading local routes…</div>}
       {data && <>
         <div style={s.heading}>
-          <h3 style={settingsLayout.cardTitle}>Fixed outlets <span style={s.count}>{outlets.length} / 3</span></h3>
-          {outlets.length > 0 && outlets.length < 3 && (
+          <h3 style={settingsLayout.cardTitle}>Fixed outlets <span style={s.count}>{outlets.length}</span></h3>
+          {outlets.length > 0 && (
             <button type="button" disabled={!!busy} style={s.button} onClick={() => { setAdding(!adding); setError(''); }}>
               {adding ? <IconClose /> : <IconPlus />}{adding ? 'Cancel' : 'Add outlet'}
             </button>
           )}
         </div>
-        {error && <div role="alert" style={{ ...s.warning, ...s.heading }}>
-          <span>{error}</span>
-          <button type="button" style={s.flat} aria-label="Dismiss error" onClick={() => setError('')}><IconClose /></button>
-        </div>}
-        {(outlets.length === 0 || (adding && outlets.length < 3)) && (
+        {!outlets.some(o => o.port === errorPort) && notice}
+        {(outlets.length === 0 || adding) && (
           <ReserveForm {...controls} agent={agent} />
         )}
         {outlets.map(outlet => (
           <Outlet key={outlet.port} {...controls} outlet={outlet}
-            choices={[...choices].filter(([port]) => port !== outlet.target).slice(0, 6)}
+            warn={message => warn(message, outlet.port)}
+            notice={errorPort === outlet.port ? notice : null}
+            choices={shortcuts.filter(([port]) => port !== outlet.target).slice(0, 6)}
             rate={data.rates.get(outlet.port)} />
         ))}
         <div style={s.note}>
@@ -123,13 +134,15 @@ function ReserveForm({ apply, agent, busy, warn, outlets, mobile }: Controls & {
   );
 }
 
-function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices }: Controls & {
+function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, notice }: Controls & {
   outlet: OutletStatus;
+  notice: React.ReactNode;
   rate?: { up: number; down: number };
   choices: [number, string][];
 }) {
   const { port, target, reachable, listen_error: listenError } = outlet;
   const [input, setInput] = useState('');
+  const [fixed, setFixed] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
   const address = `127.0.0.1:${port}`;
@@ -140,6 +153,17 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices }: C
     if (!service) return warn('Enter a target port from 1 to 65535.');
     if (outlets.some(o => o.port === service)) return warn('A fixed outlet cannot be a target.');
     if (await apply({ kind: 'connect', port, target: service })) setInput('');
+  }
+
+  async function rebind(event: FormEvent) {
+    event.preventDefault();
+    const next = portNumber(fixed ?? '');
+    if (!next) return warn('Enter a fixed port from 1 to 65535.');
+    if (next === port) { setFixed(null); return; }
+    if (outlets.some(o => o.port === next || o.target === next)) {
+      return warn('Choose a fixed port outside the current outlets and targets.');
+    }
+    if (await apply({ kind: 'rebind', port, new_port: next })) setFixed(null);
   }
 
   return (
@@ -165,7 +189,7 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices }: C
               onClick={() => void apply({ kind: 'disconnect', port })}>{pending === 'disconnect' ? 'Disconnecting…' : 'Disconnect'}</button>}
             <button type="button" style={{ ...s.flat, color: confirm ? c.danger : c.textSecondary }}
               disabled={!!busy} aria-label={`Release outlet ${port}`} title="Release outlet"
-              onClick={() => setConfirm(!confirm)}><IconTrash /></button>
+              onClick={() => { setFixed(null); setConfirm(!confirm); }}><IconTrash /></button>
           </div>
         </div>
         {confirm && <div style={{ ...s.warning, marginTop: 8 }}>
@@ -178,7 +202,12 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices }: C
         </div>}
         <div style={{ ...s.row, gap: mobile ? 8 : 16, margin: '10px 0 16px', flexWrap: 'nowrap' }}>
           <div>
-            <div style={s.label}>Fixed outlet</div>
+            <div style={{ ...s.label, ...s.row, flexWrap: 'nowrap' }}>
+              Fixed outlet
+              {fixed === null && <button type="button" disabled={!!busy} aria-label={`Edit fixed port ${port}`}
+                style={{ ...s.flat, height: 16, padding: 0, color: c.accent }}
+                onClick={() => { setConfirm(false); setFixed(String(port)); warn(''); }}>Edit port</button>}
+            </div>
             <div style={{ ...s.row, gap: 2, flexWrap: 'nowrap' }}>
               <code style={{ ...s.address, fontSize: mobile ? 14 : 16 }}>{address}</code>
               <button type="button" style={s.flat} aria-label={`Copy address for ${port}`} title="Copy local address"
@@ -203,7 +232,21 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices }: C
             </div>
           </div>
         </div>
-        {listenError ? <div role="alert" style={s.warning}>{listenError}</div> : <>
+        {notice && <div style={{ marginBottom: 10 }}>{notice}</div>}
+        {fixed !== null ? (
+          <form style={s.row} onSubmit={rebind}>
+            <label style={{ ...s.row, fontSize: 12, color: c.textSecondary }}>
+              Fixed port
+              <input aria-label={`Fixed port for ${port}`} inputMode="numeric" value={fixed} disabled={!!busy}
+                autoFocus onFocus={event => event.target.select()}
+                onKeyDown={event => { if (event.key === 'Escape') { setFixed(null); warn(''); } }}
+                onChange={event => { setFixed(event.target.value); warn(''); }}
+                style={{ ...(mobile ? s.mobileInput : s.input), width: 90 }} />
+            </label>
+            <button type="submit" style={s.primary} disabled={!!busy}>{pending === 'rebind' ? 'Saving…' : 'Save'}</button>
+            <button type="button" style={s.flat} disabled={!!busy} onClick={() => { setFixed(null); warn(''); }}>Cancel</button>
+          </form>
+        ) : listenError ? <div role="alert" style={s.warning}>{listenError}</div> : <>
           <form style={s.row} onSubmit={event => { event.preventDefault(); void connect(portNumber(input)); }}>
             <input aria-label={`New target for ${port}`} inputMode="numeric" value={input} disabled={!!busy}
               placeholder="Target port" onChange={event => { setInput(event.target.value); warn(''); }}

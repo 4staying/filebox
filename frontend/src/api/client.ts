@@ -494,6 +494,7 @@ export interface SwitchboardState {
 
 export type SwitchboardAction =
   | { kind: 'reserve'; port?: number; target?: number }
+  | { kind: 'rebind'; port: number; new_port: number }
   | { kind: 'connect'; port: number; target: number }
   | { kind: 'disconnect' | 'release' | 'check'; port: number };
 

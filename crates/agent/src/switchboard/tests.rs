@@ -70,16 +70,16 @@ async fn excludes_the_entire_web_policy_and_saved_forwards_but_allows_any_local_
     }
     let port = board.outlets[0].port;
     assert!(port >= 12484);
-    assert!(board.apply(Reserve { port: None, target: None }, &[]).await.is_err());
+    board.apply(Reserve { port: None, target: None }, &[12483]).await.unwrap();
     for target in [0, port, board.outlets[1].port] {
         assert!(board.apply(Connect { port, target }, &[]).await.is_err());
     }
     board.apply(Connect { port, target: 5432 }, &[]).await.unwrap();
     assert_eq!(board.outlets[0].wire().target, Some(5432));
-    assert_eq!(board.revision, 4);
-    let update = SwitchboardUpdate { revision: 3, action: Release { port } };
+    assert_eq!(board.revision, 5);
+    let update = SwitchboardUpdate { revision: 4, action: Release { port } };
     assert!(board.handle(Some(update), &[]).await.is_err());
-    assert_eq!(board.outlets.len(), 3);
+    assert_eq!(board.outlets.len(), 4);
 
     let mut all = Board::load(dir.path().join("all"), TrustedPorts::All, &[]).await.unwrap();
     assert!(all.apply(Reserve { port: None, target: None }, &[]).await.is_err());
@@ -139,4 +139,54 @@ async fn checking_and_failed_dials_do_not_disturb_other_routes() {
     assert_eq!(status.revision, 1);
     assert_eq!(status.outlets[0].reachable, Some(false));
     assert_eq!(status.outlets[0].failed, 1);
+}
+
+#[tokio::test]
+async fn edit_fixed_port_preserves_sessions_and_rolls_back_failed_changes() {
+    timeout(Duration::from_secs(6), async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("board");
+        let trusted = TrustedPorts::parse("12460-12469").unwrap();
+        let mut board = Board::load(path.clone(), trusted.clone(), &[]).await.unwrap();
+        let service = local().await;
+        let target = service.local_addr().unwrap().port();
+        let busy = local().await;
+        for _ in 0..4 {
+            board.apply(Reserve { port: None, target: Some(target) }, &[]).await.unwrap();
+        }
+        // Other tests auto-pick the first free outlet. Use a separate
+        // ephemeral port for the address we expect to become unreachable.
+        let port = local().await.local_addr().unwrap().port();
+        board.apply(Reserve { port: Some(port), target: Some(target) }, &[]).await.unwrap();
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+        let (mut old, _) = service.accept().await.unwrap();
+        for new_port in [0, 12465, 12470, target, board.outlets[0].port, busy.local_addr().unwrap().port()] {
+            assert!(board.apply(Rebind { port, new_port }, &[12470]).await.is_err());
+        }
+        let new_port = local().await.local_addr().unwrap().port();
+        board.path = dir.path().join("missing/board");
+        assert!(board.apply(Rebind { port, new_port }, &[]).await.is_err());
+        board.path = path.clone();
+        assert_eq!(board.revision, 5);
+        assert_eq!(board.outlets[4].port, port);
+        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.is_err());
+        exchange(&mut client, &mut old, b"still here").await;
+
+        board.apply(Rebind { port, new_port }, &[]).await.unwrap();
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_err());
+        exchange(&mut old, &mut client, b"still connected").await;
+        let mut next = TcpStream::connect((Ipv4Addr::LOCALHOST, new_port)).await.unwrap();
+        let (mut new, _) = service.accept().await.unwrap();
+        exchange(&mut next, &mut new, b"new").await;
+        let state = board.handle(None, &[]).await.unwrap();
+        assert_eq!(state.outlets[4].port, new_port);
+        assert_eq!(state.outlets[4].active, 2);
+        assert_eq!(state.outlets[4].bytes_up, 13);
+        drop(board);
+        tokio::task::yield_now().await;
+        let reloaded = Board::load(path, trusted, &[]).await.unwrap();
+        assert_eq!(reloaded.outlets.len(), 5);
+        assert_eq!(reloaded.outlets[4].port, new_port);
+        assert_eq!(reloaded.outlets[4].wire().target, Some(target));
+    }).await.unwrap();
 }

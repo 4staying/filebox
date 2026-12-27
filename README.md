@@ -85,7 +85,7 @@ on its own, with no duplicate entries and no lost configuration.
 
 ### Ports
 
-- **Switchboard** keeps up to three fixed loopback addresses on each Agent. Switch targets without interrupting existing local connections. Only settings and status travel through the Hub.
+- **Switchboard** keeps fixed loopback addresses on each Agent. Change a listening port or switch targets without interrupting existing local connections. Only settings and status travel through the Hub.
 - Open Agent-local web apps (Jupyter, TensorBoard, dashboards) at `/_fwd/<agent>/<port>/` over multiplexed tunnels — HTTP, SSE, and WebSockets work with no SSH tunnel or base-path setup
 - Loopback-only and deny-all by default: allowlist ports on the Agent via `trusted_ports` / `FILEBOX_AGENT_TRUSTED_PORTS` (only forward trusted apps)
 - Optional **App uses this base path** mode (`keep_prefix`) for apps mounted on a fixed prefix; see the [Ports guide](https://4staying.github.io/filebox/features/ports)
@@ -409,6 +409,8 @@ Reserve a port on the selected Agent or leave **Fixed port** blank for automatic
 selection. For example, use `127.0.0.1:12480` in a script on that machine and
 switch its target from `3000` to `5173`. Both targets can be outside
 `trusted_ports`. With `trusted_ports = "all"` there is no eligible outlet.
+Use **Add outlet** for more addresses, or **Edit port** to change an existing
+address while keeping its target. If the new port is busy, the old one stays live.
 **Disconnect** keeps the port reserved. **Release** closes its sessions and frees
 the port. The Agent restores its wiring from `<data_dir>/switchboard.json`.
 

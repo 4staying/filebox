@@ -2,8 +2,6 @@
 //! There is deliberately no host, bind address, or tunnel ticket on this wire.
 use serde::{Deserialize, Serialize};
 
-pub const MAX_OUTLETS: usize = 3;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SwitchboardUpdate {
@@ -15,6 +13,7 @@ pub struct SwitchboardUpdate {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SwitchboardAction {
     Reserve { port: Option<u16>, target: Option<u16> },
+    Rebind { port: u16, new_port: u16 },
     Connect { port: u16, target: u16 },
     Disconnect { port: u16 },
     Release { port: u16 },
