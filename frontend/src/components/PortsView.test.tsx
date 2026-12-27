@@ -242,7 +242,9 @@ it('keeps compact wrapping controls and a scrollable view on mobile', async () =
   expect(host.querySelector('section')?.style.padding).toBe('16px');
   expect(host.querySelector('section')?.style.overflowY).toBe('auto');
   expect(host.querySelector('form')?.style.flexWrap).toBe('wrap');
-  expect(host.querySelector('a')?.style.height).toBe('30px');
+  expect(host.querySelector('a')?.style.height).toBe('28px');
+  expect(webMode().style.height).toBe('28px');
+  expect(webMode('A very long local service name').style.height).toBe('28px');
 });
 
 it('adds a configured base path from Advanced and resets its checkbox on success', async () => {
@@ -438,6 +440,38 @@ async function clickButton(label: string) {
   expect(button, label).toBeDefined();
   await act(async () => button!.click());
 }
+
+it.each(['Android', 'iPhone'])('keeps both Ports tabs compact through focus and editing on %s', async device => {
+  window.innerWidth = 375;
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(device);
+  vi.mocked(api.getSwitchboard).mockResolvedValue({ revision: 1, outlets: [outlet] });
+  await render(localAgent);
+
+  function checkField(label: string) {
+    const field = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    const scale = Number(field.style.transform.match(/scale\(([\d.]+)\)/)?.[1] ?? 1);
+    expect(parseFloat(field.style.fontSize) * scale, label).toBe(12.5);
+    expect(field.style.fontWeight).toBe('400');
+    expect(field.style.fontFamily).not.toContain('mono');
+    expect(field.parentElement?.style.height).toBe('28px');
+    return field;
+  }
+
+  checkField('Port');
+  checkField('Name (optional)');
+  await clickButton('Switchboard');
+  await clickButton('Add outlet');
+  checkField('Fixed port');
+  checkField('Target port');
+  checkField('New target for 12480');
+  await clickButton('Edit fixed port 12480');
+  const edit = checkField('Fixed port for 12480');
+  expect(document.activeElement).toBe(edit);
+  expect(edit.selectionStart).toBe(0);
+  expect(edit.selectionEnd).toBe(5);
+  await act(async () => edit.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  checkField('New target for 12480');
+});
 
 it('keeps Web forwards separate and reserves an automatically chosen local outlet', async () => {
   vi.mocked(api.getSwitchboard).mockResolvedValue({ revision: 0, outlets: [] });

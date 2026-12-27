@@ -2,9 +2,10 @@ import { useState, type CSSProperties, type FormEvent } from 'react';
 import type { AgentInfo, OutletStatus, SwitchboardAction } from '../api/client';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
-import { c, font, radius, settingsLayout } from '../theme';
+import { c, font, portControl, radius, settingsLayout } from '../theme';
 import { formatSize } from './fileListShared';
 import { IconCheck, IconClipboard, IconClose, IconPlus, IconRefresh, IconTrash } from './icons';
+import { PortInput } from './PortInput';
 import { useSwitchboard } from './useSwitchboard';
 
 function portNumber(text: string) {
@@ -112,21 +113,21 @@ function ReserveForm({ apply, agent, busy, warn, outlets, mobile }: Controls & {
     void apply({ kind: 'reserve', port: fixed, target: service });
   }
   return (
-    <form style={{ ...settingsLayout.card, padding: mobile ? 14 : 18 }} onSubmit={reserve}>
-      <div style={{ ...s.row, alignItems: 'end', gap: 12 }}>
+    <form style={{ ...settingsLayout.card, padding: mobile ? 12 : 16 }} onSubmit={reserve}>
+      <div style={{ ...s.row, alignItems: 'end' }}>
         <label style={s.field}>Fixed port
-          <input aria-label="Fixed port" value={port} inputMode="numeric" placeholder="Auto" disabled={!!busy}
-            style={mobile ? s.mobileInput : s.input} onChange={e => { setPort(e.target.value); warn(''); }} />
+          <PortInput aria-label="Fixed port" value={port} inputMode="numeric" placeholder="Auto" disabled={!!busy}
+            onChange={e => { setPort(e.target.value); warn(''); }} />
         </label>
         <label style={s.field}>Target port
-          <input aria-label="Target port" value={target} inputMode="numeric" placeholder="Optional" disabled={!!busy}
-            style={mobile ? s.mobileInput : s.input} onChange={e => { setTarget(e.target.value); warn(''); }} />
+          <PortInput aria-label="Target port" value={target} inputMode="numeric" placeholder="Optional" disabled={!!busy}
+            onChange={e => { setTarget(e.target.value); warn(''); }} />
         </label>
         <button type="submit" disabled={!!busy} style={s.primary}>
-          {busy?.kind === 'reserve' ? 'Reserving…' : 'Reserve outlet'}
+          {busy?.kind === 'reserve' ? 'Reserving…' : mobile ? 'Reserve' : 'Reserve outlet'}
         </button>
       </div>
-      <p style={{ ...s.hint, margin: '12px 0 0' }}>
+      <p style={{ ...s.hint, margin: '10px 0 0' }}>
         Leave the fixed port blank to pick a free port automatically. Outlets must be outside the Agent’s
         {' '}<code>trusted_ports</code> and saved Web forwards. Any local service can be a target.
       </p>
@@ -147,7 +148,7 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
   const address = `127.0.0.1:${port}`;
   const pending = busy?.port === port ? busy.kind : null;
-  const compact = mobile ? 14 : 18;
+  const compact = mobile ? 12 : 16;
 
   async function connect(service?: number) {
     if (!service) return warn('Enter a target port from 1 to 65535.');
@@ -169,9 +170,9 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
   return (
     <article style={settingsLayout.card} aria-label={`Outlet ${port}`} aria-busy={!!pending}>
       <div style={{ padding: compact }}>
-        <div style={{ ...s.heading, flexWrap: 'wrap' }}>
+        <div style={{ ...s.heading, flexWrap: 'wrap', gap: 6 }}>
           <div style={s.row}>
-            <span style={{ ...s.row, fontSize: 12, color: c.textSecondary }}>
+            <span style={{ ...s.row, gap: 5, fontSize: 12, color: c.textSecondary }}>
               <span aria-hidden style={{ ...s.dot, background: listenError ? c.danger : c.success }} />
               {listenError ? 'Unavailable' : 'Listening'}
             </span>
@@ -183,7 +184,7 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
               {pending === 'check' ? 'Checking…' : reachable == null ? 'Check target' : reachable ? 'Reachable' : 'Unreachable'}
             </button>}
           </div>
-          <div style={s.row}>
+          <div style={{ ...s.row, gap: 10, marginLeft: 'auto' }}>
             {target && !listenError && <button type="button" disabled={!!busy} style={s.flat}
               title="Keep this port reserved and stop routing new connections"
               onClick={() => void apply({ kind: 'disconnect', port })}>{pending === 'disconnect' ? 'Disconnecting…' : 'Disconnect'}</button>}
@@ -200,15 +201,15 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
               onClick={() => void apply({ kind: 'release', port })}>{pending === 'release' ? 'Releasing…' : 'Release'}</button>
           </div>
         </div>}
-        <div style={{ ...s.row, gap: mobile ? 8 : 16, margin: '10px 0 16px', flexWrap: 'nowrap' }}>
+        <div style={{ ...s.row, gap: mobile ? 8 : 16, margin: '8px 0 12px', flexWrap: 'nowrap' }}>
           <div>
             <div style={{ ...s.label, ...s.row, flexWrap: 'nowrap' }}>
               Fixed outlet
               {fixed === null && <button type="button" disabled={!!busy} aria-label={`Edit fixed port ${port}`}
-                style={{ ...s.flat, height: 16, padding: 0, color: c.accent }}
+                style={{ ...s.flat, height: 16, color: c.accent }}
                 onClick={() => { setConfirm(false); setFixed(String(port)); warn(''); }}>Edit port</button>}
             </div>
-            <div style={{ ...s.row, gap: 2, flexWrap: 'nowrap' }}>
+            <div style={{ ...s.row, gap: 6, flexWrap: 'nowrap' }}>
               <code style={{ ...s.address, fontSize: mobile ? 14 : 16 }}>{address}</code>
               <button type="button" style={s.flat} aria-label={`Copy address for ${port}`} title="Copy local address"
                 onClick={async () => { if (!await copyToClipboard(address, address)) warn('Could not copy the address.'); }}>
@@ -237,28 +238,26 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
           <form style={s.row} onSubmit={rebind}>
             <label style={{ ...s.row, fontSize: 12, color: c.textSecondary }}>
               Fixed port
-              <input aria-label={`Fixed port for ${port}`} inputMode="numeric" value={fixed} disabled={!!busy}
+              <PortInput aria-label={`Fixed port for ${port}`} inputMode="numeric" value={fixed} disabled={!!busy} width={68}
                 autoFocus onFocus={event => event.target.select()}
                 onKeyDown={event => { if (event.key === 'Escape') { setFixed(null); warn(''); } }}
-                onChange={event => { setFixed(event.target.value); warn(''); }}
-                style={{ ...(mobile ? s.mobileInput : s.input), width: 90 }} />
+                onChange={event => { setFixed(event.target.value); warn(''); }} />
             </label>
             <button type="submit" style={s.primary} disabled={!!busy}>{pending === 'rebind' ? 'Saving…' : 'Save'}</button>
             <button type="button" style={s.flat} disabled={!!busy} onClick={() => { setFixed(null); warn(''); }}>Cancel</button>
           </form>
         ) : listenError ? <div role="alert" style={s.warning}>{listenError}</div> : <>
           <form style={s.row} onSubmit={event => { event.preventDefault(); void connect(portNumber(input)); }}>
-            <input aria-label={`New target for ${port}`} inputMode="numeric" value={input} disabled={!!busy}
-              placeholder="Target port" onChange={event => { setInput(event.target.value); warn(''); }}
-              style={{ ...(mobile ? s.mobileInput : s.input), maxWidth: 130 }} />
+            <PortInput aria-label={`New target for ${port}`} inputMode="numeric" value={input} disabled={!!busy}
+              placeholder="Target port" width={100} onChange={event => { setInput(event.target.value); warn(''); }} />
             <button type="submit" style={s.primary} disabled={!!busy}>
               {pending === 'connect' ? 'Connecting…' : target ? 'Switch' : 'Connect'}
             </button>
-            {choices.length > 0 && <div style={{ ...s.row, ...(mobile ? { width: '100%' } : {}) }}>
+            {choices.length > 0 && <div style={{ ...s.row, gap: 6 }}>
               {choices.map(([choice, name]) => (
                 <button key={choice} type="button" disabled={!!busy} style={s.quick}
                   title={`Route ${port} to ${choice}`} onClick={() => void connect(choice)}>
-                  {name && <span style={s.truncate}>{name}</span>}<code>{choice}</code>
+                  {name && <span style={s.truncate}>{name}</span>}<span>{choice}</span>
                 </button>
               ))}
             </div>}
@@ -268,8 +267,8 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
       <div style={{ ...s.metrics, padding: `10px ${compact}px`, gridTemplateColumns: mobile ? '1fr 1fr' : 'repeat(4, 1fr)' }}>
         <Metric label="Active" value={String(outlet.active)} detail={outlet.previous ? `${outlet.previous} on prior routes` : undefined} />
         <Metric label="Sessions" value={String(outlet.total)} detail={outlet.failed ? `${outlet.failed} failed` : undefined} />
-        <Metric label="Sent" value={formatSize(outlet.bytes_up)} detail={rate && `${formatSize(rate.up)}/s`} />
-        <Metric label="Received" value={formatSize(outlet.bytes_down)} detail={rate && `${formatSize(rate.down)}/s`} />
+        <Metric label="Sent" value={formatSize(outlet.bytes_up)} detail={rate ? `${formatSize(rate.up)}/s` : '—'} />
+        <Metric label="Received" value={formatSize(outlet.bytes_down)} detail={rate ? `${formatSize(rate.down)}/s` : '—'} />
       </div>
     </article>
   );
@@ -278,32 +277,27 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
 function Metric({ label, value, detail }: { label: string; value: string; detail?: string }) {
   return <div style={s.hint}>
     {label} <strong style={{ color: c.text, fontWeight: 600 }}>{value}</strong>
-    <div style={{ minHeight: 16, fontSize: 11 }}>{detail}</div>
+    {detail && <div style={{ fontSize: 11 }}>{detail}</div>}
   </div>;
 }
 
 const button: CSSProperties = {
+  ...portControl,
   display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5, cursor: 'pointer',
-  color: c.textSecondary, background: c.surface, font: `500 12.5px ${font.sans}`,
-  padding: '0 10px', height: 30, border: `1px solid ${c.border}`, borderRadius: radius.sm,
-};
-const input: CSSProperties = {
-  fontFamily: font.mono, color: c.text, background: c.bg, minWidth: 0, width: '100%', height: 32,
-  padding: '0 9px', border: `1px solid ${c.border}`, borderRadius: radius.sm, boxSizing: 'border-box',
+  color: c.textSecondary, background: c.surface, fontWeight: 500,
+  padding: '0 10px', border: `1px solid ${c.border}`,
 };
 
 const s = {
   row: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   heading: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   count: { marginLeft: 5, color: c.textSecondary, fontSize: 12, fontWeight: 500 },
-  field: { display: 'flex', flexDirection: 'column', gap: 6, flex: '1 1 110px', fontSize: 12, color: c.textSecondary },
-  input,
-  mobileInput: { ...input, fontSize: 16 },
+  field: { display: 'flex', flexDirection: 'column', gap: 5, flex: '1 1 70px', minWidth: 0, fontSize: 12, fontWeight: 500, color: c.textSecondary },
   button,
-  primary: { ...button, background: c.accent, color: c.onAccent, height: 32, padding: '0 13px', border: 0 },
-  quick: { ...button, background: c.bgSubtle, height: 26, fontSize: 12, padding: '0 8px' },
+  primary: { ...button, background: c.accent, color: c.onAccent, border: 0 },
+  quick: { ...button, background: c.bgSubtle, height: 24, fontSize: 12, padding: '0 7px', fontVariantNumeric: 'tabular-nums' },
   truncate: { maxWidth: 98, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
-  flat: { ...button, padding: '0 4px', height: 24, fontSize: 12, background: 'transparent', border: 0, gap: 3 },
+  flat: { ...button, padding: 0, height: 24, fontSize: 12, background: 'transparent', border: 0, gap: 3 },
   note: { fontSize: 12.5, color: c.textSecondary, lineHeight: 1.6, overflowWrap: 'anywhere' },
   warning: { fontSize: 12.5, color: c.text, lineHeight: 1.5, background: c.warningBg, borderRadius: radius.md, padding: '9px 12px' },
   label: { fontSize: 11.5, color: c.textSecondary, marginBottom: 4 },
@@ -311,5 +305,5 @@ const s = {
   address: { fontFamily: font.mono, color: c.text, fontWeight: 600, whiteSpace: 'nowrap', letterSpacing: '-0.025em' },
   line: { display: 'flex', alignItems: 'center', flex: 1, minWidth: 16, marginTop: 17 },
   dot: { display: 'block', width: 7, height: 7, borderRadius: radius.pill },
-  metrics: { display: 'grid', background: c.bgSubtle, borderTop: `1px solid ${c.borderSubtle}`, gap: 10, fontVariantNumeric: 'tabular-nums' },
+  metrics: { display: 'grid', background: c.bgSubtle, borderTop: `1px solid ${c.borderSubtle}`, gap: '6px 10px', fontVariantNumeric: 'tabular-nums' },
 } satisfies Record<string, CSSProperties>;

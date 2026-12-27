@@ -189,6 +189,14 @@ export function menuListSubStyle(selected: boolean, extra?: CSSProperties): CSSP
   };
 }
 
+/** Shared sizing for Web forwarding and Switchboard. */
+export const portControl = {
+  height: 28,
+  fontFamily: font.sans,
+  fontSize: 12.5,
+  borderRadius: radius.sm,
+} as const;
+
 /** Layout for Agent Settings. */
 export const settingsLayout = {
   page: {
