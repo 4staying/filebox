@@ -6,13 +6,21 @@ use tokio::time::timeout;
 
 use crate::resources::ResourceManager;
 
+fn save(manager: &mut ResourceManager, value: serde_json::Value) -> Result<(), String> {
+    let prepare = manager.prepare_switchboard(value.clone());
+    prepare().and_then(|file| file.publish())
+        .map_err(|_| "Cannot save Agent state.".to_string())?;
+    manager.apply_switchboard(value);
+    Ok(())
+}
+
 async fn load(dir: &tempfile::TempDir, trusted: TrustedPorts) -> (Board, mpsc::Sender<WiringChange>) {
     let mut manager = ResourceManager::new(dir.path().into());
     let board = Board::load(manager.config.switchboard.clone(), trusted).await.unwrap();
     let (tx, mut rx) = mpsc::channel::<WiringChange>(1);
     tokio::spawn(async move {
         while let Some(change) = rx.recv().await {
-            let _ = change.done.send(manager.apply_switchboard(change.value));
+            let _ = change.done.send(save(&mut manager, change.value));
         }
     });
     (board, tx)
@@ -38,8 +46,16 @@ fn state_updates_keep_existing_links_and_file_permissions() {
     assert!(path.is_symlink());
     assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
     assert_eq!(ResourceManager::new(dir.path().into()).resource_revision(), 1);
+    let wiring = serde_json::json!({"revision": 1, "outlets": []});
+    save(&mut manager, wiring.clone()).unwrap();
+    assert!(path.is_symlink());
+    assert_eq!(ResourceManager::new(dir.path().into()).config.switchboard, Some(wiring));
+    assert_eq!(std::fs::metadata(&backing).unwrap().mode() & 0o777, 0o600);
 
     std::fs::set_permissions(&backing, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let before = std::fs::read(&backing).unwrap();
+    assert!(save(&mut manager, serde_json::json!({"revision": 2, "outlets": []})).is_err());
+    assert!(path.is_symlink() && std::fs::read(&backing).unwrap() == before);
     if std::fs::OpenOptions::new().write(true).open(&backing).is_err() {
         let bytes = std::fs::read(&backing).unwrap();
         assert!(manager.apply_forwards_desired(1, vec![]).is_err());
@@ -115,7 +131,7 @@ async fn agent_state_keeps_identity_and_independent_revisions_during_concurrent_
     let resources = tokio::spawn(async move {
         for revision in 1..=8 {
             let first = rx.recv().await.unwrap();
-            first.done.send(manager.apply_switchboard(first.value)).unwrap();
+            first.done.send(save(&mut manager, first.value)).unwrap();
             let second = rx.recv().await.unwrap();
             manager.apply_desired(revision, vec![RootConfig {
                 name: "root".into(), path: data_dir.display().to_string(), enabled: true,
@@ -127,10 +143,10 @@ async fn agent_state_keeps_identity_and_independent_revisions_during_concurrent_
             manager.apply_forwards_desired(revision, vec![ForwardConfig {
                 port: 9000, name: format!("app-{revision}"), keep_prefix: true, trusted: false,
             }]).unwrap();
-            second.done.send(manager.apply_switchboard(second.value)).unwrap();
+            second.done.send(save(&mut manager, second.value)).unwrap();
         }
         let last = rx.recv().await.unwrap();
-        last.done.send(manager.apply_switchboard(last.value)).unwrap();
+        last.done.send(save(&mut manager, last.value)).unwrap();
     });
     board.apply(&tx, Reserve { port: None, target: None }).await.unwrap();
     let port = board.outlets[0].port;

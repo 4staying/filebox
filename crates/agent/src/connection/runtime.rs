@@ -5,6 +5,8 @@ use super::*;
 pub(super) struct AgentRuntime {
     pub(super) port_forward: bool,
     pub(super) switchboard: mpsc::Sender<crate::switchboard::Request>,
+    pub(super) wiring_workers: Arc<Semaphore>,
+    pub(super) wiring_commit: Option<session::WiringCommit>,
     pub(super) hub_url: String,
     pub(super) resource_mgr: ResourceManager,
     pub(super) stable_agent_id: String,
@@ -86,6 +88,7 @@ impl AgentRuntime {
             resource_mgr, stable_agent_id, stats_cache, dir_cache, content_cache,
             port_forward: config.port_forward, hub_url: config.hub_url.clone(),
             switchboard,
+            wiring_workers: Arc::new(Semaphore::new(1)), wiring_commit: None,
             office_runtime, temp_store, fs_workers, dir_list_workers, search_inflight,
             search_cancels,
             upload_workers: Arc::new(Semaphore::new(4)),
@@ -101,6 +104,7 @@ impl AgentRuntime {
             // Some fixtures are created outside Tokio. Switchboard tests
             // install a live worker explicitly with their own local policy.
             switchboard: mpsc::channel(1).0,
+            wiring_workers: Arc::new(Semaphore::new(1)), wiring_commit: None,
             stats_cache: StatsCache::new(Duration::from_secs(60)), dir_cache: DirCache::new(),
             content_cache: Arc::new(ContentCache::new(4096, 4096)),
             office_runtime: None, temp_store: None,

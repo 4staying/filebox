@@ -389,6 +389,314 @@ async fn next_reply(replies: &mut mpsc::Receiver<Message>) -> AgentMessage {
     }
 }
 
+// Starting a child may briefly retain a copy of a socket that another test
+// just dropped. Keep that window out of explicit close-and-rebind checks.
+static SOCKET_HANDOFF: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+// A wiring edit used to truncate the shared state before reporting a failed
+// write. Isolate the real OS file-size limit and signal disposition in a child.
+#[cfg(unix)]
+#[tokio::test]
+async fn switchboard_short_write_keeps_the_last_complete_agent_state() {
+    use crate::config_store::PersistedConfig;
+    use filebox_protocol::resources::{CollectionConfig, RootConfig};
+    use filebox_protocol::forwards::ForwardConfig;
+    const CHILD: &str = "FILEBOX_TEST_SHORT_WRITE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let handoff = SOCKET_HANDOFF.lock().await;
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "connection::session::tests::switchboard_short_write_keeps_the_last_complete_agent_state", "--nocapture"])
+            .env(CHILD, "1").spawn().unwrap();
+        drop(handoff);
+        assert!(child.wait().unwrap().success());
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_path_buf();
+    let mut runtime = AgentRuntime::for_tests(&dir);
+    let mgr = &mut runtime.resource_mgr;
+    mgr.apply_desired(7, vec![RootConfig {
+        name: "docs".into(), path: dir.display().to_string(), enabled: true, pinned_folders: vec!["/pin".into()],
+    }]).unwrap();
+    mgr.apply_collections_desired(8, vec![CollectionConfig { name: "reports".into(), items: vec![] }]).unwrap();
+    mgr.trusted_ports = crate::trusted_ports::TrustedPorts::parse("9000").unwrap();
+    mgr.apply_forwards_desired(9, vec![ForwardConfig {
+        name: "app".into(), port: 9000, keep_prefix: true, trusted: false,
+    }]).unwrap();
+    let path = dir.join("agent_state.json");
+    let before = std::fs::read(&path).unwrap();
+    let id = mgr.agent_id().to_owned();
+    runtime.switchboard = crate::switchboard::start(None, mgr.trusted_ports.clone());
+    let (sink, mut replies) = capture();
+    let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // Only this subprocess sees the limit. The old JSON fits, the edit does not.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        let cap = libc::rlimit { rlim_cur: before.len() as libc::rlim_t + 12, ..limit };
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &cap), 0);
+    }
+    session.dispatch(reserve_request("short")).unwrap();
+    let reply = wiring_response(&mut session, &mut replies).await;
+    unsafe { assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0); }
+    assert!(matches!(reply, AgentMessage::SwitchboardResponse { board: None, error: Some(_), .. }));
+    assert!(session.runtime.resource_mgr.config.switchboard.is_none());
+    assert!(std::fs::read(&path).unwrap() == before, "short write damaged the live state file");
+    let restarted = PersistedConfig::load_or_create(&dir);
+    assert_eq!(restarted.agent_id, id);
+    assert_eq!(restarted.roots[0].pinned_folders, ["/pin"]);
+    assert_eq!(restarted.collections[0].name, "reports");
+    assert_eq!(restarted.forwards[0].port, 9000);
+    assert!(restarted.switchboard.is_none());
+    session.dispatch(reserve_request("retry")).unwrap();
+    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = wiring_response(&mut session, &mut replies).await
+        else { panic!("retry should succeed on the same revision"); };
+    assert_eq!(board.revision, 1);
+    session.shutdown().await;
+}
+
+fn reserve_request(id: &str) -> HubMessage {
+    use filebox_protocol::switchboard::{SwitchboardAction, SwitchboardUpdate};
+    HubMessage::SwitchboardRequest {
+        req_id: id.into(),
+        update: Some(SwitchboardUpdate {
+            revision: 0, action: SwitchboardAction::Reserve { port: None, target: None },
+        }),
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn switchboard_stalled_state_path_does_not_block_ping_or_listing() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let mut runtime = AgentRuntime::for_tests(temp.path());
+    runtime.resource_mgr.apply_desired(1, vec![filebox_protocol::resources::RootConfig {
+        name: "reports".into(), path: temp.path().display().to_string(), enabled: true, pinned_folders: vec![],
+    }]).unwrap();
+    runtime.switchboard = crate::switchboard::start(None, Default::default());
+    let path = temp.path().join("agent_state.json");
+    std::fs::rename(&path, temp.path().join("prior")).unwrap();
+    let fifo = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    // A separate OS thread releases even a synchronous open on the old code.
+    let (finish, wait) = std::sync::mpsc::channel();
+    let guard = std::thread::spawn(move || {
+        if wait.recv_timeout(Duration::from_secs(2)).is_err() {
+            let _reader = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(3));
+        }
+    });
+    let (sink, mut replies) = capture();
+    let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+    session.dispatch(reserve_request("slow")).unwrap();
+    let start = Instant::now();
+    let mut read = Box::pin(futures_util::stream::once(async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Ok::<_, std::io::Error>(Message::Text(serde_json::to_string(&HubMessage::Ping).unwrap().into()))
+    }).chain(futures_util::stream::once(async {
+        let list = HubMessage::FsListRequest {
+            req_id: "list".into(), root: "reports".into(), path: "/".into(), limit: 20, cursor: None, dirs_only: None,
+        };
+        Ok(Message::Text(serde_json::to_string(&list).unwrap().into()))
+    })).chain(futures_util::stream::pending()));
+    let mut rejected = false;
+    tokio::select! {
+        reason = session.drive(&mut read) => panic!("unexpected disconnect: {reason:?}"),
+        _ = async {
+            let (mut pong, mut list, mut result) = (false, false, false);
+            while !(pong && list && result) {
+                match next_reply(&mut replies).await {
+                    AgentMessage::Pong => pong = true,
+                    AgentMessage::FsListResponse { error: None, .. } => list = true,
+                    AgentMessage::SwitchboardResponse { error, .. } => {
+                        rejected = error.is_some();
+                        result = true;
+                    }
+                    other => panic!("unexpected reply: {other:?}"),
+                }
+            }
+        } => {}
+    }
+    let elapsed = start.elapsed();
+    let _ = finish.send(());
+    guard.join().unwrap();
+    assert!(elapsed < Duration::from_secs(1), "wiring blocked the session for {elapsed:?}");
+    assert!(rejected && session.runtime.resource_mgr.config.switchboard.is_none());
+    session.shutdown().await;
+}
+
+async fn next_wiring(session: &mut ConnectionSession<'_>) -> resources::WiringWork {
+    tokio::time::timeout(Duration::from_secs(5), session.wiring_rx.recv()).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn switchboard_cancellation_and_deadline_discard_staged_files_and_sockets() {
+    use filebox_protocol::switchboard::{SwitchboardAction, SwitchboardUpdate};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent_state.json");
+    let mut runtime = AgentRuntime::for_tests(dir.path());
+    runtime.resource_mgr.apply_desired(1, vec![filebox_protocol::resources::RootConfig {
+        name: "revoked".into(), path: dir.path().display().to_string(), enabled: true, pinned_folders: vec![],
+    }]).unwrap();
+    runtime.switchboard = crate::switchboard::start(None, Default::default());
+    let before = std::fs::read(&path).unwrap();
+    let workers = runtime.wiring_workers.clone();
+    let (sink, mut replies) = capture();
+    let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+    // Keep the address outside the ephemeral and automatic ranges used by
+    // parallel loopback tests. Check that the very same socket is reusable.
+    let _handoff = SOCKET_HANDOFF.lock().await;
+    let mut candidate = (21000..21100).find_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok()).unwrap();
+    let port = candidate.local_addr().unwrap().port();
+    for id in ["cancel", "deadline", "change"] {
+        drop(candidate);
+        session.dispatch(HubMessage::SwitchboardRequest {
+            req_id: id.into(),
+            update: Some(SwitchboardUpdate {
+                revision: 0, action: SwitchboardAction::Reserve { port: Some(port), target: None },
+            }),
+        }).unwrap();
+        let start = tokio::select! {
+            work = next_wiring(&mut session) => work,
+            reply = next_reply(&mut replies) => panic!("{id} rejected before staging: {reply:?}"),
+        };
+        session.handle_wiring(start);
+        // Hold the prepared update just before the owner can publish it.
+        let ready = tokio::select! {
+            work = next_wiring(&mut session) => work,
+            reply = next_reply(&mut replies) => panic!("{id} failed during staging: {reply:?}"),
+        };
+        assert!(std::fs::read(&path).unwrap() == before);
+        match id {
+            "cancel" => session.dispatch(HubMessage::Cancel { req_id: id.into() }).unwrap(),
+            "deadline" => {
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(31)).await;
+            }
+            _ => {
+                session.runtime.resource_mgr.apply_desired(5, vec![]).unwrap();
+                session.runtime.resource_mgr.apply_collections_desired(6, vec![]).unwrap();
+                session.runtime.resource_mgr.apply_forwards_desired(7, vec![]).unwrap();
+            }
+        }
+        session.handle_wiring(ready);
+        if id == "deadline" { tokio::time::resume(); }
+        let reply = wiring_response(&mut session, &mut replies).await;
+        assert!(matches!(reply, AgentMessage::SwitchboardResponse { error: Some(_), board: None, .. }));
+        let _idle = tokio::time::timeout(Duration::from_secs(5), workers.acquire()).await.unwrap().unwrap();
+        candidate = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        if id != "change" { assert!(std::fs::read(&path).unwrap() == before); }
+        assert!(session.fs_cancellations.lock().unwrap().is_empty());
+    }
+    let restarted = ResourceManager::new(dir.path().to_path_buf());
+    assert_eq!(restarted.state_revisions(), (5, 6, 7));
+    assert!(restarted.roots().is_empty());
+    assert!(restarted.config.switchboard.is_none());
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn switchboard_wait_for_storage_times_out_and_cannot_commit_on_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut runtime = AgentRuntime::for_tests(dir.path());
+    runtime.switchboard = crate::switchboard::start(None, Default::default());
+    let root = dir.path().join("reports");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("file.txt"), b"fixture").unwrap();
+    runtime.resource_mgr.apply_desired(1, vec![filebox_protocol::resources::RootConfig {
+        name: "docs".into(), path: root.display().to_string(), enabled: true, pinned_folders: vec![],
+    }]).unwrap();
+    let workers = runtime.wiring_workers.clone();
+    let (sink, mut replies) = capture();
+    let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+    let path = dir.path().join("agent_state.json");
+    let before = std::fs::read(&path).unwrap();
+    session.dispatch(reserve_request("deadline")).unwrap();
+    let resources::WiringWork::Prepare(request, change) = next_wiring(&mut session).await
+        else { panic!("expected a wiring edit"); };
+    let prepare = session.runtime.resource_mgr.prepare_switchboard(change.value.clone());
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    session.stage_wiring(request, change, move || {
+        let file = prepare()?;
+        let _ = started.send(());
+        paused.recv_timeout(Duration::from_secs(10)).unwrap();
+        Ok(file)
+    });
+    tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap();
+    session.dispatch(HubMessage::Ping).unwrap();
+    assert!(matches!(wiring_response(&mut session, &mut replies).await, AgentMessage::Pong));
+    session.dispatch(HubMessage::FsListRequest {
+        req_id: "list".into(), root: "docs".into(), path: "/".into(), limit: 20, cursor: None, dirs_only: None,
+    }).unwrap();
+    assert!(matches!(wiring_response(&mut session, &mut replies).await,
+        AgentMessage::FsListResponse { items, error: None, .. } if items.len() == 1));
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(21)).await;
+    tokio::time::resume();
+    let reply = wiring_response(&mut session, &mut replies).await;
+    assert!(matches!(reply, AgentMessage::SwitchboardResponse { error: Some(e), .. } if e.contains("timed out")));
+    assert_eq!(workers.available_permits(), 0);
+    resume.send(()).unwrap();
+    let _idle = tokio::time::timeout(Duration::from_secs(5), workers.acquire()).await.unwrap().unwrap();
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    session.dispatch(HubMessage::SwitchboardRequest { req_id: "read".into(), update: None }).unwrap();
+    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = wiring_response(&mut session, &mut replies).await
+        else { panic!("read failed"); };
+    assert_eq!(board.revision, 0);
+    assert!(board.outlets.is_empty() && std::fs::read(&path).unwrap() == before);
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn switchboard_publish_serializes_resource_saves_and_survives_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut runtime = AgentRuntime::for_tests(dir.path());
+    runtime.switchboard = crate::switchboard::start(None, Default::default());
+    for revision in 0..2 {
+        let (sink, mut replies) = capture();
+        let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+        let mut request = reserve_request("edit");
+        if let HubMessage::SwitchboardRequest { update: Some(update), .. } = &mut request {
+            update.revision = revision;
+        }
+        session.dispatch(request).unwrap();
+        for _ in 0..2 {
+            let work = next_wiring(&mut session).await;
+            session.handle_wiring(work);
+        }
+        assert!(session.runtime.wiring_commit.is_some());
+        if revision == 0 {
+            session.shutdown().await;
+            drop(session);
+            let (sink, receiver) = capture();
+            replies = receiver;
+            session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+        }
+        session.dispatch(HubMessage::ResourcesSetDesired {
+            req_id: "roots".into(), desired_revision: revision + 1, roots: vec![],
+        }).unwrap();
+        session.dispatch(HubMessage::Ping).unwrap();
+        let (mut pong, mut applied) = (false, false);
+        while !(pong && applied) {
+            match wiring_response(&mut session, &mut replies).await {
+                AgentMessage::ResourcesApplied { .. } => applied = true,
+                AgentMessage::Pong => pong = true,
+                AgentMessage::ResourcesUpdated { .. } | AgentMessage::SwitchboardResponse { .. } => {}
+                other => panic!("unexpected reply: {other:?}"),
+            }
+        }
+        let restarted = ResourceManager::new(dir.path().to_path_buf());
+        assert_eq!(restarted.resource_revision(), revision + 1);
+        assert_eq!(restarted.config.switchboard.unwrap()["revision"], revision + 1);
+        session.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn switchboard_drops_uncommitted_edits_on_disconnect_and_keeps_resource_updates() {
     use filebox_protocol::switchboard::{SwitchboardAction, SwitchboardUpdate};
@@ -419,7 +727,11 @@ async fn switchboard_drops_uncommitted_edits_on_disconnect_and_keeps_resource_up
         else { panic!("expected the uncommitted revision to remain available"); };
     assert_eq!(board.revision, 1);
     assert_eq!(board.outlets.len(), 1);
-    session.runtime.resource_mgr.apply_collections_desired(9, vec![]).unwrap();
+    session.dispatch(HubMessage::CollectionsSetDesired {
+        req_id: "collections".into(), desired_revision: 9, collections: vec![],
+    }).unwrap();
+    assert!(matches!(wiring_response(&mut session, &mut replies).await, AgentMessage::CollectionsUpdated { .. }));
+    assert!(matches!(wiring_response(&mut session, &mut replies).await, AgentMessage::CollectionsApplied { .. }));
     let state = crate::config_store::PersistedConfig::load_or_create(&temp.path().to_path_buf());
     assert_eq!((state.resource_revision, state.collections_revision), (7, 9));
     assert_eq!(state.switchboard.unwrap()["outlets"][0]["port"], board.outlets[0].port);
@@ -435,7 +747,11 @@ async fn switchboard_ignores_disabled_web_forwarding_and_untrusted_saved_forward
     let dir = temp.path().to_path_buf();
     let service = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target = service.local_addr().unwrap().port();
-    let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    // Never contend with parallel tests obtaining ephemeral ports between
+    // saving the historical entry and asking the worker to bind it.
+    let _handoff = SOCKET_HANDOFF.lock().await;
+    let candidate = (21100..21200).find_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok()).unwrap();
+    let port = candidate.local_addr().unwrap().port();
     let saved = [port, target].map(|port| ForwardConfig {
         port, name: format!("Old {port}"), keep_prefix: false, trusted: false,
     });
@@ -448,14 +764,16 @@ async fn switchboard_ignores_disabled_web_forwarding_and_untrusted_saved_forward
     runtime.switchboard = crate::switchboard::start(runtime.resource_mgr.config.switchboard.clone(), Default::default());
     let (sink, mut replies) = capture();
     let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+    drop(candidate);
     session.dispatch(HubMessage::SwitchboardRequest {
         req_id: "reserve".into(),
         update: Some(SwitchboardUpdate {
             revision: 0, action: SwitchboardAction::Reserve { port: Some(port), target: Some(target) },
         }),
     }).unwrap();
-    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = wiring_response(&mut session, &mut replies).await
-        else { panic!("expected independent local outlet"); };
+    let reply = wiring_response(&mut session, &mut replies).await;
+    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = reply
+        else { panic!("expected independent local outlet, got {reply:?}"); };
     assert_eq!(board.outlets[0].port, port);
     assert_eq!(board.outlets[0].target, Some(target));
     assert!(board.outlets[0].listen_error.is_none());

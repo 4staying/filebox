@@ -97,6 +97,84 @@ impl PersistedConfig {
     }
 }
 
+// A short-lived snapshot under ResourceManager's ownership. Preparing it
+// cannot truncate the live state. Only the owner may authorize publication.
+pub(crate) struct StagedConfig {
+    dir: tempfile::TempDir,
+    target: PathBuf,
+}
+
+impl StagedConfig {
+    pub(crate) fn publish(&self) -> std::io::Result<()> {
+        std::fs::rename(self.dir.path().join("agent_state.json"), &self.target)
+    }
+}
+
+impl PersistedConfig {
+    pub(crate) fn stage(&self, data_dir: &std::path::Path) -> std::io::Result<StagedConfig> {
+        use std::fs::{File, OpenOptions};
+        use std::io::{Error, ErrorKind};
+        let path = data_dir.join("agent_state.json");
+        // Follow the original link, never replace it or open a FIFO/device.
+        let target = path.canonicalize()?;
+        let check = || -> std::io::Result<File> {
+            let mut options = OpenOptions::new();
+            options.read(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+            }
+            if !target.metadata()?.is_file() || path.canonicalize()? != target {
+                return Err(Error::new(ErrorKind::InvalidInput, "Invalid Agent state file"));
+            }
+            let file = options.open(&target)?;
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.permissions().readonly() {
+                return Err(Error::new(ErrorKind::PermissionDenied, "Not a writable state file"));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.nlink() != 1 || meta.uid() != unsafe { libc::geteuid() } {
+                    return Err(Error::new(ErrorKind::PermissionDenied, "Cannot replace shared state file"));
+                }
+            }
+            Ok(file)
+        };
+        let existing = check()?;
+        let parent = target.parent().ok_or(ErrorKind::InvalidInput)?;
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir_in(parent)?;
+        // Use the existing serializer and 0600 permissions. Never fall back to
+        // an in-place write when the filesystem cannot stage the update.
+        self.save_fallible(&dir.path().to_path_buf())?;
+        let staged = OpenOptions::new().write(true).open(dir.path().join("agent_state.json"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            staged.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        staged.sync_all()?;
+        let current = check()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let (a, b) = (existing.metadata()?, current.metadata()?);
+            if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+                return Err(Error::new(ErrorKind::InvalidInput, "Agent state file changed"));
+            }
+        }
+        drop((existing, current));
+        Ok(StagedConfig { dir, target })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

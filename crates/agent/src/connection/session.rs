@@ -6,6 +6,7 @@ use super::*;
 #[path = "search.rs"] mod search;
 #[path = "office.rs"] mod office;
 #[path = "uploads.rs"] mod uploads;
+pub(super) use resources::WiringCommit;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum DisconnectReason {
@@ -31,8 +32,9 @@ pub(super) struct ConnectionSession<'a> {
     assigned_agent_id: String,
     writer: ConnectionWriter,
     control_tx: mpsc::Sender<Message>,
-    wiring_tx: mpsc::Sender<crate::switchboard::WiringChange>,
-    wiring_rx: mpsc::Receiver<crate::switchboard::WiringChange>,
+    wiring_tx: mpsc::Sender<resources::WiringWork>,
+    wiring_rx: mpsc::Receiver<resources::WiringWork>,
+    deferred_updates: std::collections::VecDeque<HubMessage>,
     search_tx: mpsc::Sender<AgentMessage>,
     office_tx: mpsc::Sender<AgentMessage>,
     stats_tx: mpsc::Sender<AgentMessage>,
@@ -75,6 +77,7 @@ impl<'a> ConnectionSession<'a> {
         Self {
             runtime, assigned_agent_id, writer, control_tx, search_tx, office_tx,
             wiring_tx, wiring_rx,
+            deferred_updates: Default::default(),
             stats_tx, fs_tx, temp_tx, dir_tx,
             fs_admission: Arc::new(Semaphore::new(FS_MAX_INFLIGHT)),
             tunnel_admission: Arc::new(Semaphore::new(256)),
@@ -98,6 +101,12 @@ impl<'a> ConnectionSession<'a> {
             // Updated + Applied before accepting any new request; the fair
             // writer only frees capacity. Liveness still runs while paused.
             let control_ready = self.control_tx.capacity() >= CONTROL_REPLY_SLOTS;
+            if control_ready && self.runtime.wiring_commit.is_none() {
+                if let Some(update) = self.deferred_updates.pop_front() {
+                    if let Err(reason) = self.dispatch(update) { return reason; }
+                    continue;
+                }
+            }
             tokio::select! {
                 result = &mut self.writer.0 => {
                     if let Err(error) = result { tracing::warn!("Agent WS writer ended: {}", error); }
@@ -112,15 +121,13 @@ impl<'a> ConnectionSession<'a> {
                 Some(result) = self.tasks.join_next(), if !self.tasks.is_empty() => {
                     if let Err(error) = result { tracing::warn!("Agent worker task ended unexpectedly: {}", error); }
                 }
-                Some(change) = self.wiring_rx.recv() => {
-                    let result = self.runtime.resource_mgr.apply_switchboard(change.value);
-                    let _ = change.done.send(result);
-                }
+                Some(work) = self.wiring_rx.recv(), if self.runtime.wiring_commit.is_none() => self.handle_wiring(work),
+                _ = WiringCommit::finish(&mut self.runtime.wiring_commit, &mut self.runtime.resource_mgr) => {}
                 _ = tokio::time::sleep_until(last_message + NO_MESSAGE_TIMEOUT) => {
                     tracing::warn!("No message from hub in {}s, reconnecting", NO_MESSAGE_TIMEOUT.as_secs());
                     return DisconnectReason::InboundTimeout;
                 }
-                message = read.next(), if control_ready => {
+                message = read.next(), if control_ready && self.deferred_updates.len() < CONTROL_QUEUE_CAPACITY => {
                     if matches!(&message, Some(Ok(_))) { last_message = tokio::time::Instant::now(); }
                     match message {
                         None => return DisconnectReason::StreamEnded,
@@ -153,11 +160,20 @@ impl<'a> ConnectionSession<'a> {
 
     fn dispatch(&mut self, message: HubMessage) -> Result<(), DisconnectReason> {
         self.temp_writers.retain(|_, writer| writer.is_active());
+        // Serialize only state mutations during the final rename. Reads, Ping
+        // and Cancel continue through their ordinary handlers during all I/O.
+        if self.runtime.wiring_commit.is_some() && matches!(message, HubMessage::ResourcesSetDesired { .. }
+            | HubMessage::CollectionsSetDesired { .. } | HubMessage::ForwardsSetDesired { .. }) {
+            self.deferred_updates.push_back(message);
+            return Ok(());
+        }
         match message {
             HubMessage::SwitchboardRequest { req_id, update } => {
-                if let (Ok(slot), Ok(reply)) = (self.runtime.switchboard.try_reserve(), self.stats_tx.clone().try_reserve_owned()) {
+                if let (Ok(slot), Ok(reply)) = (self.runtime.switchboard.clone().try_reserve_owned(), self.stats_tx.clone().try_reserve_owned()) {
+                    let changes = if update.is_some() { self.wiring_writer(req_id.clone()) }
+                        else { mpsc::channel(1).0 };
                     slot.send(crate::switchboard::Request {
-                        req_id, update, reply, changes: self.wiring_tx.clone(),
+                        req_id, update, reply, changes,
                     });
                     return Ok(());
                 }

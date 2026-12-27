@@ -136,14 +136,22 @@ impl ResourceManager {
         Self { config, data_dir, trusted_ports: Default::default() }
     }
 
-    pub(crate) fn apply_switchboard(&mut self, wiring: serde_json::Value) -> Result<(), String> {
-        let previous = self.config.switchboard.replace(wiring);
-        if let Err(error) = self.config.save_fallible(&self.data_dir) {
-            self.config.switchboard = previous;
-            tracing::error!(%error, "Failed to persist switchboard");
-            return Err("Cannot save Agent state.".into());
-        }
-        Ok(())
+    pub(crate) fn state_revisions(&self) -> (u64, u64, u64) {
+        (self.config.resource_revision, self.config.collections_revision, self.config.forwards_revision)
+    }
+
+    pub(crate) fn prepare_switchboard(&self, wiring: serde_json::Value)
+        -> impl FnOnce() -> std::io::Result<crate::config_store::StagedConfig> + Send + 'static
+    {
+        let mut snapshot = self.config.clone();
+        snapshot.switchboard = Some(wiring);
+        let dir = self.data_dir.clone();
+        move || snapshot.stage(&dir)
+    }
+
+    // Called by the state owner only after publication has succeeded.
+    pub(crate) fn apply_switchboard(&mut self, wiring: serde_json::Value) {
+        self.config.switchboard = Some(wiring);
     }
 
     pub fn reported_forwards(&self) -> Vec<filebox_protocol::forwards::ForwardConfig> {
