@@ -45,15 +45,49 @@ pub fn start(saved: Option<Box<serde_json::value::RawValue>>, trusted: TrustedPo
                 }
                 request = rx.recv() => {
                     let Some(Request { req_id, update, reply, changes }) = request else { break; };
-                    let result = match &mut board {
-                        Err(error) => Err(error.clone()),
-                        Ok(board) => board.handle(&changes, update).await,
+                    let operation = async {
+                        match &mut board {
+                            Err(error) => Err(error.clone()),
+                            Ok(board) => board.handle(&changes, update).await,
+                        }
                     };
-                    let (board, error) = match result {
-                        Ok(state) => (Some(state), None),
-                        Err(error) => (None, Some(error)),
-                    };
-                    reply.send(AgentMessage::SwitchboardResponse { req_id, board, error });
+                    tokio::pin!(operation);
+                    // A pending operation owns the sockets. Keep other requests
+                    // from tying up the shared stats queue or editing stale data.
+                    let mut reply = Some(reply);
+                    let deadline = tokio::time::sleep(Duration::from_secs(24));
+                    tokio::pin!(deadline);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            result = &mut operation => {
+                                if let Some(reply) = reply.take() {
+                                    let (board, error) = match result {
+                                        Ok(state) => (Some(state), None),
+                                        Err(error) => (None, Some(error)),
+                                    };
+                                    reply.send(AgentMessage::SwitchboardResponse { req_id, board, error });
+                                }
+                                break;
+                            }
+                            // The file job cancels uncommitted writes at 20s.
+                            // Before the Hub's 30s deadline, report uncertainty
+                            // for an issued rename and keep awaiting its outcome.
+                            _ = &mut deadline, if reply.is_some() => {
+                                if let Some(reply) = reply.take() {
+                                    reply.send(AgentMessage::SwitchboardResponse {
+                                        req_id: req_id.clone(), board: None,
+                                        error: Some("The Agent is still saving. Check the wiring before retrying.".into()),
+                                    });
+                                }
+                            }
+                            Some(next) = rx.recv() => {
+                                next.reply.send(AgentMessage::SwitchboardResponse {
+                                    req_id: next.req_id, board: None, error: Some("Switchboard busy. Try again.".into()),
+                                });
+                            }
+                        }
+                    }
                 }
             }
         }

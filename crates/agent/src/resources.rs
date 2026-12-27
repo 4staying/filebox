@@ -15,7 +15,7 @@ pub struct ResourceManager {
     pub config: PersistedConfig,
     pub trusted_ports: crate::trusted_ports::TrustedPorts,
     data_dir: PathBuf,
-    pending: Option<Arc<Mutex<PendingSave>>>,
+    pending: Option<(Arc<Mutex<PendingSave>>, tokio::time::Instant)>,
     #[cfg(test)]
     pub(crate) before_replace: Option<Box<dyn FnOnce() + Send + Sync>>,
     #[cfg(test)]
@@ -136,13 +136,10 @@ impl ResourceManager {
         for forward in &mut forwards {
             forward.trusted = false;
         }
-        let previous = self.config.clone();
-        self.config.forwards_revision = revision;
-        self.config.forwards = forwards;
-        if let Err(error) = self.config.save_fallible(&self.data_dir) {
-            self.config = previous;
-            return Err(format!("Failed to persist forwards: {error}"));
-        }
+        let mut next = self.config.clone();
+        next.forwards_revision = revision;
+        next.forwards = forwards;
+        self.persist(next, "forwards")?;
         Ok(revision)
     }
     pub fn new(data_dir: PathBuf) -> Self {
@@ -154,13 +151,29 @@ impl ResourceManager {
         }
     }
 
+    fn persist(&mut self, next: PersistedConfig, resource: &str) -> Result<(), String> {
+        if self.pending.is_some() {
+            return Err("Agent settings are busy. Retry the change.".into());
+        }
+        next.save_update(&self.data_dir, Some(&self.config), #[cfg(test)] None,
+            |source, target| std::fs::rename(source, target))
+            .map_err(|error| {
+                tracing::error!(%error, resource, "Failed to persist Agent state");
+                format!("Failed to persist {resource}. Check the Agent log.")
+            })?;
+        self.config = next;
+        Ok(())
+    }
+
     pub(crate) fn has_pending_save(&self) -> bool { self.pending.is_some() }
 
-    // Keep settings in receive order. Other resource edits supersede
-    // unfinished wiring. Only an already-issued rename can hold this lock.
+    // Supersede uncommitted wiring. A rename already in the kernel cannot be
+    // cancelled. Give a normal rename a brief chance to settle, then reject
+    // conflicting writes through the existing resource handlers.
     pub(crate) async fn finish_save(&mut self) {
-        if let Some(pending) = &self.pending {
-            let mut save = pending.lock().await;
+        if let Some((pending, until)) = &self.pending {
+            // One shared budget per save, even for a burst of settings changes.
+            let Ok(mut save) = tokio::time::timeout_at(*until, pending.lock()).await else { return; };
             if let Some(done) = save.done.take() {
                 let _ = done.send(Err("Agent settings changed. Retry the wiring update.".into()));
             }
@@ -177,13 +190,13 @@ impl ResourceManager {
         permit: OwnedSemaphorePermit,
         cancel: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> impl std::future::Future<Output = ()> + Send + 'static {
-        let mut snapshot = self.config.clone();
-        snapshot.switchboard = Some(change.value);
+        let previous = self.config.clone();
         let dir = self.data_dir.clone();
         let pending = Arc::new(Mutex::new(PendingSave {
             done: Some(change.done), saved: None,
         }));
-        self.pending = Some(pending.clone());
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
+        self.pending = Some((pending.clone(), until));
         let writer = pending.clone();
         #[cfg(test)]
         let (before_replace, at_rename) = (self.before_replace.take(), self.at_rename.take());
@@ -191,7 +204,9 @@ impl ResourceManager {
             let _permit = permit;
             let cancelled = || flag.load(Ordering::Acquire) || tokio::time::Instant::now() >= deadline;
             if cancelled() { return Err(std::io::ErrorKind::Interrupted.into()); }
-            snapshot.save_wiring(&dir, #[cfg(test)] before_replace, |source, target| {
+            let mut snapshot = previous.clone();
+            snapshot.switchboard = Some(change.value);
+            snapshot.save_update(&dir, Some(&previous), #[cfg(test)] before_replace, |source, target| {
                 let mut save = writer.try_lock().map_err(|_| std::io::ErrorKind::Interrupted)?;
                 if save.done.is_none() || cancelled() {
                     return Err(std::io::ErrorKind::Interrupted.into());
@@ -273,9 +288,10 @@ impl ResourceManager {
         }
 
         // All valid — apply atomically
-        self.config.resource_revision = desired_revision;
-        self.config.roots = roots;
-        self.config.save(&self.data_dir);
+        let mut next = self.config.clone();
+        next.resource_revision = desired_revision;
+        next.roots = roots;
+        self.persist(next, "resources")?;
 
         tracing::info!(
             "Applied resources: rev={}, {} roots",
@@ -335,9 +351,10 @@ impl ResourceManager {
             }
         }
 
-        self.config.collections_revision = desired_revision;
-        self.config.collections = collections;
-        self.config.save(&self.data_dir);
+        let mut next = self.config.clone();
+        next.collections_revision = desired_revision;
+        next.collections = collections;
+        self.persist(next, "collections")?;
 
         tracing::info!(
             "Applied collections: rev={}, {} collections",

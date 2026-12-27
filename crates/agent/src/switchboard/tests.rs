@@ -183,6 +183,67 @@ async fn agent_state_keeps_identity_and_independent_revisions_during_concurrent_
 }
 
 #[tokio::test]
+async fn stale_manager_cannot_restore_a_disconnected_route_even_on_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent_state.json");
+    let mut current = ResourceManager::new(dir.path().into());
+    let service = local().await;
+    let outlet = local().await.local_addr().unwrap().port();
+    let target = Some(service.local_addr().unwrap().port());
+    let wiring = |revision, target: Option<u16>| serde_json::value::to_raw_value(&Saved {
+        revision, outlets: vec![Wire { port: outlet, target }],
+    }).unwrap();
+    save(&mut current, wiring(1, target)).await.unwrap();
+    let mut stale = ResourceManager::new(dir.path().into());
+    let (mut running, changes) = load(&dir, Default::default()).await;
+    save(&mut current, wiring(2, None)).await.unwrap();
+    let disconnected = std::fs::read(&path).unwrap();
+    for _ in 0..2 {
+        let edit = Reserve { port: None, target: None };
+        assert!(running.apply(&changes, edit).await.is_err());
+        assert_eq!(running.revision, 1);
+        assert_eq!(running.outlets.len(), 1);
+    }
+    drop(running);
+    assert!(stale.apply_desired(1, vec![]).is_err());
+    assert!(stale.apply_collections_desired(1, vec![]).is_err());
+    assert!(stale.apply_forwards_desired(1, vec![]).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), disconnected);
+    let (board, _) = load(&dir, Default::default()).await;
+    assert_eq!(board.revision, 2);
+    assert_eq!(board.outlets[0].wire().target, None);
+}
+
+#[tokio::test]
+async fn duplicate_wiring_never_resets_the_agent_or_activates_an_ambiguous_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent_state.json");
+    let port = local().await.local_addr().unwrap().port();
+    let valid = format!(r#"{{"revision":2,"outlets":[{{"port":{port},"target":3030}}]}}"#);
+    for (first, second) in [("null", "null"), ("null", valid.as_str()), (valid.as_str(), "null")] {
+        let text = format!(r#"{{
+            "agent_id":"keep","resource_revision":17,"roots":[{{"name":"docs","path":"/","enabled":true,"pinned_folders":["/x"]}}],
+            "collections_revision":3,"collections":[{{"name":"set","items":[]}}],
+            "forwards_revision":7,"forwards":[{{"name":"app","port":3090}}],
+            "switchboard":{first},"switchboard":{second}
+        }}"#);
+        std::fs::write(&path, &text).unwrap();
+        let mut manager = ResourceManager::new(dir.path().into());
+        assert_eq!(manager.agent_id(), "keep");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        let board = Board::load(manager.config.switchboard.clone(), Default::default()).await;
+        assert!(board.is_err() || board.unwrap().outlets.is_empty());
+        manager.apply_desired(18, manager.roots().to_vec()).unwrap();
+        let state = ResourceManager::new(dir.path().into()).config;
+        assert_eq!(state.agent_id, "keep");
+        assert_eq!((state.resource_revision, state.collections_revision, state.forwards_revision), (18, 3, 7));
+        assert_eq!(state.roots[0].pinned_folders, ["/x"]);
+        assert_eq!(state.collections[0].name, "set");
+        assert_eq!(state.forwards[0].port, 3090);
+    }
+}
+
+#[tokio::test]
 async fn unreadable_wiring_values_do_not_reset_or_replace_other_resources() {
     use crate::config_store::PersistedConfig;
     for invalid in [r#"{"revision":1e400,"outlets":[]}"#.to_string(), format!("{}1{}", "[".repeat(135), "]".repeat(135))] {
