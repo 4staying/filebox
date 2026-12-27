@@ -264,57 +264,59 @@ export function HubActivity({ agents }: { agents: api.AgentInfo[] }) {
   const notice = { ...faint, padding: '9px 12px', borderRadius: radius.md };
   const online = agents.filter(a => a.status !== 'offline').length;
   return (
-    <div style={{ ...layout.page, ...layout.scroll, fontVariantNumeric: 'tabular-nums', color: c.text, display: 'block' }}>
-      <div style={{ ...layout.stack, maxWidth: 940, padding: mobile ? '14px 10px 26px' : '20px 24px 30px', gap: 14 }}>
-        <header style={split}>
-          <div>
-            <p style={layout.eyebrow}>Hub</p>
-            <h2 style={layout.pageTitle}>Activity</h2>
-          </div>
-          {data && <div style={{ ...row, ...faint }}>
-            <span style={{ width: 7, height: 7, borderRadius: radius.pill, background: error ? c.warning : online ? c.success : c.textMuted }} />
-            {online} {online === 1 ? 'agent' : 'agents'} connected
-            <span style={{ paddingLeft: 8, borderLeft: border }}>Up {elapsed(data.uptime_sec)}</span>
+    <div style={{ ...layout.page, fontVariantNumeric: 'tabular-nums', color: c.text }}>
+      <header style={{ ...layout.pageHeader, flexWrap: 'wrap', ...(mobile && { padding: '14px 16px 12px', gap: 8 }) }}>
+        <div style={{ ...layout.pageHeaderText, flex: '1 0 auto' }}>
+          <p style={layout.eyebrow}>Hub</p>
+          <h2 style={layout.pageTitle}>Activity</h2>
+        </div>
+        {data && <div style={{ ...layout.headerBadge, color: c.textSecondary }}>
+          <span style={{ ...layout.statusDot, background: error ? c.warning : online ? c.success : c.textMuted }} />
+          {online} {online === 1 ? 'agent' : 'agents'} connected
+          <span style={{ paddingLeft: 8, borderLeft: border }}>Up {elapsed(data.uptime_sec)}</span>
+        </div>}
+      </header>
+      <div style={layout.scroll}>
+        <div style={{ ...layout.stack, maxWidth: 940, padding: mobile ? '14px 10px 26px' : '20px 24px 30px', gap: 14 }}>
+          {error && <div role="alert" style={{ ...notice, ...split, background: c.dangerBg }}>
+            <span>{error}{data && ' Showing the last successful update.'}</span>
+            <button onClick={retry} style={{ ...button, color: c.accent }}>Retry</button>
           </div>}
-        </header>
-        {error && <div role="alert" style={{ ...notice, ...split, background: c.dangerBg }}>
-          <span>{error}{data && ' Showing the last successful update.'}</span>
-          <button onClick={retry} style={{ ...button, color: c.accent }}>Retry</button>
-        </div>}
-        {!data && !error && <span role="status" style={faint}>Loading activity…</span>}
-        {data?.history_unavailable && <div role="alert" style={{ ...notice, background: c.warningBg }}>
-          History storage is unavailable. Live data stays in memory while the Hub retries.
-        </div>}
-        {data && <>
-          <section style={layout.card} aria-label="Traffic">
-            <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr 1fr' : 'repeat(4, 1fr)', rowGap: 16, padding: '17px 0', borderBottom: border }}>
-              <Metric label="To browsers" value={data.rate.sent_bps} speed="out" mobile={mobile} />
-              <Metric label="From browsers" value={data.rate.received_bps} speed="in" mobile={mobile} />
-              <Metric label="Sent in 24h" value={data.sent_24h} mobile={mobile} />
-              <Metric label="Received in 24h" value={data.received_24h} mobile={mobile} />
-            </div>
-            <div style={{ ...split, padding: mobile ? '12px 12px 4px' : '14px 18px 6px' }}>
-              <div style={row}>
-                <h3 style={layout.cardTitle}>Traffic</h3>
-                <span style={{ ...faint, fontSize: 11 }}>{hours === 1 ? 1 : hours === 6 ? 5 : 15} min per bar</span>
+          {!data && !error && <span role="status" style={faint}>Loading activity…</span>}
+          {data?.history_unavailable && <div role="alert" style={{ ...notice, background: c.warningBg }}>
+            History storage is unavailable. Live data stays in memory while the Hub retries.
+          </div>}
+          {data && <>
+            <section style={layout.card} aria-label="Traffic">
+              <div style={{ display: 'grid', gridTemplateColumns: mobile ? '1fr 1fr' : 'repeat(4, 1fr)', rowGap: 16, padding: '17px 0', borderBottom: border }}>
+                <Metric label="To browsers" value={data.rate.sent_bps} speed="out" mobile={mobile} />
+                <Metric label="From browsers" value={data.rate.received_bps} speed="in" mobile={mobile} />
+                <Metric label="Sent in 24h" value={data.sent_24h} mobile={mobile} />
+                <Metric label="Received in 24h" value={data.received_24h} mobile={mobile} />
               </div>
-              <div style={{ ...row, gap: 2, padding: 2, borderRadius: radius.md, background: c.bgMuted }}>
-                {([1, 6, 24] as const).map(h => (
-                  <button type="button" key={h} aria-pressed={h === hours} onClick={() => setHours(h)}
-                    style={{ ...button, ...(h === hours && { background: c.surface, color: c.accent, boxShadow: shadow.xs }) }}>{h}h</button>
-                ))}
+              <div style={{ ...split, padding: mobile ? '12px 12px 4px' : '14px 18px 6px' }}>
+                <div style={row}>
+                  <h3 style={layout.cardTitle}>Traffic</h3>
+                  <span style={{ ...faint, fontSize: 11 }}>{hours === 1 ? 1 : hours === 6 ? 5 : 15} min per bar</span>
+                </div>
+                <div style={{ ...row, gap: 2, padding: 2, borderRadius: radius.md, background: c.bgMuted }}>
+                  {([1, 6, 24] as const).map(h => (
+                    <button type="button" key={h} aria-pressed={h === hours} onClick={() => setHours(h)}
+                      style={{ ...button, ...(h === hours && { background: c.surface, color: c.accent, boxShadow: shadow.xs }) }}>{h}h</button>
+                  ))}
+                </div>
               </div>
+              {data.hours === hours ? <Chart key={hours} data={data} mobile={mobile} />
+                : <div style={{ ...faint, padding: 24 }}>{error ? 'History unavailable' : 'Loading history…'}</div>}
+            </section>
+            <Connections data={data} agents={agents} mobile={mobile} />
+            <div style={{ ...faint, lineHeight: 1.55, fontSize: 11.5 }}>
+              The Hub counts file previews, downloads, temporary uploads and Web forwards.
+              {' '}Canceled downloads include bytes already passed to HTTP, even if the browser received less.
+              {' '}Gray intervals have no samples. Tab counts are estimated from live event streams.
             </div>
-            {data.hours === hours ? <Chart key={hours} data={data} mobile={mobile} />
-              : <div style={{ ...faint, padding: 24 }}>{error ? 'History unavailable' : 'Loading history…'}</div>}
-          </section>
-          <Connections data={data} agents={agents} mobile={mobile} />
-          <div style={{ ...faint, lineHeight: 1.55, fontSize: 11.5 }}>
-            The Hub counts file previews, downloads, temporary uploads and Web forwards.
-            {' '}Canceled downloads include bytes already passed to HTTP, even if the browser received less.
-            {' '}Gray intervals have no samples. Tab counts are estimated from live event streams.
-          </div>
-        </>}
+          </>}
+        </div>
       </div>
     </div>
   );

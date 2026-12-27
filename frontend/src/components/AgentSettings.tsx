@@ -6,7 +6,7 @@ import {
   readOfficePdfPreviewPref,
   writeOfficePdfPreviewPref,
 } from './officePreviewSupport';
-import { c, radius, font, shadow, settingsLayout } from '../theme';
+import { c, radius, font, settingsLayout } from '../theme';
 
 interface Props {
   agent: AgentInfo;
@@ -190,25 +190,6 @@ export function AgentSettings({ agent, onRefresh }: Props) {
 
 const styles: Record<string, React.CSSProperties> = {
   ...settingsLayout,
-  headerBadge: {
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 7,
-    flexShrink: 0,
-    padding: '6px 12px',
-    borderRadius: radius.pill,
-    border: `1px solid ${c.border}`,
-    background: c.surface,
-    fontSize: 12.5,
-    fontWeight: 500,
-    boxShadow: shadow.xs,
-  },
-  statusDot: {
-    width: 7,
-    height: 7,
-    borderRadius: radius.pill,
-    flexShrink: 0,
-  },
   propGrid: {
     margin: 0,
     padding: '4px 8px 12px',
