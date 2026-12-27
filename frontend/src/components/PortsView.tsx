@@ -5,6 +5,7 @@ import { useIsMobile } from '../state/useIsMobile';
 import { useIsStandalone } from '../state/useIsStandalone';
 import { c, font, radius, settingsLayout, shadow } from '../theme';
 import { IconCheck, IconClipboard, IconClose, IconOpenExternal, IconPorts, IconTrash } from './icons';
+import { Switchboard } from './Switchboard';
 
 interface Props {
   agent: api.AgentInfo;
@@ -118,6 +119,8 @@ function ActionIconButton({
 
 function PortsViewContent({ agent, onRefresh }: Props) {
   const isMobile = useIsMobile();
+  const [local, setLocal] = useState(false);
+  const switchboard = local && agent.capabilities?.switchboard;
   const isStandalone = useIsStandalone();
   const { copiedPath, copyToClipboard } = useCopyToClipboard();
   const [port, setPort] = useState('');
@@ -230,14 +233,36 @@ function PortsViewContent({ agent, onRefresh }: Props) {
 
   return (
     <div style={styles.page}>
-      <header style={{ ...styles.pageHeader, ...(isMobile ? styles.pageHeaderMobile : null) }}>
+      <header style={{ ...styles.pageHeader, ...(isMobile ? styles.pageHeaderMobile : null), flexWrap: 'wrap' }}>
         <div style={styles.pageHeaderText}>
           <p style={styles.eyebrow}>{agent.name}</p>
           <h2 style={styles.pageTitle}>Ports</h2>
           {agent.capabilities?.port_forward && (
-            <p style={styles.subtitle}>Open the agent’s local web apps through this Hub.</p>
+            <p style={styles.subtitle}>{switchboard
+              ? 'Route connections between local ports on this Agent.'
+              : 'Open the agent’s local web apps through this Hub.'}</p>
           )}
         </div>
+        {agent.capabilities?.switchboard && (
+          <div role="tablist" aria-label="Port tools" style={styles.tabs}>
+            {['Web forwarding', 'Switchboard'].map((label, index) => {
+              const selected = local === (index === 1);
+              return (
+                <button key={label} type="button" role="tab" aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => setLocal(index === 1)}
+                  onKeyDown={event => {
+                    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                    event.preventDefault();
+                    setLocal(!local);
+                    event.currentTarget.parentElement?.querySelector<HTMLButtonElement>('[aria-selected="false"]')?.focus();
+                  }}
+                  style={{ ...styles.tab, ...(selected ? styles.tabActive : null) }}
+                >{label}</button>
+              );
+            })}
+          </div>
+        )}
       </header>
 
       <section
@@ -248,7 +273,9 @@ function PortsViewContent({ agent, onRefresh }: Props) {
         }}
       >
         <div style={{ ...styles.stack, ...(isMobile ? styles.stackMobile : null) }}>
-          {!agent.capabilities?.port_forward ? (
+          {switchboard ? (
+            <Switchboard key={agent.registration_id} agent={agent} />
+          ) : !agent.capabilities?.port_forward ? (
             <div style={styles.card}>
               <div style={styles.unavailableBody}>
                 <div style={styles.emptyIconWrap}>
@@ -563,7 +590,17 @@ const styles = {
   pageHeader: settingsLayout.pageHeader,
   pageHeaderMobile: {
     padding: '14px 16px 12px',
+    flexDirection: 'column',
+    gap: 10,
   },
+  tabs: {
+    display: 'flex', padding: 3, gap: 2, background: c.bgMuted, borderRadius: radius.md,
+  },
+  tab: {
+    fontFamily: font.sans, fontSize: 12.5, fontWeight: 500, color: c.textSecondary, cursor: 'pointer',
+    background: 'transparent', border: 0, borderRadius: radius.sm, padding: '6px 11px',
+  },
+  tabActive: { color: c.accent, background: c.surface, boxShadow: shadow.sm },
   pageHeaderText: settingsLayout.pageHeaderText,
   eyebrow: settingsLayout.eyebrow,
   pageTitle: settingsLayout.pageTitle,

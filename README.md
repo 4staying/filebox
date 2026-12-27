@@ -85,6 +85,7 @@ on its own, with no duplicate entries and no lost configuration.
 
 ### Ports
 
+- **Switchboard** keeps up to three fixed loopback addresses on each Agent. Switch targets without interrupting existing local connections. Only settings and status travel through the Hub.
 - Open Agent-local web apps (Jupyter, TensorBoard, dashboards) at `/_fwd/<agent>/<port>/` over multiplexed tunnels — HTTP, SSE, and WebSockets work with no SSH tunnel or base-path setup
 - Loopback-only and deny-all by default: allowlist ports on the Agent via `trusted_ports` / `FILEBOX_AGENT_TRUSTED_PORTS` (only forward trusted apps)
 - Optional **App uses this base path** mode (`keep_prefix`) for apps mounted on a fixed prefix; see the [Ports guide](https://4staying.github.io/filebox/features/ports)
@@ -113,9 +114,9 @@ on its own, with no duplicate entries and no lost configuration.
 
 ### Security
 
-- Browsing is read-only. Transfer writes only to its dedicated scratch folder;
-  Ports forwards only Agent-local loopback services explicitly allowlisted in
-  the Agent's `trusted_ports` (deny-all by default)
+- Browsing is read-only. Transfer writes only to its dedicated scratch folder.
+  Web forwarding requires an Agent-local `trusted_ports` entry (deny-all by default).
+  Switchboard outlets must stay outside this list and all saved Web forwards.
 - Per-user logins; a separate token authenticates each machine
 - Sensitive files (credentials, private keys, shell history, `.env`, and
   more) are denied by default, even inside allowed folders
@@ -282,7 +283,7 @@ Most users never need this — see [`docs/`](docs/) for development details.
 | `name` | `FILEBOX_AGENT_NAME` | Name shown in the sidebar | `default-agent` |
 | `data_dir` | `FILEBOX_AGENT_DATA_DIR` | Where the agent keeps its state | system data dir + `filebox` |
 | — | `FILEBOX_AGENT_CONFIG` | Agent TOML file to load; environment values override TOML | `./agent.toml` |
-| `port_forward` | `FILEBOX_AGENT_PORT_FORWARD` | Loopback web forwarding: TOML `false` disables, `true` enables. Environment overrides TOML: `off`, `false`, or `0` (case-insensitive) disables; any other value enables. Disabled Agents advertise no forwarding capability and refuse all opens. Restart after changing | `true` |
+| `port_forward` | `FILEBOX_AGENT_PORT_FORWARD` | Controls Web forwarding and Switchboard. TOML `false` disables both. Environment values `off`, `false`, or `0` (case-insensitive) disable both. Other values enable them. Restart after changing. | `true` |
 | `trusted_ports` | `FILEBOX_AGENT_TRUSTED_PORTS` | Agent-local string: comma-separated ports / inclusive ranges, e.g. `"3080,8888,9000-9010"`. Empty/unset denies all; case-insensitive `"all"` is allowed but not recommended. Environment overrides TOML; restart after changing | empty (deny all) |
 | — | `FILEBOX_AGENT_SOFFICE` | Path to `soffice` (enables Office preview) | unset |
 | — | `FILEBOX_AGENT_SOFFICE_DIR` | Directory containing `soffice` | unset |
@@ -401,6 +402,15 @@ Ignore lists and depth limits are set in the UI and applied per request.
 Allowlist ports on the Agent (`trusted_ports = "8888,6006"` in `agent.toml` or
 `FILEBOX_AGENT_TRUSTED_PORTS`) and restart it. Then open **Ports** in the UI,
 add a port and label, and click **Open** to reach it at `/_fwd/<agent>/<port>/`.
+
+### Keep a fixed local address (Ports → Switchboard)
+
+Reserve a port on the selected Agent or leave **Fixed port** blank for automatic
+selection. For example, use `127.0.0.1:12480` in a script on that machine and
+switch its target from `3000` to `5173`. Both targets can be outside
+`trusted_ports`. With `trusted_ports = "all"` there is no eligible outlet.
+**Disconnect** keeps the port reserved. **Release** closes its sessions and frees
+the port. The Agent restores its wiring from `<data_dir>/switchboard.json`.
 
 ### Monitor a machine
 

@@ -146,6 +146,23 @@ impl<'a> ConnectionSession<'a> {
     fn dispatch(&mut self, message: HubMessage) -> Result<(), DisconnectReason> {
         self.temp_writers.retain(|_, writer| writer.is_active());
         match message {
+            HubMessage::SwitchboardRequest { req_id, update } => {
+                let error = if let Some(board) = &self.runtime.switchboard {
+                    if let (Ok(slot), Ok(reply)) = (board.try_reserve(), self.stats_tx.clone().try_reserve_owned()) {
+                        slot.send(crate::switchboard::Request {
+                            req_id, update, reply,
+                            forwards: self.runtime.resource_mgr.config.forwards.iter().map(|f| f.port).collect(),
+                        });
+                        return Ok(());
+                    }
+                    "Switchboard busy. Try again."
+                } else {
+                    "Switchboard disabled on this Agent."
+                };
+                let response = AgentMessage::SwitchboardResponse { req_id, board: None, error: Some(error.into()) };
+                if queue_agent_message(&self.control_tx, &response) { Ok(()) }
+                else { Err(DisconnectReason::ControlQueueClosed) }
+            }
             HubMessage::TunnelOpen { ticket, port, compression } => {
                 let code = if !self.runtime.port_forward { Some("disabled") }
                     else if !self.runtime.resource_mgr.trusted_ports.allows(port) { Some("port_not_trusted") }

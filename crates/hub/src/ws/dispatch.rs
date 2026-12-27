@@ -116,6 +116,7 @@ pub(super) async fn dispatch(context: &AgentContext, text: &str) {
         AgentMessage::FsListResponse { .. }
         | AgentMessage::FsStatResponse { .. }
         | AgentMessage::SysStatsResponse { .. }
+        | AgentMessage::SwitchboardResponse { .. }
         | AgentMessage::WorkspaceSearchResponse { .. }
         | AgentMessage::OfficeConvertResponse { .. } => deliver_response(context, value).await,
         AgentMessage::TempUploadResponse { req_id, error, .. } => {

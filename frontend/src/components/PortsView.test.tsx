@@ -6,6 +6,7 @@ import { PortsView } from './PortsView';
 
 vi.mock('../api/client', async (original) => ({
   ...await original<typeof api>(), addForward: vi.fn(), deleteForward: vi.fn(), setForwardPrefix: vi.fn(),
+  getSwitchboard: vi.fn(), updateSwitchboard: vi.fn(),
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -424,4 +425,92 @@ it('opens forwarded ports in the same window when running in standalone PWA mode
   } finally {
     Object.defineProperty(window, 'matchMedia', { configurable: true, value: originalMatchMedia });
   }
+});
+
+const localAgent = { ...agent, capabilities: { port_forward: true, switchboard: true } };
+const outlet: api.OutletStatus = {
+  port: 12480, target: 3000, listen_error: null, reachable: true, active: 2,
+  previous: 1, total: 5, failed: 0, bytes_up: 64, bytes_down: 512,
+};
+
+async function clickButton(label: string) {
+  const button = [...host.querySelectorAll('button')].find(b => b.textContent === label || b.getAttribute('aria-label') === label);
+  expect(button, label).toBeDefined();
+  await act(async () => button!.click());
+}
+
+it('keeps Web forwards separate and reserves an automatically chosen local outlet', async () => {
+  vi.mocked(api.getSwitchboard).mockResolvedValue({ revision: 0, outlets: [] });
+  vi.mocked(api.updateSwitchboard).mockResolvedValue({ revision: 1, outlets: [outlet] });
+  await render(localAgent);
+  expect(api.getSwitchboard).not.toHaveBeenCalled();
+  input('Port', '9876');
+  await clickButton('Switchboard');
+  input('Target port', '3000');
+  await submit();
+  expect(api.updateSwitchboard).toHaveBeenCalledWith('a1', 0, { kind: 'reserve', target: 3000 }, expect.any(AbortSignal));
+  expect(host.textContent).toContain('127.0.0.1:12480');
+  expect(host.textContent).toContain('1 on prior routes');
+  expect(host.querySelector('a')).toBeNull();
+  expect(api.addForward).not.toHaveBeenCalled();
+  await clickButton('Web forwarding');
+  expect(host.querySelector<HTMLInputElement>('[aria-label="Port"]')?.value).toBe('9876');
+});
+
+it('blocks collisions in both outlet fields and keeps the route intact on rejection', async () => {
+  vi.mocked(api.getSwitchboard).mockResolvedValue({ revision: 4, outlets: [outlet] });
+  vi.mocked(api.updateSwitchboard).mockRejectedValue({ message: 'Port reserved for Web forwarding.' });
+  await render({ ...localAgent, forwards: [{ name: 'IDE', port: 8000 }] });
+  await clickButton('Switchboard');
+  for (const invalid of ['12480', 'host:1234', '0', '65536']) {
+    input('New target for 12480', invalid);
+    await submit();
+    expect(host.querySelector('[role=alert]')).not.toBeNull();
+  }
+  await clickButton('Add outlet');
+  input('Fixed port', '8000');
+  await submit();
+  expect(api.updateSwitchboard).not.toHaveBeenCalled();
+  input('Fixed port', '8500');
+  await submit();
+  expect(api.updateSwitchboard).toHaveBeenCalledOnce();
+  expect(host.querySelector('[role=alert]')?.textContent).toContain('Port reserved for Web forwarding.');
+  expect(host.textContent).toContain('127.0.0.1:12480');
+});
+
+it('rewires to a custom port, reuses a recent target, unplugs, then confirms release', async () => {
+  vi.mocked(api.getSwitchboard).mockResolvedValue({ revision: 3, outlets: [outlet] });
+  const update = vi.mocked(api.updateSwitchboard);
+  update.mockResolvedValueOnce({ revision: 4, outlets: [{ ...outlet, target: 5173 }] })
+    .mockResolvedValueOnce({ revision: 5, outlets: [outlet] })
+    .mockResolvedValueOnce({ revision: 6, outlets: [{ ...outlet, target: null }] })
+    .mockResolvedValueOnce({ revision: 7, outlets: [] });
+  await render(localAgent);
+  await clickButton('Switchboard');
+  input('New target for 12480', '5173');
+  await submit();
+  await clickButton('3000');
+  await clickButton('Disconnect');
+  expect(host.textContent).toContain('Unplugged');
+  expect(host.textContent).toContain('127.0.0.1:12480');
+  await clickButton('Release outlet 12480');
+  expect(update).toHaveBeenCalledTimes(3);
+  await clickButton('Release');
+  expect(update.mock.calls.map(([, rev, action]) => [rev, action])).toEqual([
+    [3, { kind: 'connect', port: 12480, target: 5173 }],
+    [4, { kind: 'connect', port: 12480, target: 3000 }],
+    [5, { kind: 'disconnect', port: 12480 }],
+    [6, { kind: 'release', port: 12480 }],
+  ]);
+  expect(host.querySelector('article')).toBeNull();
+});
+
+it('never sends an offline switchboard edit or polls legacy Agents', async () => {
+  await render();
+  expect(host.querySelector('[role=tablist]')).toBeNull();
+  await render({ ...localAgent, status: 'offline' });
+  await clickButton('Switchboard');
+  expect(host.textContent).toContain('Agent offline');
+  expect(host.querySelector('form')).toBeNull();
+  expect(api.getSwitchboard).not.toHaveBeenCalled();
 });

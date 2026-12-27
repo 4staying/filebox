@@ -1,4 +1,6 @@
-# Ports (Web port forwarding)
+# Ports
+
+**Web forwarding** opens an Agent's web apps through the Hub. **[Switchboard](#switchboard)** keeps fixed addresses for clients running on the Agent itself.
 
 Use **Ports** on a selected Agent to open Agent-local, loopback-only web services (such as Jupyter, TensorBoard, Marimo, or internal dashboards) through the Hub at `/_fwd/<agent>/<port>/` — without SSH tunnels, VPNs, or inbound firewall ports.
 
@@ -69,9 +71,22 @@ In the existing Nginx or OpenResty `location` that handles `/_fwd/`, set `proxy_
 
 The Hub presents loopback `Host` / `Origin` / `Referer` headers to the local service so apps with strict localhost checks (such as Jupyter or local API servers) work reliably. When deployed behind a reverse proxy on a non-443 HTTPS port, preserve `Host $http_host` (see [Hub config & HTTPS](/ops/hub)).
 
-## Security boundaries
+## Web forwarding security boundaries
 
 - **Loopback only**: the Agent dials only `127.0.0.1` (falling back to `::1`) on configured, trusted ports — never arbitrary LAN hosts or arbitrary TCP protocols.
 - **Not read-only**: a forwarded web app retains whatever local capabilities it has on the Agent host (e.g., Jupyter can write files and run code). Forwarding is **not** a Filebox file-write API.
 - **Shared Hub origin**: forwarded pages run under the Hub's origin, so their JavaScript can call Filebox APIs as the signed-in user. **Only forward applications you trust.**
 - Active forwarded connections and WebSockets close automatically on logout, session expiry, or Agent disconnect.
+
+## Switchboard
+
+Select an online Agent and open **Ports → Switchboard**. Update both the Hub and Agent if the tab is missing. The Agent's `port_forward = false` setting also disables Switchboard.
+
+1. Enter a **Fixed port** or leave it blank for automatic selection. Optionally enter a **Target port** and click **Reserve outlet**. Each Agent can hold up to three outlets.
+2. Use the copied address, for example `127.0.0.1:12480`, in a client on that Agent. Enter a new target port or pick a shortcut to switch services. Multiple outlets can use the same service.
+3. **Check target** attempts a local TCP connection. The panel shows the last connection result and per-outlet session and traffic counters. Counters reset on restart.
+4. **Disconnect** leaves the outlet bound. Switching or disconnecting affects new connections only. **Release** closes the outlet and all its sessions.
+
+An outlet must be outside the entire `trusted_ports` policy and every saved Web forward. For example, with `trusted_ports = "8888,9000-9010"`, port `9005` is ineligible even if you have never added that forward. With `"all"`, no outlet is available. Targets can be any local service, including those outside the allowlist. Outlets cannot target themselves or each other.
+
+The Agent listens on `127.0.0.1` and connects to `127.0.0.1` with fallback to `::1`. Local clients on the same machine can use these addresses. The Hub carries settings and status only. Routing continues through logout and Hub outages. On restart the Agent rechecks saved outlets in `<data_dir>/switchboard.json` and retries busy ports at their original addresses.

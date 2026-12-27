@@ -413,6 +413,7 @@ export async function getLoginAudit(
 
 export interface AgentCapabilities {
   port_forward?: boolean;
+  switchboard?: boolean;
   office_pdf_preview: boolean;
   office_max_src_bytes?: number | null;
   office_max_pdf_bytes?: number | null;
@@ -472,6 +473,29 @@ export interface ForwardConfig {
   keep_prefix?: boolean;
   trusted?: boolean;
 }
+
+export interface OutletStatus {
+  port: number;
+  target: number | null;
+  listen_error: string | null;
+  reachable: boolean | null;
+  active: number;
+  previous: number;
+  total: number;
+  failed: number;
+  bytes_up: number;
+  bytes_down: number;
+}
+
+export interface SwitchboardState {
+  revision: number;
+  outlets: OutletStatus[];
+}
+
+export type SwitchboardAction =
+  | { kind: 'reserve'; port?: number; target?: number }
+  | { kind: 'connect'; port: number; target: number }
+  | { kind: 'disconnect' | 'release' | 'check'; port: number };
 
 /// A root as returned by the hub (display shape). `pinned_folders` holds
 /// root-relative paths (leading `/`) that the user pinned to the sidebar.
@@ -790,6 +814,16 @@ export function deleteForward(agentId: string, port: number) {
 
 export function setForwardPrefix(agentId: string, port: number, keepPrefix: boolean) {
   return updateForward(agentId, 'PATCH', { port, keep_prefix: keepPrefix });
+}
+
+export function getSwitchboard(agentId: string, signal: AbortSignal) {
+  return request<SwitchboardState>(`/api/agents/${encodeURIComponent(agentId)}/switchboard`, { signal }, false, 12_000);
+}
+
+export function updateSwitchboard(agentId: string, revision: number, action: SwitchboardAction, signal: AbortSignal) {
+  return request<SwitchboardState>(`/api/agents/${encodeURIComponent(agentId)}/switchboard`, {
+    method: 'POST', signal, body: JSON.stringify({ revision, action }),
+  }, false, 32_000);
 }
 
 // ── Filesystem ───────────────────────────────────────────────────────────────

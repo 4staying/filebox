@@ -19,7 +19,7 @@ Install an Agent on every host you want to browse; it dials out to the Hub. Inst
 | `FILEBOX_AGENT_NAME` | Sidebar display name |
 | `FILEBOX_AGENT_DATA_DIR` | State directory |
 | `FILEBOX_AGENT_TRUSTED_PORTS` | Agent-local trusted Web ports; overrides TOML `trusted_ports`, including an empty override (deny all); restart to apply |
-| `FILEBOX_AGENT_PORT_FORWARD` | Set `off` / `false` / `0` to disable Web port forwarding completely; restart to apply |
+| `FILEBOX_AGENT_PORT_FORWARD` | Set `off` / `false` / `0` to disable Web forwarding and Switchboard. Restart to apply. |
 | `FILEBOX_ALLOW_INSECURE_HUB` | Allow plaintext Hub (dev only) |
 | `FILEBOX_AGENT_SOFFICE` / `_DIR` | LibreOffice (optional) |
 | `FILEBOX_AGENT_STATS_TTL_SECS` | sysinfo cache TTL (default 60) |
