@@ -59,6 +59,9 @@ impl Meter {
         }))
     }
 
+    // Measure the Hub's HTTP output. Count a frame once when polled,
+    // even if cancellation later discards part of it in the transport.
+    // Do not charge the declared length, producer queue or Agent prefetch.
     pub fn file_response(self, response: Response) -> Response {
         if response.status().is_success() {
             response.map(|body| self.body(body, |c| &c.file_out))

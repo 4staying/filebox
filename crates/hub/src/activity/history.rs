@@ -2,6 +2,7 @@
 //! One background writer owns SQLite. Wakeups coalesce; on a failed write
 //! the next transaction includes all unsaved minutes still in the window.
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,7 +15,27 @@ use super::Bytes;
 
 const WINDOW: i64 = 24 * 60;
 
-#[derive(Clone, Copy, Default, Serialize)]
+// Retain the original path for the default deployment. Keep the entire
+// custom filename so configurations with the same stem stay independent.
+// A listen override can run multiple instances from the same config.
+pub fn database_path(config: Option<&Path>, address: SocketAddr, separate_listener: bool) -> PathBuf {
+    let endpoint = address.to_string().replace(':', "-");
+    let Some(config) = config else {
+        return PathBuf::from(format!("activity-dev-{endpoint}.sqlite"));
+    };
+    if !separate_listener && config.file_name().is_some_and(|n| n == "hub.json") {
+        return config.with_file_name("activity.sqlite");
+    }
+    let mut path = config.as_os_str().to_owned();
+    if separate_listener {
+        path.push(format!(".activity-{endpoint}.sqlite"));
+    } else {
+        path.push(".activity.sqlite");
+    }
+    path.into()
+}
+
+#[derive(Clone, Copy, Default, Serialize, PartialEq)]
 pub(super) struct Minute {
     #[serde(flatten)]
     pub bytes: Bytes,
@@ -87,7 +108,7 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
     Ok(db)
 }
 
-fn restore(db: &Connection, history: &Mutex<History>, now: i64) -> rusqlite::Result<()> {
+fn read_window(db: &Connection, now: i64) -> rusqlite::Result<Vec<(i64, Minute)>> {
     let mut query = db.prepare("SELECT minute_utc, file_out, file_in, web_out, web_in, observed_s
         FROM traffic_minute WHERE minute_utc > ?1 AND minute_utc <= ?2")?;
     let rows = query.query_map(params![now - WINDOW, now], |row| {
@@ -99,6 +120,11 @@ fn restore(db: &Connection, history: &Mutex<History>, now: i64) -> rusqlite::Res
             observed_s: row.get::<_, u64>(5)?.min(60),
         }))
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn restore(db: &Connection, history: &Mutex<History>, now: i64) -> rusqlite::Result<()> {
+    let rows = read_window(db, now)?;
     // Merge exactly once, including an earlier process's partial last minute.
     let mut window = history.lock().unwrap();
     for (t, row) in rows {
@@ -107,29 +133,34 @@ fn restore(db: &Connection, history: &Mutex<History>, now: i64) -> rusqlite::Res
     Ok(())
 }
 
-fn save(db: &mut Connection, history: &Mutex<History>, since: i64) -> rusqlite::Result<i64> {
-    let (latest, rows) = {
-        let window = history.lock().unwrap();
-        let latest = *window.rows.keys().next_back().unwrap_or(&since);
-        let rows = window.rows.range(since.min(latest)..)
-            .map(|(&t, &m)| (t, m)).collect::<Vec<_>>();
-        (latest, rows)
-    };
+fn save(db: &mut Connection, history: &Mutex<History>) -> rusqlite::Result<()> {
+    // One bounded snapshot per minute, off the transfer path. The database
+    // may have been moved, recreated or restored from an older backup since
+    // the last flush. Reconcile by value instead of assuming a saved prefix.
+    let mut pending = history.lock().unwrap().rows.clone();
+    let Some(&latest) = pending.keys().next_back() else { return Ok(()); };
     let tx = db.transaction()?;
     tx.execute("DELETE FROM traffic_minute WHERE minute_utc <= ?1 OR minute_utc > ?2",
         params![latest - WINDOW, latest])?;
+    for (minute, saved) in read_window(&tx, latest)? {
+        match pending.get(&minute) {
+            Some(current) if *current == saved => { pending.remove(&minute); }
+            None => {
+                tx.execute("DELETE FROM traffic_minute WHERE minute_utc = ?1", [minute])?;
+            }
+            _ => {}
+        }
+    }
     {
         let mut insert = tx.prepare("INSERT OR REPLACE INTO traffic_minute
             (minute_utc, file_out, file_in, web_out, web_in, observed_s)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
-        for (minute, row) in rows {
+        for (minute, row) in pending {
             let b = row.bytes;
             insert.execute(params![minute, b.file_out, b.file_in, b.web_out, b.web_in, row.observed_s])?;
         }
     }
-    tx.commit()?;
-    // The latest minute is still open. Replace it on the next flush.
-    Ok(latest)
+    tx.commit()
 }
 
 pub(super) fn writer(
@@ -140,7 +171,6 @@ pub(super) fn writer(
     let (done, finished) = oneshot::channel();
     let worker = std::thread::Builder::new().name("activity-db".into()).spawn(move || {
         let mut loaded = false;
-        let mut since = 0;
         loop {
             let closing = rx.blocking_recv().is_none();
             let result = (|| {
@@ -149,14 +179,11 @@ pub(super) fn writer(
                     restore(&db, &history, super::now_sec() / 60)?;
                     loaded = true;
                 }
-                save(&mut db, &history, since)
+                save(&mut db, &history)
             })();
             let mut window = history.lock().unwrap();
             match result {
-                Ok(latest) => {
-                    since = latest;
-                    window.unavailable = false;
-                }
+                Ok(()) => window.unavailable = false,
                 Err(err) => {
                     let warn = !window.unavailable;
                     window.unavailable = true;
@@ -182,6 +209,67 @@ mod tests {
 
     fn sample(n: u64) -> Minute {
         Minute { bytes: Bytes { file_out: n, ..Bytes::default() }, observed_s: 30 }
+    }
+
+    #[test]
+    fn colocated_configs_and_listener_overrides_keep_independent_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = "127.0.0.1:3000".parse().unwrap();
+        let b = "127.0.0.1:3001".parse().unwrap();
+        let c = "[::1]:3000".parse().unwrap();
+        let default = dir.path().join("hub.json");
+        let home = dir.path().join("home.json");
+        let office = dir.path().join("office.json");
+        assert_eq!(database_path(Some(&default), a, false), dir.path().join("activity.sqlite"));
+        assert_ne!(database_path(None, a, false), database_path(None, b, false));
+        assert_ne!(database_path(None, a, false), database_path(None, c, false));
+        let paths = [
+            database_path(Some(&default), a, false),
+            database_path(Some(&home), a, false),
+            database_path(Some(&office), a, false),
+            database_path(Some(&office), a, true),
+            database_path(Some(&office), b, true),
+            database_path(Some(&office), c, true),
+        ];
+        for (index, path) in paths.iter().enumerate() {
+            assert_eq!(path.parent(), Some(dir.path()));
+            let h = Mutex::new(History::default());
+            h.lock().unwrap().record(100, sample(1000 + index as u64));
+            save(&mut open(path).unwrap(), &h).unwrap();
+        }
+        for (index, path) in paths.iter().enumerate() {
+            let h = Mutex::new(History::default());
+            restore(&open(path).unwrap(), &h, 100).unwrap();
+            assert_eq!(h.lock().unwrap().snapshot(100, 1).0.file_out, 1000 + index as u64);
+        }
+    }
+
+    #[test]
+    fn recreated_or_stale_database_gets_the_whole_window_without_duplicate_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity.sqlite");
+        let h = Mutex::new(History::default());
+        for minute in 1..=60 { h.lock().unwrap().record(minute, sample(1000)); }
+        save(&mut open(&path).unwrap(), &h).unwrap();
+        std::fs::rename(&path, dir.path().join("previous.sqlite")).unwrap();
+        h.lock().unwrap().record(61, sample(1024));
+        let mut db = open(&path).unwrap();
+        save(&mut db, &h).unwrap();
+        let restored = Mutex::new(History::default());
+        restore(&db, &restored, 61).unwrap();
+        assert_eq!(restored.lock().unwrap().snapshot(61, 24).0.file_out, 61_024);
+
+        // An older backup can have the same newest minute as the live DB.
+        db.execute("DELETE FROM traffic_minute WHERE minute_utc = 2", []).unwrap();
+        db.execute("UPDATE traffic_minute SET file_out = 17 WHERE minute_utc = 3", []).unwrap();
+        let changes = db.total_changes();
+        save(&mut db, &h).unwrap();
+        assert_eq!(db.total_changes() - changes, 2);
+        save(&mut db, &h).unwrap();
+        assert_eq!(db.total_changes() - changes, 2);
+        let recovered = Mutex::new(History::default());
+        restore(&db, &recovered, 61).unwrap();
+        assert_eq!(recovered.lock().unwrap().snapshot(61, 24).0.file_out, 61_024);
     }
 
     #[test]
@@ -233,19 +321,19 @@ mod tests {
         let h = Mutex::new(History::default());
         let mut db = open(&path).unwrap();
         h.lock().unwrap().record(1000, sample(123));
-        save(&mut db, &h, 0).unwrap();
+        save(&mut db, &h).unwrap();
         drop(db);
         let mut db = open(&path).unwrap();
         let h = Mutex::new(History::default());
         h.lock().unwrap().record(1000, sample(45));
         restore(&db, &h, 1000).unwrap();
-        save(&mut db, &h, 0).unwrap();
-        save(&mut db, &h, 1000).unwrap();
+        save(&mut db, &h).unwrap();
+        save(&mut db, &h).unwrap();
         let row: (u64, u64) = db.query_row("SELECT file_out, observed_s FROM traffic_minute", [],
             |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(row, (168, 60));
         h.lock().unwrap().record(2440, sample(25));
-        save(&mut db, &h, 1000).unwrap();
+        save(&mut db, &h).unwrap();
         let rows: u64 = db.query_row("SELECT sum(file_out) FROM traffic_minute", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 25);
     }

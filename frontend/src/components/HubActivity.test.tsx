@@ -40,6 +40,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('explains the Hub accounting boundary for canceled downloads', async () => {
+  await act(async () => { root.render(<HubActivity agents={[]} />); });
+  expect(host.textContent).toContain('Canceled downloads include bytes already passed to HTTP');
+});
+
 it('inspects a peak and a gap, changes resolution and retains 24-hour totals', async () => {
   await act(async () => { root.render(<HubActivity agents={[]} />); });
   expect(host.textContent).toContain('This session');

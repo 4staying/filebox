@@ -417,25 +417,39 @@ the port. The Agent restores its wiring from `<data_dir>/switchboard.json`.
 ### Monitor the Hub
 
 Open **Hub → Activity** with or without a selected Agent. The two live rates
-use a five-second average. **Browsers** groups tabs by login, and **Agents**
-shows each connected machine's contribution. Tab counts estimate open tabs
-from event streams. Recently disconnected browsers can remain visible for
-up to a minute. All signed-in users can see these summaries.
+share a five-second window with every browser and Agent. New connections
+contribute zero for the time before they started. **Browsers** groups tabs
+by login, and **Agents** shows each connected machine's contribution.
+The Hub estimates tab counts from open event streams. Recently disconnected
+browsers can remain visible for up to a minute. All signed-in users can see
+these summaries.
 
 Choose **1h**, **6h** or **24h** and point at a bar, tap it or use the arrow
 keys to inspect an interval. Blue covers file downloads, previews and temporary
 uploads. Green covers Web forwards, including upgraded WebSocket connections.
 The Hub counts HTTP bodies and upgraded streams (including WebSocket frames)
-once on the browser side. HTTP headers, TLS overhead, the separate Agent link,
-polling and Agent-local Switchboard traffic are excluded. The two daily totals always cover the last 24 hours to minute
-resolution. Gray gaps indicate missing samples.
+once on the browser side. For downloads it counts each chunk handed to HTTP.
+Canceling a download can leave some of those bytes buffered before they reach
+the browser. Unsent prefetch, HTTP headers, TLS overhead, the separate Agent
+link, polling and Agent-local Switchboard traffic are excluded. Both daily
+totals cover the last 24 hours to minute resolution. Gray gaps indicate
+missing samples.
 
-The Hub saves one row of aggregate counters per minute in `activity.sqlite`
-beside `hub.json` (in the working directory for config-free development).
-It retains 24 hours and flushes the partial minute on normal shutdown.
-A crash can lose the current minute. If the directory is read-only, the
-Hub keeps sampling in memory and retries storage each minute. The activity
-database contains no paths, session identifiers or browser details.
+The Hub saves one row of aggregate counters per minute beside its config.
+The default `hub.json` uses `activity.sqlite`. Custom configs have independent
+files such as `office.json.activity.sqlite`. With `FILEBOX_LISTEN_ADDR` or an
+ephemeral port, the filename also includes the bound address and port.
+Config-free development uses a separate file per listener in the working
+directory. A new filename starts a separate history. The Hub leaves any
+previously shared database in place and does not copy it to other instances.
+
+The Hub retains 24 hours and flushes the partial minute on normal shutdown.
+A crash can lose the current minute. When storage fails, the Hub keeps
+sampling in memory and retries each minute. If the database disappears
+while the Hub is running, the next successful flush rebuilds it from the
+in-memory window. The activity database contains no paths, session
+identifiers or browser details.
+
 Update the Hub and frontend together. Existing Agents need no update.
 
 ### Monitor a machine

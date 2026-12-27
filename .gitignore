@@ -24,6 +24,9 @@ Thumbs.db
 # Hub login audit and activity history (working directory in dev, beside hub.json in production)
 audit-log.jsonl
 activity.sqlite*
+activity-dev-*.sqlite*
+*.activity.sqlite*
+*.activity-*.sqlite*
 
 # Legacy Hub terminal secrets remain private after migrating to Agent-local 2FA
 totp-secrets.json

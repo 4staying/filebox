@@ -1,9 +1,10 @@
 //! Hub-local browser traffic. History contains only aggregate byte counts.
 //! Session keys never leave the process, and cookie rotation preserves totals.
 mod history;
+pub use history::database_path;
 mod meter;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,48 +51,75 @@ impl Bytes {
     fn received(self) -> u64 { self.file_in + self.web_in }
 }
 
-#[derive(Default, Serialize, Clone, Copy)]
+#[derive(Default, Serialize, Clone, Copy, Debug, PartialEq)]
 struct Rate {
     sent_bps: u64,
     received_bps: u64,
 }
 
+const RATE_SAMPLES: usize = 5;
+
+// One timeline for all counters. A peer created halfway through the
+// window has zero traffic before its first sample, even after idle eviction.
+struct Timeline {
+    times: [Instant; RATE_SAMPLES],
+    next: usize,
+}
+
+impl Default for Timeline {
+    fn default() -> Self {
+        Self { times: [Instant::now(); RATE_SAMPLES], next: 0 }
+    }
+}
+
+struct Tick {
+    now: Instant,
+    slot: usize,
+    elapsed: f64,
+}
+
+impl Timeline {
+    fn advance(&mut self, now: Instant) -> Tick {
+        let slot = self.next;
+        let elapsed = now.duration_since(self.times[slot]).as_secs_f64().max(1.0);
+        self.times[slot] = now;
+        self.next = (slot + 1) % RATE_SAMPLES;
+        Tick { now, slot, elapsed }
+    }
+}
+
 struct Series {
     counters: Arc<Counters>,
-    samples: VecDeque<(Instant, Bytes)>,
+    samples: [Bytes; RATE_SAMPLES],
     rate: Rate,
     last_seen: Instant,
 }
 
 impl Default for Series {
     fn default() -> Self {
-        let now = Instant::now();
         Self {
             counters: Arc::default(),
-            samples: VecDeque::from([(now, Bytes::default())]),
+            samples: [Bytes::default(); RATE_SAMPLES],
             rate: Rate::default(),
-            last_seen: now,
+            last_seen: Instant::now(),
         }
     }
 }
 
 impl Series {
-    fn tick(&mut self, now: Instant) -> Bytes {
+    fn tick(&mut self, tick: &Tick) -> Bytes {
         let bytes = self.counters.read();
-        let delta = bytes.delta(self.samples.back().unwrap().1);
+        let previous = (tick.slot + RATE_SAMPLES - 1) % RATE_SAMPLES;
+        let delta = bytes.delta(self.samples[previous]);
         if delta != Bytes::default() || Arc::strong_count(&self.counters) > 1 {
-            self.last_seen = now;
+            self.last_seen = tick.now;
         }
-        // Use elapsed monotonic time even when a timer is delayed.
-        let (start, first) = self.samples[0];
-        let elapsed = now.duration_since(start).as_secs_f64().max(1.0);
-        let recent = bytes.delta(first);
+        let recent = bytes.delta(self.samples[tick.slot]);
         self.rate = Rate {
-            sent_bps: (recent.sent() as f64 / elapsed).round() as u64,
-            received_bps: (recent.received() as f64 / elapsed).round() as u64,
+            sent_bps: (recent.sent() as f64 / tick.elapsed).round() as u64,
+            received_bps: (recent.received() as f64 / tick.elapsed).round() as u64,
         };
-        if self.samples.len() == 5 { self.samples.pop_front(); }
-        self.samples.push_back((now, bytes));
+        self.samples[tick.slot] = bytes;
         delta
     }
 }
@@ -122,6 +150,7 @@ fn identify(ua: &str) -> (&'static str, &'static str) {
 
 #[derive(Default)]
 struct Live {
+    timeline: Timeline,
     global: Series,
     browsers: HashMap<String, Browser>,
     agents: HashMap<String, Series>,
@@ -181,19 +210,19 @@ impl Activity {
         }
     }
 
-    fn sample(&self, previous: i64, now: i64) {
+    fn sample(&self, previous: i64, now: i64, instant: Instant) {
         let bytes = {
             let mut live = self.live.lock().unwrap();
-            let tick = Instant::now();
+            let tick = live.timeline.advance(instant);
             live.browsers.retain(|_, client| {
-                client.series.tick(tick);
+                client.series.tick(&tick);
                 client.expires_at > now as u64
             });
             live.agents.retain(|_, series| {
-                series.tick(tick);
-                tick.duration_since(series.last_seen) < DISCONNECT_GRACE
+                series.tick(&tick);
+                tick.now.duration_since(series.last_seen) < DISCONNECT_GRACE
             });
-            live.global.tick(tick)
+            live.global.tick(&tick)
         };
         let mut history = self.history.lock().unwrap();
         // The second ending at :00 belongs to the minute that just closed.
@@ -206,10 +235,16 @@ impl Activity {
         history.record(last / 60, Minute { bytes, observed_s });
     }
 
-    pub async fn run(self: Arc<Self>, mut stop: tokio::sync::oneshot::Receiver<()>) {
-        let config = crate::config::resolve_config_path();
-        let path = if config.is_file() { config.with_file_name("activity.sqlite") }
-            else { "activity.sqlite".into() };
+    #[cfg(test)]
+    pub(crate) fn file_bytes_sent(&self) -> u64 {
+        self.live.lock().unwrap().global.counters.read().file_out
+    }
+
+    pub async fn run(
+        self: Arc<Self>,
+        path: std::path::PathBuf,
+        mut stop: tokio::sync::oneshot::Receiver<()>,
+    ) {
         let mut previous = now_sec();
         self.history.lock().unwrap().record(previous / 60, Minute::default());
         let (signal, finished) = history::writer(path, self.history.clone());
@@ -223,7 +258,7 @@ impl Activity {
                 _ = &mut stop => true,
             };
             let now = now_sec();
-            self.sample(previous, now);
+            self.sample(previous, now, Instant::now());
             if closing { break; }
             if previous / 60 != now / 60 {
                 if let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) = signal.try_send(()) {
@@ -324,21 +359,56 @@ mod tests {
         let expected = Bytes { file_out: 4, file_in: 3, web_out: 8, web_in: 6 };
         assert_eq!(meter.global.read(), expected);
         assert_eq!(meter.agent.unwrap().read(), expected);
-        activity.sample(119, 120);
-        activity.sample(120, 121);
+        activity.sample(119, 120, Instant::now());
+        activity.sample(120, 121, Instant::now());
         assert_eq!(activity.history.lock().unwrap().snapshot(2, 1).0, expected);
+    }
+
+    #[tokio::test]
+    async fn late_and_recreated_peers_share_the_hub_window() {
+        let activity = Activity::default();
+        let start = activity.live.lock().unwrap().timeline.times[0];
+        let sample = |second: u64| {
+            activity.sample(second as i64 - 1, second as i64, start + Duration::from_secs(second));
+        };
+        for second in 1..=6 { sample(second); }
+        let session = crate::auth::Session {
+            session_id: "cookie".into(), principal_id: "login".into(), username: "user".into(),
+            csrf_token: String::new(), permissions: vec![], created_at: 6, expires_at: 600, ttl_secs: 594,
+        };
+        activity.seen(&session, &HeaderMap::new());
+        for second in [7, 68] {
+            assert!(activity.live.lock().unwrap().agents.is_empty());
+            let meter = activity.meter("login", "agent");
+            meter.clone().upload(Body::from(vec![0; 500])).collect().await.unwrap();
+            meter.file_response(Response::new(Body::from(vec![0; 2000])))
+                .into_body().collect().await.unwrap();
+            for offset in 0..=5 {
+                sample(second + offset);
+                let live = activity.live.lock().unwrap();
+                let expected = if offset < 5 { Rate { sent_bps: 400, received_bps: 100 } }
+                    else { Rate::default() };
+                assert_eq!(live.global.rate, expected);
+                assert_eq!(live.browsers["login"].series.rate, expected);
+                assert_eq!(live.agents["agent"].rate, expected);
+            }
+            for offset in 6..=60 { sample(second + offset); }
+        }
+        let total = activity.history.lock().unwrap().snapshot(2, 1).0;
+        assert_eq!((total.sent(), total.received()), (4000, 1000));
     }
 
     #[tokio::test]
     async fn rate_uses_rolling_five_seconds() {
         let mut series = Series::default();
-        let start = series.samples[0].0;
+        let mut clock = Timeline::default();
+        let start = clock.times[0];
         let meter = Meter { global: series.counters.clone(), agent: None, browser: None };
         let mut body = meter.upload(Body::from(vec![1; 500]));
         body.frame().await.unwrap().unwrap();
-        for sec in 1..=5 { series.tick(start + Duration::from_secs(sec)); }
+        for sec in 1..=5 { series.tick(&clock.advance(start + Duration::from_secs(sec))); }
         assert_eq!(series.rate.received_bps, 100);
-        series.tick(start + Duration::from_secs(6));
+        series.tick(&clock.advance(start + Duration::from_secs(6)));
         assert_eq!(series.rate.received_bps, 0);
     }
 }

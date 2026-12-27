@@ -310,7 +310,8 @@ export function HubActivity({ agents }: { agents: api.AgentInfo[] }) {
           </section>
           <Connections data={data} agents={agents} mobile={mobile} />
           <div style={{ ...faint, lineHeight: 1.55, fontSize: 11.5 }}>
-            Browser-side traffic includes file previews, downloads, temporary uploads and Web forwards.
+            The Hub counts file previews, downloads, temporary uploads and Web forwards.
+            {' '}Canceled downloads include bytes already passed to HTTP, even if the browser received less.
             {' '}Gray intervals have no samples. Tab counts are estimated from live event streams.
           </div>
         </>}

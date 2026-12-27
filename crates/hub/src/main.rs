@@ -94,12 +94,19 @@ async fn main() {
         .expect("failed to bind");
 
     eprintln!("[hub] listening on {}", config.listen_addr);
+    let config_path = config::resolve_config_path();
+    let address = listener.local_addr().expect("bound Hub address");
+    let history_path = activity::database_path(
+        config_path.is_file().then_some(config_path.as_path()),
+        address,
+        std::env::var_os("FILEBOX_LISTEN_ADDR").is_some() || config.listen_addr.port() == 0,
+    );
     use axum::serve::ListenerExt;
     let listener = listener.tap_io(|tcp_stream| {
         let _ = tcp_stream.set_nodelay(true);
     });
     let (stop, shutdown) = tokio::sync::oneshot::channel();
-    let sampler = tokio::spawn(activity.run(shutdown));
+    let sampler = tokio::spawn(activity.run(history_path, shutdown));
     let server = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>());
     tokio::select! {
         result = server => result.expect("server error"),
