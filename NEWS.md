@@ -2,19 +2,28 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
-## Unreleased
+## v3.9.0
 
 ### Added
 - Compare files or read two parts of one document side by side. Drag tabs within and between panes, filter open tabs, reopen recently closed tabs, open in the background or enable temporary previews.
 - Opt into **Restore after reload** in **Tab actions → Preview options**. The Hub provides a public login identifier on authenticated Agent lists. Older Hubs support in-memory layouts only.
+- View live traffic, connected browsers and Agents, and up to 24 hours of traffic history in **Hub → Activity**. (#172)
+- Reserve a fixed loopback port on an Agent in **Ports → Switchboard**. Switch its target without interrupting existing local connections. (#171)
 
 ### Changed
 - Keep separate layouts and reading positions for each Agent. Press `Esc` on desktop or Back on mobile to hide previews and keep your tabs. Arrow-key browsing reuses a temporary tab and leaves regular tabs open.
 - Share in-flight reads and cached file data across panes, preserve the existing document on recoverable refresh failures, and remove affected views when access is revoked. Navigate to search hits in the existing code viewer.
 - Automatically keep sandboxed reports and recently used PDF and Office viewers open in the background. Both panes share a limit of three inactive viewers on desktop and one on narrow screens. A discarded or expired sandbox can lose its internal position.
+- Align mobile form fields, selectors and actions across the app. (#171)
+
+### Fixed
+- Dismissing the mobile row actions or collection picker by tapping the backdrop no longer activates the file underneath. (#170)
 
 ### Removed
 - Removed manual preview tab pinning. Previously pinned previews reopen as regular tabs. File and folder pins are unchanged.
+
+### Upgrade notes
+- Upgrade the Hub and its bundled frontend together, then reload existing browser tabs. Upgrade each Agent where you want to use Switchboard.
 
 ## v3.8.0
 
