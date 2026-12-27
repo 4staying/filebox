@@ -2,12 +2,16 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
-## Unreleased
+## v3.9.5
 
 ### Ports
 - **Before upgrading the Agent**, replace `trusted_ports = "all"` or equivalent ranges with the specific Web ports you need. The Agent rejects full coverage at startup. An empty list authorizes no Web ports.
 - `port_forward` controls Web forwarding only. Switchboard checks both endpoints against the Agent-local Web policy. Saved Web entries no longer supply shortcuts or block ports after authorization is withdrawn.
 - Switchboard restores only the wiring in `agent_state.json`. Agents without that section start with an empty board. Recreate any required outlets after upgrading. Update the Agent for enforcement and reload the updated Hub UI.
+
+### Frontend
+- Preview hints disappear after four seconds. This covers rebuilt or expired HTML and notebook previews, shortened PDFs, and search results that point past the last line. (#175)
+- The Activity header now matches Settings and stays visible while you scroll through traffic and connections. (#175)
 
 ## v3.9.0
 
