@@ -170,6 +170,7 @@ impl LoginRateLimiter {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub activity: Arc<crate::activity::Activity>,
     pub tunnels: Arc<crate::fwd::TunnelStore>,
     pub inner: Arc<RwLock<AppStateInner>>,
     pub rate_limiter: Arc<LoginRateLimiter>,
@@ -318,6 +319,7 @@ impl AppState {
         let (sse_tx, _) = broadcast::channel(256);
         let audit = Arc::new(crate::audit::LoginAuditLog::load(crate::audit::default_path(secure_cookies)));
         Self {
+            activity: Arc::default(),
             tunnels: Arc::new(crate::fwd::TunnelStore::default()),
             inner: Arc::new(RwLock::new(AppStateInner {
                 sessions: SessionStore::from_config(config),

@@ -35,7 +35,9 @@ pub async fn sse_handler(
     // EventSource (access tokens are also principal-scoped).
     let principal_id = session.principal_id.clone();
 
+    let tab = state.activity.tab(&principal_id);
     let stream = async_stream::stream! {
+        let _tab = tab;
         let mut session_check = tokio::time::interval(Duration::from_secs(30));
         for evt in replay {
             if !session_still_valid(&state, &principal_id).await {

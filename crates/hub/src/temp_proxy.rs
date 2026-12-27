@@ -253,7 +253,7 @@ pub async fn temp_upload_handler(
             &agent_id,
             connection_id,
             &req_id,
-            body,
+            state.activity.meter(&session.principal_id, &agent_id).upload(body),
             max_file_bytes,
             &mut resp_rx,
         ),

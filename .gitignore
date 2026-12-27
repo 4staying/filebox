@@ -21,8 +21,9 @@ Thumbs.db
 # Logs
 *.log
 
-# Hub login audit sidecar (dev mode writes it to cwd; prod keeps it next to config)
+# Hub login audit and activity history (working directory in dev, beside hub.json in production)
 audit-log.jsonl
+activity.sqlite*
 
 # Legacy Hub terminal secrets remain private after migrating to Agent-local 2FA
 totp-secrets.json

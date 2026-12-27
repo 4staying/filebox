@@ -3,6 +3,7 @@ use tracing_subscriber::EnvFilter;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod activity;
 mod agent_registry;
 mod agent_requests;
 mod audit;
@@ -85,6 +86,7 @@ async fn main() {
     let cleanup_state = state.clone();
     tokio::spawn(session_cleanup_loop(cleanup_state));
 
+    let activity = state.activity.clone();
     let app = routes::create_router(state);
 
     let listener = tokio::net::TcpListener::bind(&config.listen_addr)
@@ -96,9 +98,30 @@ async fn main() {
     let listener = listener.tap_io(|tcp_stream| {
         let _ = tcp_stream.set_nodelay(true);
     });
-    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-        .await
-        .expect("server error");
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let sampler = tokio::spawn(activity.run(shutdown));
+    let server = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>());
+    tokio::select! {
+        result = server => result.expect("server error"),
+        _ = shutdown_signal() => {}
+    }
+    let _ = stop.send(());
+    if tokio::time::timeout(std::time::Duration::from_secs(3), sampler).await.is_err() {
+        tracing::warn!("Timed out saving the last minute of Hub activity");
+    }
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    if let Ok(mut terminate) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        tokio::select! {
+            _ = terminate.recv() => return,
+            result = tokio::signal::ctrl_c() => if result.is_ok() { return; },
+        }
+    }
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }
 
 async fn heartbeat_loop(state: state::AppState) {

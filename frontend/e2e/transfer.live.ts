@@ -88,6 +88,13 @@ test('two browsers reconcile real uploads and cleanup across an Agent restart', 
     }
     download.searchParams.set('path', '/roundtrip.txt');
     expect(await (await page.request.get(download.href, { headers })).text()).toBe('fixture');
+    // Same login in two contexts. Count the payload once in each direction,
+    // excluding the Agent hop, polling, event streams and upload metadata.
+    await expect.poll(async () => {
+      const activity = await (await page.request.get(origin + '/api/hub/activity', { headers })).json();
+      return [activity.sent_24h, activity.received_24h, activity.browsers.length,
+        activity.browsers[0]?.tabs, activity.browsers[0]?.sent, activity.browsers[0]?.received];
+    }).toEqual([7, 7, 1, 2, 7, 7]);
     await stop(agent);
     await expect(page.getByTitle(/^isolated-test \(Offline/)).toBeVisible({ timeout: 12000 });
     await expect(observer.getByTitle(/^isolated-test \(Offline/)).toBeVisible({ timeout: 12000 });

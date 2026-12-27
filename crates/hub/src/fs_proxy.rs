@@ -548,7 +548,8 @@ pub async fn file_raw_handler(
     Query(params): Query<FileRawParams>,
     req: axum::extract::Request,
 ) -> Response {
-    serve_raw_file(
+    let meter = state.activity.meter(&session.principal_id, &params.agent_id);
+    let response = serve_raw_file(
         state,
         RawFileTarget {
             temp_target_id: params.temp_target_id,
@@ -560,7 +561,8 @@ pub async fn file_raw_handler(
         },
         req,
     )
-    .await
+    .await;
+    meter.file_response(response)
 }
 
 pub async fn preview_resource_handler(
@@ -645,7 +647,7 @@ pub async fn preview_resource_handler(
     if !is_document_mode || resp.status() != StatusCode::OK {
         apply_preview_headers(&mut resp);
     }
-    resp
+    state.activity.meter(&preview.session_id, &preview.agent_id).file_response(resp)
 }
 
 /// Document-mode decision: a GET navigation request for an HTML or `.ipynb` file.

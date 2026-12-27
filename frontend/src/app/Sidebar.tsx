@@ -3,7 +3,7 @@ import { patchRoot, type AgentInfo } from '../api/client';
 import { BackendList } from '../components/BackendList';
 import { PinnedFolders } from '../components/PinnedFolders';
 import {
-  IconAudit, IconBrandMark, IconChevronLeft, IconClose, IconDownload, IconLogout,
+  IconActivity, IconAudit, IconBrandMark, IconChevronLeft, IconClose, IconDownload, IconLogout,
 } from '../components/icons';
 import { c } from '../theme';
 import { SIDEBAR_W_COLLAPSED, SIDEBAR_W_EXPANDED, SIDEBAR_WIDTH_MS, styles } from './sidebarStyles';
@@ -176,13 +176,20 @@ export function Sidebar({
           </>
         )}
 
-        {/* Hub-level section: the login audit trail is available even when no
+        {/* Hub-level section: activity and login history are available even when no
             agent is selected (it lives on the hub, not on an agent). */}
         <>
           {!collapsed && <div style={styles.sectionRule} aria-hidden />}
           <div style={sectionStyle}>
             {!collapsed && <div style={styles.sectionHeader}>Hub</div>}
             <div style={collapsed ? styles.navCollapsed : styles.nav}>
+              <SidebarNavButton
+                label="Activity"
+                Icon={IconActivity}
+                active={view === 'activity'}
+                collapsed={collapsed}
+                onClick={() => navigate('activity')}
+              />
               <SidebarNavButton
                 label="Audit"
                 Icon={IconAudit}

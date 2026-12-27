@@ -414,6 +414,30 @@ address while keeping its target. If the new port is busy, the old one stays liv
 **Disconnect** keeps the port reserved. **Release** closes its sessions and frees
 the port. The Agent restores its wiring from `<data_dir>/switchboard.json`.
 
+### Monitor the Hub
+
+Open **Hub → Activity** with or without a selected Agent. The two live rates
+use a five-second average. **Browsers** groups tabs by login, and **Agents**
+shows each connected machine's contribution. Tab counts estimate open tabs
+from event streams. Recently disconnected browsers can remain visible for
+up to a minute. All signed-in users can see these summaries.
+
+Choose **1h**, **6h** or **24h** and point at a bar, tap it or use the arrow
+keys to inspect an interval. Blue covers file downloads, previews and temporary
+uploads. Green covers Web forwards, including upgraded WebSocket connections.
+The Hub counts HTTP bodies and upgraded streams (including WebSocket frames)
+once on the browser side. HTTP headers, TLS overhead, the separate Agent link,
+polling and Agent-local Switchboard traffic are excluded. The two daily totals always cover the last 24 hours to minute
+resolution. Gray gaps indicate missing samples.
+
+The Hub saves one row of aggregate counters per minute in `activity.sqlite`
+beside `hub.json` (in the working directory for config-free development).
+It retains 24 hours and flushes the partial minute on normal shutdown.
+A crash can lose the current minute. If the directory is read-only, the
+Hub keeps sampling in memory and retries storage each minute. The activity
+database contains no paths, session identifiers or browser details.
+Update the Hub and frontend together. Existing Agents need no update.
+
 ### Monitor a machine
 
 Open Stats to see CPU, memory, and load; the Users tab breaks usage down per

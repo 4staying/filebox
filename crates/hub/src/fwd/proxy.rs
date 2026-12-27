@@ -200,6 +200,7 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
         && request.headers().get("sec-fetch-dest").is_none_or(|v| v == "document") {
         return spa_shell();
     }
+    let meter = state.activity.meter(&session.principal_id, agent);
     let scope = state.tunnels.scope(state.clone(), session.principal_id.clone(), session.expires_at, agent.into(), port);
     let base = own.join(request.uri().path_and_query().unwrap().as_str()).unwrap();
     let signer = super::manifest::Signer::new(base, prefix.clone(), session);
@@ -246,7 +247,7 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
     let retry_headers = replayable.then(|| headers.clone());
     let retry_target = replayable.then(|| target.clone());
     let browser_upgrade = websocket.then(|| hyper::upgrade::on(&mut request));
-    let body = std::mem::replace(request.body_mut(), Body::empty());
+    let body = meter.clone().web_request(std::mem::replace(request.body_mut(), Body::empty()));
 
     let mut connection = tokio::select! {
         _ = scope.cancel.cancelled() => return StatusCode::UNAUTHORIZED.into_response(),
@@ -318,7 +319,7 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
                 _ = cancel.cancelled() => {},
                 _ = async {
                     if let (Ok(browser), Ok(service)) = (browser.await, service.await) {
-                        let _ = tokio::io::copy_bidirectional_with_sizes(&mut TokioIo::new(browser), &mut TokioIo::new(service), 64 * 1024, 64 * 1024).await;
+                        let _ = tokio::io::copy_bidirectional_with_sizes(&mut meter.upgraded(TokioIo::new(browser)), &mut TokioIo::new(service), 64 * 1024, 64 * 1024).await;
                     }
                 } => {}
             }
@@ -353,7 +354,7 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
         });
         Body::from_stream(body_stream)
     };
-    let mut response = Response::new(body);
+    let mut response = Response::new(meter.web_response(body));
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     response

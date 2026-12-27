@@ -14,6 +14,7 @@ import App from './App';
 // Replace network-backed leaves with controls that report the same user intents.
 vi.mock('./state/session', () => ({ useSession: () => ({ loggedIn: true }) }));
 vi.mock('./state/health', () => ({ useHealth: () => ({ agents, confirmedAgents: agents, invalidate: refresh }) }));
+vi.mock('./components/HubActivity', () => ({ HubActivity: () => <div id="activity" /> }));
 vi.mock('./components/LoginAudit', () => ({ LoginAudit: () => <div id="audit" /> }));
 let previewRenderCount = 0;
 vi.mock('./components/PreviewPane', () => ({
@@ -203,11 +204,14 @@ it('uses mobile Back to dismiss search, then the full-screen Explorer preview', 
   expect(find('#tree')?.dataset.active).toBe('true');
 });
 
-it('allows audit without an agent and remembers a temporarily absent selection', async () => {
+it('allows activity and audit without an agent and remembers a temporarily absent selection', async () => {
   localStorage.setItem('filebox.lastAgent', 'missing');
   await render();
   expect(localStorage.getItem('filebox.lastAgent')).toBe('missing');
+  click('Activity');
+  expect(find('#activity')).toBeTruthy();
   click('Audit');
+  expect(find('#activity')).toBeNull();
   expect(find('#audit')).toBeTruthy();
   expect(find('#files')).toBeNull();
 });

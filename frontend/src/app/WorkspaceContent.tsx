@@ -5,6 +5,7 @@ import { AgentSettings } from '../components/AgentSettings';
 import { CollectionsView } from '../components/CollectionsView';
 import { ExplorerView } from '../components/ExplorerView';
 import { FileBrowser } from '../components/FileBrowser';
+import { HubActivity } from '../components/HubActivity';
 import { LoginAudit } from '../components/LoginAudit';
 import { NoAgentSelected } from '../components/NoAgentSelected';
 import { PortsView } from '../components/PortsView';
@@ -121,7 +122,7 @@ export function WorkspaceContent({
     [previewAgentSig],
   );
 
-  if (!agent && view !== 'audit') {
+  if (!agent && view !== 'audit' && view !== 'activity') {
     return (
       <div style={styles.contentArea}>
         <NoAgentSelected
@@ -156,6 +157,7 @@ export function WorkspaceContent({
   // Explorer, Collections + persistent PreviewWorkspace) stays mounted in one
   // stable split host and parks offscreen when another view is active.
   function secondaryView() {
+    if (view === 'activity') return <HubActivity agents={agents} />;
     if (view === 'audit') return <LoginAudit />;
     if (!agent) return null;
     switch (view) {
@@ -183,7 +185,7 @@ export function WorkspaceContent({
           {/* Single persistent desktop workbench: left navigator swaps lenses
               (Files / Explorer / Collections) while the right PreviewWorkspace
               stays mounted at one stable React tree position. When visiting
-              non-file views (System / Ports / Transfer / Settings / Audit),
+              non-file views (System / Ports / Transfer / Settings / Activity / Audit),
               the workbench parks offscreen (never visibility:hidden or
               display:none) so WebKit iframes, PDFs and Monaco survive intact. */}
           <div
