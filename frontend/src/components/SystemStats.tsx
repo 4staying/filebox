@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { FixedSizeList as VList } from 'react-window';
 import { getSysStats, friendlyMessage } from '../api/client';
 import type { ProcessInfo, SysStats, UserAgg } from '../api/client';
-import { c, radius, shadow, font } from '../theme';
+import { c, radius, shadow, font, toolbarHeight } from '../theme';
 import { CompactSelect } from './CompactSelect';
 import { useIsMobile } from '../state/useIsMobile';
 
@@ -504,7 +504,7 @@ function ProcessesTab({ stats }: { stats: SysStats }) {
             <CompactSelect
               compact={isMobile}
               frameStyle={{ maxWidth: 144 }}
-              style={isMobile ? { height: 24 } : styles.select}
+              style={isMobile ? { height: toolbarHeight } : styles.select}
               value={uidFilter ?? ''}
               onChange={(e) => setUidFilter(e.target.value ? Number(e.target.value) : null)}
             >
@@ -518,7 +518,7 @@ function ProcessesTab({ stats }: { stats: SysStats }) {
             <span style={styles.toolbarLabel}>Show</span>
             <CompactSelect
               compact={isMobile}
-              style={isMobile ? { height: 24 } : styles.select}
+              style={isMobile ? { height: toolbarHeight } : styles.select}
               value={displayLimit}
               onChange={(e) => changeLimit(Number(e.target.value))}
             >

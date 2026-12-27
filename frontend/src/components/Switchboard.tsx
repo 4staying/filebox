@@ -2,7 +2,7 @@ import { useState, type CSSProperties, type FormEvent } from 'react';
 import type { AgentInfo, OutletStatus, SwitchboardAction } from '../api/client';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
-import { c, font, compactControl, radius, settingsLayout } from '../theme';
+import { c, font, compactControl, radius, settingsLayout, toolbarHeight } from '../theme';
 import { formatSize } from './fileListShared';
 import { IconCheck, IconClipboard, IconClose, IconPlus, IconRefresh, IconTrash } from './icons';
 import { TextInput } from './TextInput';
@@ -149,6 +149,7 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
   const address = `127.0.0.1:${port}`;
   const pending = busy?.port === port ? busy.kind : null;
   const compact = mobile ? 12 : 16;
+  const editorSize = mobile ? { height: toolbarHeight } : undefined;
 
   async function connect(service?: number) {
     if (!service) return warn('Enter a target port from 1 to 65535.');
@@ -239,18 +240,18 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
             <label style={{ ...s.row, fontSize: 12, color: c.textSecondary }}>
               Fixed port
               <TextInput aria-label={`Fixed port for ${port}`} inputMode="numeric" value={fixed} disabled={!!busy} width={68}
-                autoFocus onFocus={event => event.target.select()}
+                frameStyle={editorSize} autoFocus onFocus={event => event.target.select()}
                 onKeyDown={event => { if (event.key === 'Escape') { setFixed(null); warn(''); } }}
                 onChange={event => { setFixed(event.target.value); warn(''); }} />
             </label>
-            <button type="submit" style={s.primary} disabled={!!busy}>{pending === 'rebind' ? 'Saving…' : 'Save'}</button>
+            <button type="submit" style={{ ...s.primary, ...editorSize }} disabled={!!busy}>{pending === 'rebind' ? 'Saving…' : 'Save'}</button>
             <button type="button" style={s.flat} disabled={!!busy} onClick={() => { setFixed(null); warn(''); }}>Cancel</button>
           </form>
         ) : listenError ? <div role="alert" style={s.warning}>{listenError}</div> : <>
           <form style={s.row} onSubmit={event => { event.preventDefault(); void connect(portNumber(input)); }}>
             <TextInput aria-label={`New target for ${port}`} inputMode="numeric" value={input} disabled={!!busy}
-              placeholder="Target port" width={100} onChange={event => { setInput(event.target.value); warn(''); }} />
-            <button type="submit" style={s.primary} disabled={!!busy}>
+              frameStyle={editorSize} placeholder="Target port" width={100} onChange={event => { setInput(event.target.value); warn(''); }} />
+            <button type="submit" style={{ ...s.primary, ...editorSize }} disabled={!!busy}>
               {pending === 'connect' ? 'Connecting…' : target ? 'Switch' : 'Connect'}
             </button>
             {choices.length > 0 && <div style={{ ...s.row, gap: 6 }}>
@@ -295,9 +296,9 @@ const s = {
   field: { display: 'flex', flexDirection: 'column', gap: 5, flex: '1 1 70px', minWidth: 0, fontSize: 12, fontWeight: 500, color: c.textSecondary },
   button,
   primary: { ...button, background: c.accent, color: c.onAccent, border: 0 },
-  quick: { ...button, background: c.bgSubtle, height: 24, fontSize: 12, padding: '0 7px', fontVariantNumeric: 'tabular-nums' },
+  quick: { ...button, background: c.bgSubtle, height: toolbarHeight, fontSize: 12, padding: '0 7px', fontVariantNumeric: 'tabular-nums' },
   truncate: { maxWidth: 98, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
-  flat: { ...button, padding: 0, height: 24, fontSize: 12, background: 'transparent', border: 0, gap: 3 },
+  flat: { ...button, padding: 0, height: toolbarHeight, fontSize: 12, background: 'transparent', border: 0, gap: 3 },
   note: { fontSize: 12.5, color: c.textSecondary, lineHeight: 1.6, overflowWrap: 'anywhere' },
   warning: { fontSize: 12.5, color: c.text, lineHeight: 1.5, background: c.warningBg, borderRadius: radius.md, padding: '9px 12px' },
   label: { fontSize: 11.5, color: c.textSecondary, marginBottom: 4 },

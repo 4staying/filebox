@@ -9,7 +9,7 @@ import {
 } from '../api/client';
 import { useIsMobile } from '../state/useIsMobile';
 import { useSse } from '../state/events';
-import { c } from '../theme';
+import { c, toolbarHeight } from '../theme';
 import { CompactSelect } from './CompactSelect';
 import { FileDownloadLink } from './FileDownloadLink';
 import {
@@ -330,7 +330,7 @@ export function OfficePreview({ agentId, root, path }: Props) {
               frameStyle={{ minWidth: 120, maxWidth: 320 }}
               value={selectedOutput}
               onChange={(event) => setSelectedOutput(Number(event.target.value))}
-              style={isMobile ? { height: 24 } : {
+              style={isMobile ? { height: toolbarHeight } : {
                 minWidth: 120,
                 maxWidth: 320,
                 padding: '4px 8px',

@@ -162,6 +162,19 @@ describe('CollectionPicker mutations and dismissal', () => {
     act(() => root.unmount());
     host.remove();
     anchor.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it('aligns the mobile name field with Add before and after typing', () => {
+    vi.stubGlobal('innerWidth', 320);
+    act(() => { window.dispatchEvent(new Event('resize')); });
+    act(() => button('New collection…').click());
+    const field = host.querySelector<HTMLInputElement>('input[placeholder="Collection name"]')!;
+    const height = field.parentElement!.style.height;
+    expect(height).toBe('24px');
+    expect(button('Add').style.height).toBe(height);
+    type('Research');
+    expect(button('Add').style.height).toBe(height);
   });
 
   it('adds an item, refreshes parent state, and disables an already-added collection', async () => {

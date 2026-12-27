@@ -202,6 +202,9 @@ export const compactControl = {
   borderRadius: radius.sm,
 } as const;
 
+/** Fields and actions in a dense toolbar or inline editor. */
+export const toolbarHeight = 24;
+
 /** Layout for Agent Settings. */
 export const settingsLayout = {
   page: {

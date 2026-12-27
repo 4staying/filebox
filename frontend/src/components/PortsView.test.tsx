@@ -238,13 +238,22 @@ it('queues offline edits, disables mutations while saving, and resets the form f
 
 it('keeps compact wrapping controls and a scrollable view on mobile', async () => {
   window.innerWidth = 375;
-  await render({ ...agent, forwards: [{ port: 9001, name: 'A very long local service name', trusted: true }] });
+  const name = 'A very long local service name';
+  const forwards = [{ port: 9001, name, trusted: true }];
+  await render({ ...agent, forwards });
   expect(host.querySelector('section')?.style.padding).toBe('16px');
   expect(host.querySelector('section')?.style.overflowY).toBe('auto');
   expect(host.querySelector('form')?.style.flexWrap).toBe('wrap');
-  expect(host.querySelector('a')?.style.height).toBe('28px');
   expect(webMode().style.height).toBe('28px');
-  expect(webMode('A very long local service name').style.height).toBe('28px');
+  expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.style.height).toBe(webMode().style.height);
+  const height = webMode(name).style.height;
+  expect(height).toBe('24px');
+  expect(host.querySelector('a')?.style.height).toBe(height);
+  for (const label of [`Copy link for ${name}`, `Delete ${name}`]) {
+    expect(host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)?.style.height).toBe(height);
+  }
+  await render({ ...agent, forwards, status: 'offline' });
+  expect(host.querySelector<HTMLButtonElement>('button[title="Agent offline"]')?.style.height).toBe(height);
 });
 
 it('adds a configured base path from Advanced and resets its checkbox on success', async () => {
@@ -445,15 +454,18 @@ it.each(['Android', 'iPhone'])('keeps both Ports tabs compact through focus and 
   window.innerWidth = 375;
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(device);
   vi.mocked(api.getSwitchboard).mockResolvedValue({ revision: 1, outlets: [outlet] });
-  await render(localAgent);
+  await render({ ...localAgent, forwards: [{ name: 'Notebook', port: 8888, trusted: true }] });
 
-  function checkField(label: string) {
+  function checkField(label: string, height = '28px') {
     const field = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
     const scale = Number(field.style.transform.match(/scale\(([\d.]+)\)/)?.[1] ?? 1);
     expect(parseFloat(field.style.fontSize) * scale, label).toBe(12.5);
     expect(field.style.fontWeight).toBe('400');
     expect(field.style.fontFamily).not.toContain('mono');
-    expect(field.parentElement?.style.height).toBe('28px');
+    expect(field.parentElement?.style.height).toBe(height);
+    for (const button of field.form!.querySelectorAll('button')) {
+      expect(button.style.height, button.textContent ?? label).toBe(height);
+    }
     return field;
   }
 
@@ -463,14 +475,14 @@ it.each(['Android', 'iPhone'])('keeps both Ports tabs compact through focus and 
   await clickButton('Add outlet');
   checkField('Fixed port');
   checkField('Target port');
-  checkField('New target for 12480');
+  checkField('New target for 12480', '24px');
   await clickButton('Edit fixed port 12480');
-  const edit = checkField('Fixed port for 12480');
+  const edit = checkField('Fixed port for 12480', '24px');
   expect(document.activeElement).toBe(edit);
   expect(edit.selectionStart).toBe(0);
   expect(edit.selectionEnd).toBe(5);
   await act(async () => edit.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-  checkField('New target for 12480');
+  checkField('New target for 12480', '24px');
 });
 
 it('keeps Web forwards separate and reserves an automatically chosen local outlet', async () => {

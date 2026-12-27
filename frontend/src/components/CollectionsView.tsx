@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { AgentInfo, CollectionInfo, CollectionItem, FsEntry } from '../api/client';
 import * as api from '../api/client';
 import { statToFsEntry } from '../api/client';
-import { c, radius, font } from '../theme';
+import { c, radius, font, toolbarHeight } from '../theme';
 import { CompactSelect } from './CompactSelect';
 import { TextInput } from './TextInput';
 import { FileEntryList, type FileEntryListRowModel } from './FileEntryList';
@@ -620,7 +620,6 @@ export function CollectionsView({
   );
 }
 
-const toolbarHeight = 24;
 const styles: Record<string, React.CSSProperties> = {
   wrap: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, flex: 1, minWidth: 0 },
   listWrap: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' },

@@ -210,6 +210,7 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
     return <div style={styles.bar} />;
   }
 
+  const editButton = isMobile ? { ...styles.editBtn, ...styles.mobileEditor } : styles.editBtn;
   if (!editing) {
     // Display mode: root chip + clickable path segments + edit button
     const segments = currentPath.split('/').filter(Boolean);
@@ -241,7 +242,7 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
           tabIndex={0}
           onClick={startEditing}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') startEditing(); }}
-          style={styles.editBtn}
+          style={editButton}
           title="Edit path"
         >
           <svg style={{ display: 'block', width: 14, height: 14 }} viewBox="0 0 16 16" fill="none">
@@ -260,7 +261,7 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
       <div style={styles.inputWrap}>
         <TextInput compact={isMobile}
           plain
-          frameStyle={{ height: 20, fontSize: 12 }}
+          frameStyle={styles.mobileEditor}
           ref={inputRef}
           type="text"
           value={typed}
@@ -306,7 +307,7 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
       <button
         type="button"
         onClick={() => setEditing(false)}
-        style={styles.editBtn}
+        style={editButton}
         title="Cancel editing"
         aria-label="Cancel editing path"
       >
@@ -366,6 +367,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 500,
     margin: '0 1px',
   },
+  mobileEditor: { height: 20, fontSize: 12 },
   editBtn: {
     display: 'inline-flex',
     alignItems: 'center',

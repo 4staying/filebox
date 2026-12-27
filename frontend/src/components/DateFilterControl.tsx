@@ -9,7 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
-import { c, radius, font, shadow } from '../theme';
+import { c, compactControl, radius, font, shadow } from '../theme';
 
 // ── Public types / filter helpers ──────────────────────────────────────────
 
@@ -602,7 +602,7 @@ export function DateFilterControl({
         <span style={styles.triggerLabel}>
           {dateFilterTriggerLabel(value, isMobile)}
         </span>
-        {active && !invalid && <span style={styles.triggerDot} aria-hidden />}
+        {!isMobile && active && !invalid && <span style={styles.triggerDot} aria-hidden />}
         <svg
           width="11"
           height="11"
@@ -1136,7 +1136,9 @@ const styles: Record<string, CSSProperties> = {
     boxSizing: 'border-box',
   },
   triggerCompact: {
-    maxWidth: 132,
+    height: compactControl.height,
+    borderRadius: compactControl.borderRadius,
+    maxWidth: 144,
     padding: '0 6px 0 7px',
     gap: 4,
     fontSize: 12,

@@ -3,7 +3,7 @@ import * as api from '../api/client';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
 import { useIsStandalone } from '../state/useIsStandalone';
-import { c, font, compactControl, radius, settingsLayout, shadow } from '../theme';
+import { c, font, compactControl, radius, settingsLayout, shadow, toolbarHeight } from '../theme';
 import { IconCheck, IconClipboard, IconClose, IconOpenExternal, IconPorts, IconTrash } from './icons';
 import { CompactSelect } from './CompactSelect';
 import { TextInput } from './TextInput';
@@ -37,11 +37,12 @@ function IconShield({ style }: { style?: CSSProperties }) {
   );
 }
 
-function WebModeSelect({ label, spa, keepPrefix, disabled, onChange }: {
+function WebModeSelect({ label, spa, keepPrefix, disabled, height = compactControl.height, onChange }: {
   label: string;
   spa: boolean;
   keepPrefix?: boolean;
   disabled: boolean;
+  height?: number;
   onChange: (spa: boolean) => void;
 }) {
   const active = spa && !keepPrefix;
@@ -54,6 +55,7 @@ function WebModeSelect({ label, spa, keepPrefix, disabled, onChange }: {
       onChange={(event) => onChange(event.target.value === 'spa')}
       arrowColor={active ? c.accent : c.textSecondary}
       style={{
+        height,
         color: active ? c.accent : keepPrefix ? c.textMuted : c.text,
         background: active ? c.accentBg : keepPrefix ? c.bgSubtle : c.surface,
         borderColor: active ? c.accent : c.border,
@@ -118,6 +120,7 @@ function ActionIconButton({
 
 function PortsViewContent({ agent, onRefresh }: Props) {
   const isMobile = useIsMobile();
+  const actionHeight = isMobile ? toolbarHeight : compactControl.height;
   const [local, setLocal] = useState(false);
   const switchboard = local && agent.capabilities?.switchboard;
   const isStandalone = useIsStandalone();
@@ -440,10 +443,14 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                               )}
                             </div>
 
-                            <div style={{ ...styles.actions, gap: isMobile ? 4 : 6, width: isMobile ? 320 : 296 }}>
+                            <div style={{
+                              ...styles.actions,
+                              ...(isMobile ? { gap: 4, flex: '1 1 320px' } : { gap: 6, width: 296 }),
+                            }}>
                               <div style={{ flex: '1 1 144px', minWidth: 0 }}>
                                 <WebModeSelect
                                   label={`Web mode for ${forward.name}`}
+                                  height={actionHeight}
                                   spa={spa}
                                   keepPrefix={forward.keep_prefix}
                                   disabled={!!busy}
@@ -458,6 +465,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                                   onMouseLeave={() => setHoveredOpen(null)}
                                   style={{
                                     ...styles.openButton,
+                                    height: actionHeight,
                                     ...(hoveredOpen === forward.port ? styles.openButtonHover : null),
                                   }}
                                 >
@@ -475,7 +483,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                                         ? 'Agent offline'
                                         : 'Waiting for sync'
                                   }
-                                  style={styles.openButtonDisabled}
+                                  style={{ ...styles.openButtonDisabled, height: actionHeight }}
                                 >
                                   Open
                                 </button>
@@ -484,7 +492,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                                 label={`Copy link for ${forward.name}`}
                                 title={copyLinkActive ? 'Copied!' : 'Copy link'}
                                 active={copyLinkActive}
-                                size={isMobile ? 24 : compactControl.height}
+                                size={actionHeight}
                                 onClick={async () => {
                                   const ok = await copyToClipboard(new URL(path, window.location.origin).href, path);
                                   setErrors((previous) => ({
@@ -501,7 +509,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                                 label={`Delete ${forward.name}`}
                                 title="Delete port"
                                 disabled={!!busy}
-                                size={isMobile ? 24 : compactControl.height}
+                                size={actionHeight}
                                 danger
                                 onClick={() => void change(async () => {
                                   const result = await api.deleteForward(agent.id, forward.port);
@@ -515,7 +523,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                           </div>
 
                           <div style={{ ...styles.rowMeta, paddingLeft: isMobile ? 0 : 15 }}>
-                            <div style={styles.basePathGroup}>
+                            <div style={isMobile ? { ...styles.basePathGroup, flexGrow: 1, justifyContent: 'space-between' } : styles.basePathGroup}>
                               <code style={styles.basePathCode}>{base}</code>
                               <ActionIconButton
                                 label={`Copy base path for ${forward.name}`}
@@ -855,7 +863,6 @@ const styles = {
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    height: compactControl.height,
     boxSizing: 'border-box',
     padding: '0 8px',
     borderWidth: 1,
@@ -882,7 +889,6 @@ const styles = {
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    height: compactControl.height,
     boxSizing: 'border-box',
     padding: '0 8px',
     borderWidth: 1,
