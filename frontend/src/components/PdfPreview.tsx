@@ -9,7 +9,7 @@ import { FileDownloadLink } from './FileDownloadLink';
 import { PREVIEW_SIZE_THRESHOLDS } from '../state/preview/resources';
 import { useFileGate, useFetchBytes } from './useViewerResource';
 import { previewLoadingMessage } from './previewPresentation';
-import { LoadingOverlay, LargeFileWarning, FileGateError } from './previewShared';
+import { LoadingOverlay, LargeFileWarning, FileGateError, PreviewHint } from './previewShared';
 
 // Vite bundles the worker with the app via new URL(...). Avoids CDN dep
 // and keeps the install offline-capable.
@@ -509,9 +509,7 @@ function PdfDocumentViewer({
       {numPages > 0 && (
         <div style={styles.zoomBar} role="toolbar" aria-label="PDF zoom">
           {initial && initial.page > numPages && (
-            <span role="status" style={{ fontSize: 11, color: c.textSecondary }}>
-              This document now ends at page {numPages}.
-            </span>
+            <PreviewHint message={`This document now ends at page ${numPages}.`} style={{ fontSize: 11, color: c.textSecondary }} />
           )}
           <div style={styles.zoomChips}>
             {PDF_ZOOM_OPTIONS.map((opt) => {

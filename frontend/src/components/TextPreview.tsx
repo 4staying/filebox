@@ -7,7 +7,7 @@ import { PREVIEW_SIZE_THRESHOLDS } from '../state/preview/resources';
 import { useFetchText, useFileGate } from './useViewerResource';
 import { extToLang } from './previewFormats';
 import { gateLoadingMessage, previewLoadingMessage, wrapPref, setWrapPref, styles } from './previewPresentation';
-import { FileGateError, LargeFileWarning, CopyButton, LoadingOverlay } from './previewShared';
+import { FileGateError, LargeFileWarning, CopyButton, LoadingOverlay, PreviewHint } from './previewShared';
 import { useReading } from '../state/preview/reading';
 import { FileDownloadLink } from './FileDownloadLink';
 
@@ -87,7 +87,7 @@ function CodeDocument({
   const [editor, setEditor] = useState<MonacoEditor.IStandaloneCodeEditor | null>(null);
   const consumed = useRef<number | null>(null);
   const clearHighlight = useRef<(() => void) | null>(null);
-  const notice = useRef<HTMLSpanElement | null>(null);
+  const [missingLineSeq, setMissingLineSeq] = useState<number | null>(null);
   const totalLines = useMemo(() => raw.split('\n').length, [raw]);
   const lang = extToLang[ext] || 'plaintext';
 
@@ -141,9 +141,7 @@ function CodeDocument({
     }
 
     const target = Math.max(1, Math.min(totalLines, line));
-    if (notice.current) {
-      notice.current.textContent = target === line ? '' : 'Line unavailable. The file may have changed. ';
-    }
+    setMissingLineSeq(target === line ? null : seq);
     clearHighlight.current?.();
     editor.setPosition({ lineNumber: target, column: 1 });
     editor.revealLineInCenter(target, MonacoEditor.ScrollType.Immediate);
@@ -173,7 +171,7 @@ function CodeDocument({
     <div style={styles.monacoContainer}>
       <div style={styles.codeToolbar}>
         <span style={styles.metaInfo}>
-          <span ref={notice} role="status" />
+          {missingLineSeq !== null && <PreviewHint key={missingLineSeq} message="Line unavailable. The file may have changed. " />}
           {totalLines.toLocaleString()} lines, {raw.length.toLocaleString()} chars ({lang})
         </span>
         <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexShrink: 0 }}>

@@ -16,6 +16,17 @@ function useMounted() {
   return mountedRef;
 }
 
+// Key by the event so a new hint gets its own timeout. Keep the update
+// inside the hint to avoid re-rendering the document when it disappears.
+export function PreviewHint({ message, style }: { message: string; style?: React.CSSProperties }) {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return visible ? <span role="status" style={style} title={message}>{message}</span> : null;
+}
+
 // ── LoadingOverlay ────────────────────────────────────────────────────────
 
 export function LoadingOverlay({ message, onCancel }: {

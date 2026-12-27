@@ -8,7 +8,7 @@ import { useReading } from '../state/preview/reading';
 import { PREVIEW_SIZE_THRESHOLDS } from '../state/preview/resources';
 import { useFileGate } from './useViewerResource';
 import { gateLoadingMessage, styles } from './previewPresentation';
-import { FileGateError, LargeFileWarning, LoadingOverlay } from './previewShared';
+import { FileGateError, LargeFileWarning, LoadingOverlay, PreviewHint } from './previewShared';
 import { FileDownloadLink } from './FileDownloadLink';
 
 interface Props {
@@ -205,18 +205,18 @@ function SandboxSession({ agentId, root, path, active, reportError }: Props & {
   );
 
   const status = expired ? 'Preview expired. Reload to reconnect. Scroll position may reset.'
-    : recreated ? 'Preview rebuilt. Scroll position may have reset.' : '';
+    : recreated && !iframeLoading && iframeKey === 0 ? 'Preview rebuilt. Scroll position may have reset.' : '';
   return (
     <div style={styles.htmlContainer}>
       <div style={styles.htmlToolbar}>
-        <button onClick={reload} style={styles.toolbarBtn} title="Reload preview" aria-label="Reload preview">
+        <button onClick={reload} style={styles.toolbarBtn} title={expired ? status : 'Reload preview'} aria-label="Reload preview">
           <IconRefresh />
         </button>
         <button onClick={openInNewWindow} disabled={expired} style={styles.toolbarBtn}
           title="Open in new window" aria-label="Open in new window">
           <IconOpenExternal />
         </button>
-        {status && <span style={styles.metaInfo} role="status" title={status}>{status}</span>}
+        {status && <PreviewHint key={status} message={status} style={styles.metaInfo} />}
       </div>
       <div style={styles.htmlContent}>
         {iframeLoading && (

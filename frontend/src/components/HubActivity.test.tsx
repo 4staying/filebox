@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getHubActivity, type ActivityHours, type HubActivitySnapshot } from '../api/client';
+import { settingsLayout } from '../theme';
 import { HubActivity } from './HubActivity';
 
 vi.mock('../api/client', () => ({ getHubActivity: vi.fn(), friendlyMessage: () => 'Network failure' }));
@@ -43,6 +44,21 @@ afterEach(() => {
 it('explains the Hub accounting boundary for canceled downloads', async () => {
   await act(async () => { root.render(<HubActivity agents={[]} />); });
   expect(host.textContent).toContain('Canceled downloads include bytes already passed to HTTP');
+});
+
+it('keeps the Settings-style header and Hub status outside the scrolling activity cards', async () => {
+  await act(async () => { root.render(<HubActivity agents={[]} />); });
+  const header = host.querySelector('header')!;
+  const scroll = header.nextElementSibling as HTMLElement;
+  expect(header.parentElement).toBe(host.firstElementChild);
+  expect(header.textContent).toContain('0 agents connected');
+  expect(header.textContent).toContain('Up 5m');
+  const reference = document.createElement('header');
+  Object.assign(reference.style, settingsLayout.pageHeader);
+  expect(header.style.background).toBe(reference.style.background);
+  expect(header.style.borderBottom).toBe(reference.style.borderBottom);
+  expect(scroll.style.overflow).toBe(settingsLayout.scroll.overflow);
+  expect(scroll.contains(slider())).toBe(true);
 });
 
 it('inspects a peak and a gap, changes resolution and retains 24-hour totals', async () => {
