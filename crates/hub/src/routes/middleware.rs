@@ -217,6 +217,11 @@ pub(super) async fn require_session(
     });
 
     let mut resp = next.run(req).await;
+    if path == "/api/agents" && resp.status().is_success() {
+        if let Ok(scope) = HeaderValue::from_str(&session.workspace_scope) {
+            resp.headers_mut().insert("x-filebox-workspace-scope", scope);
+        }
+    }
     if needs_refresh && resp.status().is_success() {
         resp.headers_mut().insert("x-filebox-session-renew", HeaderValue::from_static("1"));
     }

@@ -527,6 +527,7 @@ async fn expired_access_token_does_not_rotate_past_half_life_session() {
     {
         let mut inner = state.inner.write().await;
         inner.sessions.sessions_insert_for_test(crate::auth::Session {
+            workspace_scope: "scope".into(),
             session_id: session_id.clone(),
             principal_id: principal_id.clone(),
             csrf_token: csrf,
@@ -1388,6 +1389,7 @@ async fn only_the_serialized_refresh_endpoint_can_rotate_session_cookies() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let csrf = "a".repeat(64);
     state.inner.write().await.sessions.sessions_insert_for_test(crate::auth::Session {
+        workspace_scope: "scope".into(),
         session_id: "old".into(), principal_id: "principal".into(), csrf_token: csrf.clone(),
         username: "admin".into(), permissions: vec![], created_at: now - 80,
         expires_at: now + 20, ttl_secs: 100,
@@ -1403,7 +1405,12 @@ async fn only_the_serialized_refresh_endpoint_can_rotate_session_cookies() {
             .header("x-csrf-token", &csrf).body(axum::body::Body::empty()).unwrap()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers().get_all(header::SET_COOKIE).iter().count(), if renew { 2 } else { 0 });
-        if !renew { assert_eq!(response.headers()["x-filebox-session-renew"], "1"); }
+        if !renew {
+            assert_eq!(response.headers()["x-filebox-session-renew"], "1");
+            assert_eq!(response.headers()["x-filebox-workspace-scope"], "scope");
+        } else {
+            assert!(!response.headers().contains_key("x-filebox-workspace-scope"));
+        }
     }
 }
 
