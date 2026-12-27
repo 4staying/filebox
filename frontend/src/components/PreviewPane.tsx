@@ -3,15 +3,9 @@ import { fileRawUrl } from '../api/client';
 import { FileDownloadLink } from './FileDownloadLink';
 import { c } from '../theme';
 
-import {
-  isHtmlPreviewExt,
-  isTextFile,
-  styles,
-} from './previewShared';
-import {
-  isOfficePreviewExt,
-  readOfficePdfPreviewPref,
-} from './officePreviewSupport';
+import { styles } from './previewPresentation';
+import { previewExtOf, previewFormat } from './previewFormats';
+import { readOfficePdfPreviewPref } from './officePreviewSupport';
 
 // Heavy preview components are lazy-loaded so their deps only download when
 // the user actually opens that file type. The biggest is TextPreview
@@ -35,21 +29,8 @@ interface Props {
   denied: boolean;
   /** Agent advertised office_pdf_preview capability. */
   officeCapable?: boolean;
-  /**
-   * Refresh generation. Appended to the raw URL as `&v=` so a manual
-   * refresh (which remounts this pane via a new key) also busts the
-   * browser HTTP cache: with the hub's ETag/304 revalidation, an
-   * unchanged file still answers 304 instantly, while a changed file is
-   * re-transferred even if its ETag would have collided (same size +
-   * same-second mtime, common on copied/restored HPC files).
-   */
-  rev?: number;
-  /**
-   * ViewerStateRegistry key (tabId@rev). Light pin strategy viewers
-   * (image / Monaco / markdown / CSV) save/restore under this key so
-   * pinning keeps state without a parked DOM mount.
-   */
-  stateKey?: string;
+  navigation?: { seq: number; line: number };
+  onNavigate?: (seq: number) => void;
 }
 
 function SuspenseFallback({ label }: { label: string }) {
@@ -100,10 +81,9 @@ function DownloadFallback({
 
 // Memoized so dragging the file/preview splitter (which re-renders App and
 // would otherwise cascade into a Monaco layout pass on every animation
-// frame) does not re-render the preview subtree. Props are all primitives
-// that only change when the selected file changes.
+// frame) does not re-render the preview subtree. Navigation targets are instance-local and immutable.
 export const PreviewPane = memo(function PreviewPane({
-  agentId, root, path, entryType, denied, officeCapable = false, rev, stateKey,
+  agentId, root, path, entryType, denied, officeCapable = false, navigation, onNavigate,
 }: Props) {
   if (denied) {
     return (
@@ -126,26 +106,19 @@ export const PreviewPane = memo(function PreviewPane({
     );
   }
 
-  // `rev` busts the browser cache on manual refresh (see Props.rev); the
-  // hub's ETag revalidation still makes repeat opens of an unchanged file
-  // answer 304 without re-transferring bytes.
-  const url = rev !== undefined && rev > 0
-    ? `${fileRawUrl(agentId, root, path)}&v=${rev}`
-    : fileRawUrl(agentId, root, path);
-  const ext = path.split('.').pop()?.toLowerCase() || '';
+  const url = fileRawUrl(agentId, root, path);
+  const ext = previewExtOf(path);
+  const format = previewFormat(ext);
 
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'tiff', 'tif'].includes(ext)) {
-    // key by path so switching files (especially in mobile, where PreviewPane
-    // itself isn't keyed) remounts ImagePreview — fresh zoom/rotation/pos
-    // and a clean AbortController/blob-URL lifecycle per file.
+  if (format === 'image') {
     return (
       <Suspense fallback={<SuspenseFallback label="Loading image viewer..." />}>
-        <ImagePreview key={`${root}:${path}`} agentId={agentId} root={root} path={path} url={url} ext={ext} stateKey={stateKey} />
+        <ImagePreview key={`${root}:${path}`} agentId={agentId} root={root} path={path} url={url} ext={ext} />
       </Suspense>
     );
   }
 
-  if (ext === 'pdf') {
+  if (format === 'pdf') {
     return (
       <Suspense fallback={<SuspenseFallback label="Loading PDF viewer..." />}>
         <PdfPreview key={`${root}:${path}`} agentId={agentId} root={root} path={path} url={url} />
@@ -153,15 +126,15 @@ export const PreviewPane = memo(function PreviewPane({
     );
   }
 
-  if (['md', 'markdown'].includes(ext)) {
+  if (format === 'markdown') {
     return (
       <Suspense fallback={<SuspenseFallback label="Loading markdown viewer..." />}>
-        <MarkdownPreview url={url} agentId={agentId} root={root} path={path} stateKey={stateKey} />
+        <MarkdownPreview url={url} agentId={agentId} root={root} path={path} />
       </Suspense>
     );
   }
 
-  if (isHtmlPreviewExt(ext)) {
+  if (format === 'html') {
     const label = ext === 'ipynb' ? 'Loading notebook preview...' : 'Loading HTML viewer...';
     return (
       <Suspense fallback={<SuspenseFallback label={label} />}>
@@ -170,15 +143,15 @@ export const PreviewPane = memo(function PreviewPane({
     );
   }
 
-  if (['csv', 'tsv'].includes(ext)) {
+  if (format === 'csv') {
     return (
       <Suspense fallback={<SuspenseFallback label="Loading CSV viewer..." />}>
-        <CsvPreview url={url} ext={ext} path={path} agentId={agentId} root={root} stateKey={stateKey} />
+        <CsvPreview url={url} ext={ext} path={path} agentId={agentId} root={root} />
       </Suspense>
     );
   }
 
-  if (isOfficePreviewExt(ext)) {
+  if (format === 'office') {
     const prefOn = readOfficePdfPreviewPref();
     if (officeCapable && prefOn) {
       return (
@@ -216,10 +189,13 @@ export const PreviewPane = memo(function PreviewPane({
     );
   }
 
-  if (isTextFile(ext)) {
+  if (format === 'text') {
     return (
       <Suspense fallback={<SuspenseFallback label="Loading code viewer..." />}>
-        <TextPreview url={url} ext={ext} agentId={agentId} root={root} path={path} stateKey={stateKey} />
+        <TextPreview
+          url={url} ext={ext} agentId={agentId} root={root} path={path}
+          navigation={navigation} onNavigate={onNavigate}
+        />
       </Suspense>
     );
   }

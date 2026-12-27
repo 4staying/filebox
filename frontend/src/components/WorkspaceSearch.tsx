@@ -53,7 +53,7 @@ export interface WorkspaceSearchProps {
   /** Navigate the Files view to a folder (current hit-click behavior). */
   onOpenFile?: (root: string, path: string) => void;
   /** Open a hit file in the preview pane instead of navigating. */
-  onPreviewFile?: (root: string, path: string) => void;
+  onPreviewFile?: (root: string, path: string, line?: number | null) => void;
 }
 
 // Keep this component mounted across responsive shell changes. Only panel
@@ -178,7 +178,7 @@ export function WorkspaceSearch({
   }, [parsedExts.length, mode, ctxLines, parsedDepth, ignoreText]);
 
   const onQueryKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Enter' && !loading) void runSearch();
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing && !e.defaultPrevented && !loading) void runSearch();
   };
 
   const folderNorm = normalizeFolderPath(folder);
@@ -227,7 +227,15 @@ export function WorkspaceSearch({
   ]);
 
   const content = (
-    <div style={isMobile ? { ...styles.container, overflowY: 'auto' } : styles.container}>
+    <div
+      style={isMobile ? { ...styles.container, overflowY: 'auto' } : styles.container}
+      onKeyDown={event => {
+        if (!open || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
+    >
       <div style={styles.toolbar}>
         <div style={isMobile ? styles.mobileQueryRow : styles.queryRow}>
           <div
@@ -581,7 +589,7 @@ export function WorkspaceSearch({
 type HitRowData = {
   hits: SearchHit[];
   onOpen?: (root: string, path: string) => void;
-  onPreview?: (root: string, path: string) => void;
+  onPreview?: (root: string, path: string, line?: number | null) => void;
   roots: RootInfo[];
   copiedPath: string | null;
   copyToClipboard: (text: string, label: string) => Promise<boolean>;
@@ -648,7 +656,7 @@ function HitCardBody({
 }: {
   hit: SearchHit;
   onOpen?: (root: string, path: string) => void;
-  onPreview?: (root: string, path: string) => void;
+  onPreview?: (root: string, path: string, line?: number | null) => void;
   roots: RootInfo[];
   copiedPath: string | null;
   copyToClipboard: (text: string, label: string) => Promise<boolean>;
@@ -707,7 +715,7 @@ function HitCardBody({
             <button
               type="button"
               style={styles.hitActionBtn}
-              onClick={() => onPreview?.(hit.root, hit.path)}
+              onClick={() => onPreview?.(hit.root, hit.path, hit.line)}
               title="Open in preview pane"
               aria-label="Open in preview pane"
             >

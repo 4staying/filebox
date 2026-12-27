@@ -1,6 +1,11 @@
+import { usePreviewFileDrag, type FileDragScope, type DropSide } from './previewFileDrag';
+import { rootMappings } from '../state/rootIdentity';
+import { previewRowActions } from './previewRowActions';
+import type { WorkspacePreview } from '../app/navigation';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -8,7 +13,7 @@ import {
 } from 'react';
 import { FixedSizeList, type ListChildComponentProps } from 'react-window';
 import * as api from '../api/client';
-import type { FsEntry, RootInfo } from '../api/client';
+import type { RootInfo } from '../api/client';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
 import { useIsCoarsePointer } from '../state/useTouchDevice';
@@ -56,7 +61,8 @@ interface Props {
    *  next reveal settle ("Located the folder." or the nearest-available
    *  fallback). Mirrors the navRequest nonce pattern. */
   locateRequest?: { nonce: number } | null;
-  onFileSelect: (root: string, path: string, entry: FsEntry) => void;
+  onFileSelect: WorkspacePreview['openFile'];
+  canOpenOther?: boolean;
   onAddToCollection?: (
     root: string,
     path: string,
@@ -91,6 +97,7 @@ function AgentExplorer({
   locateRequest,
   onNavigateDir,
   onFileSelect,
+  canOpenOther = false,
   onAddToCollection,
   onRootsChange,
 }: Props) {
@@ -183,9 +190,13 @@ function AgentExplorer({
     [],
   );
 
-  useEffect(() => {
-    if (!active) closeRowMenu();
-  }, [active, closeRowMenu]);
+  // The workspace replaces onFileSelect when the Agent registers again.
+  // Drop stale actions even if the replacement exposes the same root names.
+  const mappings = rootMappings(roots);
+  const dragScope = useMemo(() => active
+    ? { agentId, mapping: mappings, openFile: onFileSelect }
+    : undefined, [active, agentId, mappings, onFileSelect]);
+  useLayoutEffect(() => closeRowMenu, [agentId, active, mappings, onFileSelect, closeRowMenu]);
   useEffect(() => {
     try {
       localStorage.setItem(EXPLORER_SORT_KEY_STORAGE, sortBy);
@@ -248,7 +259,7 @@ function AgentExplorer({
     listRef.current?.scrollToItem(index, 'smart');
   }, [listRef, rows]);
 
-  const activateNode = useCallback((row: Extract<ExplorerRow, { kind: 'node' }>) => {
+  const activateNode = useCallback((row: Extract<ExplorerRow, { kind: 'node' }>, keep = false, side?: DropSide) => {
     setSelectedId(row.id);
     if (row.denied) return;
     if (row.isDirectory) {
@@ -262,7 +273,9 @@ function AgentExplorer({
       // directory, so switching to Files shows the file in the list (and the
       // preview ←/→ keyboard navigation works there).
       navigateHere(row.root, parentPath(row.path));
-      onFileSelect(row.root, row.path, row.entry);
+      if (side) onFileSelect(row.root, row.path, row.entry, { mode: 'drop', side });
+      else if (keep) onFileSelect(row.root, row.path, row.entry, { mode: 'keep' });
+      else onFileSelect(row.root, row.path, row.entry);
     }
   }, [onFileSelect, navigateHere, toggleDirectory]);
 
@@ -451,7 +464,7 @@ function AgentExplorer({
   const rowMenuActions = useMemo<FileRowMenuAction[]>(() => {
     if (!rowMenu) return [];
     const target = rowMenu.row;
-    const actions: FileRowMenuAction[] = [
+    let actions: FileRowMenuAction[] = [
       {
         kind: 'button',
         id: 'copy-path',
@@ -477,8 +490,17 @@ function AgentExplorer({
     ];
 
     if (target.entry?.entry_type === 'file' && !target.denied) {
+      for (const action of previewRowActions(canOpenOther)) {
+        actions = [...actions, {
+          ...action,
+          onSelect: () => {
+            closeRowMenu();
+            onFileSelect(target.root, target.path, target.entry!, { mode: action.id });
+          },
+        }];
+      }
       if (onAddToCollection) {
-        actions.push({
+        actions = [...actions, {
           kind: 'button',
           id: 'add-collection',
           label: 'Add to collection',
@@ -492,9 +514,9 @@ function AgentExplorer({
             closeRowMenu();
             onAddToCollection(target.root, target.path, null, point);
           },
-        });
+        }];
       }
-      actions.push({
+      actions = [...actions, {
         kind: 'download',
         id: 'download',
         label: 'Download',
@@ -503,13 +525,13 @@ function AgentExplorer({
         root: target.root,
         path: target.path,
         onAfterClick: closeRowMenu,
-      });
+      }];
     }
 
     if (target.isDirectory && !target.denied) {
       const pinned = pinnedIds.has(target.id);
       const pinBusy = pinBusyIds.has(target.id);
-      actions.push({
+      actions = [...actions, {
         kind: 'button',
         id: 'pin-folder',
         label: pinBusy
@@ -522,11 +544,12 @@ function AgentExplorer({
           closeRowMenu();
           void handlePin(target);
         },
-      });
+      }];
     }
 
     return actions;
   }, [
+    canOpenOther, onFileSelect,
     rowMenu,
     rowMenuCopied,
     copyToClipboard,
@@ -551,6 +574,7 @@ function AgentExplorer({
     pinnedIds,
     pinBusyIds,
     onActivate: activateNode,
+    dragScope,
     onRetry: actions.retry,
     onCancel: cancel,
     onLoadMore: actions.append,
@@ -560,6 +584,7 @@ function AgentExplorer({
     onOpenRowMenu: openRowMenu,
   }), [
     activateNode,
+    dragScope,
     agentId,
     copiedPath,
     cancel,
@@ -737,7 +762,8 @@ interface ExplorerRowData {
   copiedPath: string | null;
   pinnedIds: Set<string>;
   pinBusyIds: Set<string>;
-  onActivate: (row: Extract<ExplorerRow, { kind: 'node' }>) => void;
+  dragScope?: FileDragScope;
+  onActivate: (row: Extract<ExplorerRow, { kind: 'node' }>, keep?: boolean, side?: DropSide) => void;
   onRetry: (root: string, path: string, append: boolean) => void;
   onCancel: (root: string, path: string) => void;
   onLoadMore: (root: string, path: string) => void;
@@ -778,6 +804,8 @@ function ExplorerVirtualRow({
   useEffect(() => cancelLongPress, [cancelLongPress]);
 
   const row = data.rows.at(index)!;
+  const { startDrag, captureClick } = usePreviewFileDrag(data.dragScope,
+    !data.isMobile && row.kind === 'node' && row.entry?.entry_type === 'file' && !row.denied ? row.id : null);
   const wide = data.layout === 'wide';
   const indent = wide ? 20 : 16;
   const depth = Math.min(row.depth, wide ? 14 : data.layout === 'medium' ? 10 : data.layout === 'compact' ? 6 : 3);
@@ -881,7 +909,9 @@ function ExplorerVirtualRow({
   const selected = data.selectedId === row.id;
   const menuActive = data.activeMenuId === row.id;
   const directory = row.expanded ? data.nodes.get(row.id) : null;
-  const useMenuBtn = data.useRowMenuButton;
+  // Reserve the compact row menu so hovering a deeply indented filename
+  // cannot replace its drag target with a strip of inline actions.
+  const useMenuBtn = data.useRowMenuButton || data.layout === 'tiny' || data.layout === 'compact';
   const showInlineActions = !useMenuBtn && !row.denied && (selected || hovered);
   const canOpenMenu = !row.denied;
   const canPin = row.isDirectory && !row.denied;
@@ -909,12 +939,14 @@ function ExplorerVirtualRow({
         ...(selected ? styles.nodeSelected : (hovered || menuActive) ? styles.nodeHovered : {}),
         ...(row.denied ? styles.nodeDenied : {}),
       }}
-      onClick={() => {
+      onPointerDownCapture={event => startDrag(event, row.label, side => data.onActivate(row, false, side))}
+      onClickCapture={captureClick}
+      onClick={event => {
         if (suppressClickRef.current) {
           suppressClickRef.current = false;
           return;
         }
-        data.onActivate(row);
+        data.onActivate(row, event.detail >= 2);
       }}
       onContextMenu={(event) => {
         if (!canOpenMenu) return;

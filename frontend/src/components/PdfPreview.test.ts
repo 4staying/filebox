@@ -1,12 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-pdf', () => ({
-  Document: () => null,
-  Page: () => null,
-  pdfjs: { GlobalWorkerOptions: {} },
-}));
-
-import { readPdfZoomPref, writePdfZoomPref } from './PdfPreview';
+import { readPdfZoomPref, writePdfZoomPref } from '../state/preview/pdfZoom';
 
 beforeEach(() => sessionStorage.clear());
 afterEach(() => vi.restoreAllMocks());

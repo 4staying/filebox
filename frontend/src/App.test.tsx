@@ -18,9 +18,9 @@ vi.mock('./components/HubActivity', () => ({ HubActivity: () => <div id="activit
 vi.mock('./components/LoginAudit', () => ({ LoginAudit: () => <div id="audit" /> }));
 let previewRenderCount = 0;
 vi.mock('./components/PreviewPane', () => ({
-  PreviewPane: ({ path }: { path: string }) => {
+  PreviewPane: ({ path, navigation }: { path: string; navigation?: { line: number } }) => {
     previewRenderCount++;
-    return <div id="preview">{path}</div>;
+    return <div id="preview" data-line={navigation?.line}>{path}</div>;
   },
 }));
 vi.mock('./components/FileBrowser', () => ({
@@ -46,7 +46,7 @@ vi.mock('./components/WorkspaceSearch', () => ({ WorkspaceSearch: Search }));
 function Search({ open, onOpenFile, onPreviewFile }: WorkspaceSearchProps) {
   return <div id="search" hidden={!open}>
     <button title="Locate" onClick={() => onOpenFile?.('data', '/hit')} />
-    <button title="Preview hit" onClick={() => onPreviewFile?.('data', '/a.txt')} />
+    <button title="Preview hit" onClick={() => onPreviewFile?.('data', '/a.txt', 183)} />
   </div>;
 }
 
@@ -168,7 +168,7 @@ it('restores each root and agent independently and prunes tabs on root removal',
   expect(find('#position')?.textContent).toBe('data:/work');
 });
 
-it('refreshes explicit search hits, closes search first, and skips denied siblings', async () => {
+it('delivers search lines without resetting the viewer, closes search first, and skips denied siblings', async () => {
   await render();
   click('Open');
   const preview = find('#preview');
@@ -176,7 +176,8 @@ it('refreshes explicit search hits, closes search first, and skips denied siblin
   expect(find('#preview')).toBe(preview);
   click('Search');
   click('Preview hit');
-  expect(find('#preview')).not.toBe(preview);
+  expect(find('#preview')).toBe(preview);
+  expect(preview?.dataset.line).toBe('183');
   key('Escape');
   expect(find('#search')?.hidden).toBe(true);
   expect(find('#preview')?.textContent).toBe('/a.txt');
@@ -357,10 +358,10 @@ it('keeps one persistent PreviewWorkspace across Files, Explorer, Collections an
   expect(find('#preview')).toBe(initialBody);
   expect(previewRenderCount).toBe(rendersAfterOpen);
 
-  // Manual refresh intentionally remounts the preview body.
+  // Refresh replaces the shared content, preserving the instance and host.
   click('Refresh preview');
   const refreshedBody = find('#preview');
-  expect(refreshedBody).not.toBe(initialBody);
+  expect(refreshedBody).toBe(initialBody);
 
   // Visiting a non-file view parks the workbench offscreen (inert, no visibility:hidden)
   // instead of tearing down active PDFs/iframes, and returning unparks the same DOM node.
@@ -616,7 +617,8 @@ it('discards the old restore and preview when a root is remapped under the same 
   agents[0].roots[0].path_display = '/new';
   await render();
   expect(first?.aborted).toBe(true);
-  expect(api.fsStat).toHaveBeenCalledTimes(2);
+  // The workspace now owns the preview's stat, even with PreviewPane mocked.
+  expect(vi.mocked(api.fsStat).mock.calls.map(call => call[2])).toEqual(['/work/gone', '/a.txt', '/work/gone']);
   expect(find('#preview')).toBeNull();
   await act(async () => finish());
   expect(JSON.parse(localStorage.getItem('filebox.navPos')!).A.path).toBe('/work/gone');
@@ -724,4 +726,20 @@ it('restores the preferred Agent after a staggered Hub restart', async () => {
   await render();
   expect(find('#files')).toBeTruthy();
   expect(localStorage.getItem('filebox.lastAgent')).toBe('A');
+});
+
+it('dismisses a collection picker when its preview root or login changes', async () => {
+  agents[0].collections = [{ name: 'notes', items: [] }];
+  await render();
+  for (const change of ['remap', 'login']) {
+    click('Open');
+    click('Add to collection');
+    expect(find('[role="dialog"]')).toBeTruthy();
+    if (change === 'remap') {
+      const roots = agents[0].roots.map(r => ({ ...r, path_display: '/another' }));
+      agents = [{ ...agents[0], roots }, agents[1]];
+    } else act(() => rotateSession());
+    await render();
+    expect(find('[role="dialog"]')).toBeNull();
+  }
 });

@@ -23,3 +23,7 @@ export function serializeSessionChange<T>(change: () => Promise<T>): Promise<T> 
   changes = next.then(() => {}, () => {});
   return next;
 }
+
+// Couple the public layout partition to the exact authenticated snapshot.
+// A later poll cannot grant an older response access to a new login.
+export const workspaceScopes = new WeakMap<object, string>();

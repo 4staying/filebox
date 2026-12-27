@@ -14,11 +14,11 @@ vi.mock('../api/client', () => ({
 let host: HTMLDivElement;
 let root: Root;
 
-function render(id: string, isMobile = false, open = true) {
+function render(id: string, isMobile = false, open = true, onClose = vi.fn()) {
   const agent = { id, roots: [{ name: 'data', enabled: true }] } as AgentInfo;
   act(() => root.render(
     <StrictMode>
-      <WorkspaceSearch key={id} agent={agent} isMobile={isMobile} open={open} onClose={vi.fn()} />
+      <WorkspaceSearch key={id} agent={agent} isMobile={isMobile} open={open} onClose={onClose} />
     </StrictMode>,
   ));
 }
@@ -172,4 +172,22 @@ it.each(['pending', 'published'])('invalidates %s hits only for the searched map
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+
+it.each([true, false])('does not submit composition and consumes Escape within search (mobile=%s)', mobile => {
+  const close = vi.fn();
+  render('A', mobile, true, close);
+  const input = host.querySelector('input')!;
+  function press(key: string, isComposing = false) {
+    const event = new KeyboardEvent('keydown', { key, isComposing, bubbles: true, cancelable: true });
+    act(() => { input.dispatchEvent(event); });
+    return event;
+  }
+  press('Enter', true);
+  press('Escape', true);
+  expect(workspaceSearch).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+  expect(press('Escape').defaultPrevented).toBe(true);
+  expect(close).toHaveBeenCalledOnce();
 });

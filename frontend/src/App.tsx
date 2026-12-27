@@ -7,12 +7,15 @@ import { WorkspaceContent } from './app/WorkspaceContent';
 import { useWorkspaceNavigation } from './app/useWorkspaceNavigation';
 import { AboutDialog } from './components/AboutDialog';
 import { CollectionPicker } from './components/CollectionPicker';
+import { dismissPreviewPopup } from './components/previewPopups';
 import { Login } from './components/Login';
 import { PwaInstallGuideDialog } from './components/PwaInstallGuideDialog';
 import { WorkspaceSearch } from './components/WorkspaceSearch';
 import { HEALTH_EVENTS, useSse } from './state/events';
 import { useHealth } from './state/health';
 import { useSession } from './state/session';
+import { workspaceScopes } from './state/sessionScope';
+import type { WorkspacePreview } from './app/navigation';
 import { useIsMobile } from './state/useIsMobile';
 import { useMobileBackHandler } from './state/useMobileBackHandler';
 import { usePwaInstall } from './state/usePwaInstall';
@@ -26,19 +29,30 @@ export default function App() {
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [collectionPicker, setCollectionPicker] = useState<{
+    owner: WorkspacePreview['openFile'];
+    scope?: string;
     root: string;
     path: string;
     anchor?: HTMLElement | null;
     point?: { x: number; y: number } | null;
   } | null>(null);
   const { location, preview, drawer, search, browser, openPin, openTransfer } =
-    useWorkspaceNavigation(agents, isMobile);
+    useWorkspaceNavigation(agents, isMobile, confirmedAgents, loggedIn, !!healthError);
   const { selectedAgent, view } = location;
   const { showMobilePreview, tabs: previewTabs } = preview;
   const version = health?.hub.version;
+  // The file intent changes with the login, Agent registration or root map.
+  // Drop a stale picker before it can submit its old path to a new target.
+  const owner = preview.openFile;
+  const scope = workspaceScopes.get(confirmedAgents);
+  if (collectionPicker && (!loggedIn || loggingOut || !selectedAgent ||
+      collectionPicker.owner !== owner || collectionPicker.scope !== scope)) {
+    setCollectionPicker(null);
+  }
 
   useSse(({ event }) => {
     if (HEALTH_EVENTS.has(event)) void invalidate();
+    if (event === 'sync_required') previewTabs.resources.revalidate(true);
   }, loggedIn === true);
 
   function handleInstallApp() {
@@ -62,10 +76,10 @@ export default function App() {
         && nextAnchor !== null
         && prev.anchor === nextAnchor
           ? null
-          : { root, path, anchor: nextAnchor, point: point ?? null }
+          : { owner, scope, root, path, anchor: nextAnchor, point: point ?? null }
       ));
     },
-    [],
+    [owner, scope],
   );
   const closeCollectionPicker = useCallback(() => {
     setCollectionPicker(null);
@@ -79,9 +93,13 @@ export default function App() {
     if (collectionPicker) layers.push(closeCollectionPicker);
     if (search.open) layers.push(search.close);
     if (drawer.open) layers.push(drawer.close);
-    if (showMobilePreview) layers.push(previewTabs.closeAll);
+    if (showMobilePreview) layers.push(previewTabs.collapse);
   }
-  useMobileBackHandler(isMobile, layers.length, () => layers[0]?.());
+  const back = () => {
+    if (layers[0] === previewTabs.collapse && dismissPreviewPopup()) return;
+    layers[0]?.();
+  };
+  useMobileBackHandler(isMobile, layers.length, back);
 
   if (loggingOut) return <div style={styles.loading} role="status">Signing out…</div>;
   if (loggedIn === null) return <div style={styles.loading}>Loading...</div>;
@@ -118,7 +136,7 @@ export default function App() {
             view={view}
             onMenu={drawer.show}
             onSearch={search.show}
-            onBack={showMobilePreview ? previewTabs.closeAll : undefined}
+            onBack={showMobilePreview ? back : undefined}
             onInstall={pwaInstall.canInstall ? handleInstallApp : undefined}
           />
         )}

@@ -1,4 +1,4 @@
-import { currentSession, serializeSessionChange } from '../state/sessionScope';
+import { currentSession, serializeSessionChange, workspaceScopes } from '../state/sessionScope';
 
 const BASE = '';
 
@@ -297,7 +297,12 @@ async function request<T>(
       }
       throw { status: res.status, ...body };
     }
-    return await res.json();
+    const data = await res.json();
+    if (path === '/api/agents' && Array.isArray(data) && !session.aborted && !init.signal?.aborted) {
+      const scope = res.headers?.get('x-filebox-workspace-scope');
+      if (scope && /^[a-f0-9]{64}$/.test(scope)) workspaceScopes.set(data, scope);
+    }
+    return data;
   } catch (error) {
     if (timedOut) {
       throw {

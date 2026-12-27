@@ -53,6 +53,11 @@ export function useMobileBackHandler(
       sentinelPushedRef.current = false;
       if (activeRef.current) {
         onBackRef.current();
+        // A local popup can consume Back without changing the App layer count.
+        // Give React a chance to close the last layer before rearming.
+        queueMicrotask(() => {
+          if (activeRef.current && !sentinelPushedRef.current) pushSentinel();
+        });
       }
     };
 

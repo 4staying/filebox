@@ -1,8 +1,11 @@
+import { type FileDragScope, type DropSide } from './previewFileDrag';
+import { previewRowActions } from './previewRowActions';
+import type { WorkspacePreview } from '../app/navigation';
 import { onAgentRegistration } from '../state/agentReconnect';
 import { rootIdentity } from '../state/rootIdentity';
 import { useLatestRequest } from '../hooks/useLatestRequest';
 import { listDirectory } from '../api/filesystem';
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
 import { FixedSizeList as VList, type ListChildComponentProps } from 'react-window';
 import * as api from '../api/client';
 import { friendlyMessage } from '../api/client';
@@ -75,7 +78,8 @@ interface Props {
   offline?: boolean;
   registrationId?: string;
   roots: api.RootInfo[];
-  onFileSelect: (root: string, path: string, entry: api.FsEntry) => void;
+  onFileSelect: WorkspacePreview['openFile'];
+  canOpenOther?: boolean;
   // Fired whenever the visible file list changes — used by parent for keyboard navigation
   onEntriesChange?: (info: { root: string; path: string; entries: api.FsEntry[] }) => void;
   // Fired after a root's pinned_folders change so the parent (which owns the
@@ -113,7 +117,7 @@ function normalizePinPath(p: string) {
   return s;
 }
 
-export function FileBrowser({ agentId, active = true, offline = false, registrationId, roots, onFileSelect, onEntriesChange, onRootsChange, selectedRoot, currentPath, onApplyNav, onSwitchRoot, onAddToCollection }: Props) {
+export function FileBrowser({ agentId, active = true, offline = false, registrationId, roots, onFileSelect, canOpenOther = false, onEntriesChange, onRootsChange, selectedRoot, currentPath, onApplyNav, onSwitchRoot, onAddToCollection }: Props) {
   const isMobile = useIsMobile();
   const isCoarsePointer = useIsCoarsePointer();
   const showMenuColumn = isMobile || isCoarsePointer;
@@ -331,7 +335,7 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
     setRowMenuPinBusy(false);
   }, []);
 
-  useEffect(() => closeRowMenu, [agentId, selectedRoot, currentPath, closeRowMenu]);
+  useLayoutEffect(() => closeRowMenu, [mapping, registrationId, currentPath, active, closeRowMenu]);
 
   const handleOpenRowMenu = useCallback(
     (index: number, entry: api.FsEntry, fullPath: string, relPath: string, trigger: RowMenuTrigger) => {
@@ -415,15 +419,18 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      close();
     };
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey, true);
     };
   }, [rootOpen]);
 
@@ -509,13 +516,20 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
     }
   }, [failedConnection, offline, registrationId, reconnect, mapping, currentPath, loadDir]);
 
-  const navigateTo = useCallback((entry: api.FsEntry) => {
+  const dragScope = useMemo(() => active && selectedRoot
+    ? { agentId, registrationId, mapping, openFile: onFileSelect }
+    : undefined, [active, selectedRoot, agentId, registrationId, mapping, onFileSelect]);
+
+  const navigateTo = useCallback((entry: api.FsEntry, keep = false, side?: DropSide) => {
     if (entry.denied) return;
     if (entry.entry_type === 'directory') {
       const sep = currentPath.endsWith('/') ? '' : '/';
       onApplyNav(selectedRoot!, currentPath + sep + entry.name);
     } else {
-      onFileSelect(selectedRoot!, currentPath === '/' ? `/${entry.name}` : `${currentPath}/${entry.name}`, entry);
+      const path = currentPath === '/' ? `/${entry.name}` : `${currentPath}/${entry.name}`;
+      if (side) onFileSelect(selectedRoot!, path, entry, { mode: 'drop', side });
+      else if (keep) onFileSelect(selectedRoot!, path, entry, { mode: 'keep' });
+      else onFileSelect(selectedRoot!, path, entry);
     }
   }, [currentPath, selectedRoot, onApplyNav, onFileSelect]);
 
@@ -667,7 +681,7 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
 
   const rowMenuActions = useMemo<FileRowMenuAction[]>(() => {
     if (!rowMenu) return [];
-    const actions: FileRowMenuAction[] = [
+    let actions: FileRowMenuAction[] = [
       {
         kind: 'button',
         id: 'copy-path',
@@ -693,8 +707,17 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
     ];
 
     if (rowMenu.entry.entry_type === 'file' && !rowMenu.entry.denied && selectedRoot) {
+      for (const action of previewRowActions(canOpenOther)) {
+        actions = [...actions, {
+          ...action,
+          onSelect: () => {
+            closeRowMenu();
+            onFileSelect(selectedRoot, rowMenu.relPath, rowMenu.entry, { mode: action.id });
+          },
+        }];
+      }
       if (onAddToCollection) {
-        actions.push({
+        actions = [...actions, {
           kind: 'button',
           id: 'add-collection',
           label: 'Add to collection',
@@ -710,9 +733,9 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
             closeRowMenu();
             onAddToCollection(root, rel, null, point);
           },
-        });
+        }];
       }
-      actions.push({
+      actions = [...actions, {
         kind: 'download',
         id: 'download',
         label: 'Download',
@@ -721,13 +744,13 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
         root: selectedRoot,
         path: rowMenu.relPath,
         onAfterClick: closeRowMenu,
-      });
+      }];
     }
 
     if (rowMenu.entry.entry_type === 'directory' && !rowMenu.entry.denied && activeRootObj) {
       const norm = normalizePinPath(rowMenu.relPath);
       const isPinned = activeRootObj.pinned_folders.some((p) => normalizePinPath(p) === norm);
-      actions.push({
+      actions = [...actions, {
         kind: 'button',
         id: 'pin-folder',
         label: rowMenuPinBusy
@@ -752,11 +775,12 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
               setRowMenuPinBusy(false);
             });
         },
-      });
+      }];
     }
 
     return actions;
   }, [
+    canOpenOther, onFileSelect,
     rowMenu,
     rowMenuCopied,
     rowMenuPinBusy,
@@ -783,6 +807,7 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
       fileNameSerif,
       onNavigateUp: navigateUp,
       onNavigateEntry: navigateTo,
+      dragScope,
       nowMs,
       gridTemplateColumns,
       hoverNamePad,
@@ -808,6 +833,7 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
       fileNameSerif,
       navigateUp,
       navigateTo,
+      dragScope,
       nowMs,
       gridTemplateColumns,
       hoverNamePad,
@@ -1647,7 +1673,8 @@ interface RowItemData {
   nameAlignRight: boolean;
   fileNameSerif: boolean;
   onNavigateUp: () => void;
-  onNavigateEntry: (entry: api.FsEntry) => void;
+  dragScope?: FileDragScope;
+  onNavigateEntry: (entry: api.FsEntry, keep: boolean, side?: DropSide) => void;
   nowMs: number;
   gridTemplateColumns: string;
   hoverNamePad: number;
@@ -1690,6 +1717,7 @@ const Row = ({ index, style, data }: ListChildComponentProps<RowItemData>) => {
     fileNameSerif,
     onNavigateUp,
     onNavigateEntry,
+    dragScope,
     nowMs,
     gridTemplateColumns,
     hoverNamePad,
@@ -1745,7 +1773,8 @@ const Row = ({ index, style, data }: ListChildComponentProps<RowItemData>) => {
       isHovered={isHovered}
       onMouseEnter={() => setHoveredIdx(index)}
       onMouseLeave={() => setHoveredIdx(null)}
-      onClick={() => onNavigateEntry(displayEntry!)}
+      dragScope={dragScope}
+      onClick={(keep, side) => onNavigateEntry(displayEntry!, keep, side)}
       gridTemplateColumns={gridTemplateColumns}
       hoverNamePad={hoverNamePad}
       isMobile={isMobile}

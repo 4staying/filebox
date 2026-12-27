@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readBodyWithProgress } from './previewShared';
+import { readBodyWithProgress } from '../api/preview';
 
 afterEach(() => vi.restoreAllMocks());
 

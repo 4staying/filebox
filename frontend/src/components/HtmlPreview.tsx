@@ -2,17 +2,13 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { createPreviewSession } from '../api/client';
 import { retryAsync } from '../api/retry';
 import { c } from '../theme';
+import { IconOpenExternal, IconRefresh } from './icons';
+import { useReading } from '../state/preview/reading';
 
-import {
-  useFileGate,
-  FileGateError,
-  LargeFileWarning,
-  PREVIEW_SIZE_THRESHOLDS,
-  useMounted,
-  LoadingOverlay,
-  gateLoadingMessage,
-  styles,
-} from './previewShared';
+import { PREVIEW_SIZE_THRESHOLDS } from '../state/preview/resources';
+import { useFileGate } from './useViewerResource';
+import { gateLoadingMessage, styles } from './previewPresentation';
+import { FileGateError, LargeFileWarning, LoadingOverlay } from './previewShared';
 import { FileDownloadLink } from './FileDownloadLink';
 
 interface Props {
@@ -59,158 +55,11 @@ export function HtmlPreview({ agentId, root, path }: Props) {
     path,
     threshold: isNotebook ? PREVIEW_SIZE_THRESHOLDS.ipynb : PREVIEW_SIZE_THRESHOLDS.html,
   });
-  const shouldLoad = !gate.sizeUnknown && !gate.error && (!gate.isLarge || gate.bypassed);
-  const [documentUrl, setDocumentUrl] = useState<string | null>(null);
-  const [previewError, setPreviewError] = useState<string | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [slowPreviewSetup, setSlowPreviewSetup] = useState(false);
-  const [previewRetryToken, setPreviewRetryToken] = useState(0);
-  const [iframeKey, setIframeKey] = useState(0);
-  const [iframeLoading, setIframeLoading] = useState(true);
-  const [slowRendering, setSlowRendering] = useState(false);
-  const mounted = useMounted();
-  const previewCancelRef = useRef<AbortController | null>(null);
-  const previewSetupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const slowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const wrapperUrlRef = useRef<string | null>(null);
-  const wrapperRevokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    if (!shouldLoad) {
-      previewCancelRef.current?.abort();
-      previewCancelRef.current = null;
-      if (previewSetupTimerRef.current) clearTimeout(previewSetupTimerRef.current);
-      setDocumentUrl(null);
-      setPreviewError(null);
-      setPreviewLoading(false);
-      setSlowPreviewSetup(false);
-      return;
-    }
-
-    let cancelled = false;
-    const controller = new AbortController();
-    previewCancelRef.current = controller;
-    setDocumentUrl(null);
-    setPreviewError(null);
-    setPreviewLoading(true);
-    setSlowPreviewSetup(false);
-    if (previewSetupTimerRef.current) clearTimeout(previewSetupTimerRef.current);
-    previewSetupTimerRef.current = setTimeout(() => {
-      if (mounted.current) setSlowPreviewSetup(true);
-    }, 8000);
-    void (async () => {
-      try {
-        const session = await retryAsync(
-          () => createPreviewSession(agentId, root, path, controller.signal),
-          {
-            maxAttempts: 3,
-            agentId,
-            signal: controller.signal,
-            onRetry: () => {
-              if (!cancelled && mounted.current) setSlowPreviewSetup(true);
-            },
-          },
-        );
-        if (cancelled || !mounted.current) return;
-        // The hub serves this URL in document mode for navigation requests,
-        // injecting the sandbox guards (absolute <base>, CSP meta, anchor
-        // fixup) server-side.
-        setDocumentUrl(new URL(session.document_url, window.location.href).href);
-        setIframeKey((k) => k + 1);
-        setIframeLoading(true);
-        setSlowRendering(false);
-        setPreviewLoading(false);
-        setSlowPreviewSetup(false);
-        if (previewSetupTimerRef.current) clearTimeout(previewSetupTimerRef.current);
-      } catch (e: unknown) {
-        const err = e as { name?: string; message?: string; error?: string };
-        if (err?.name === 'AbortError') return;
-        if (cancelled || !mounted.current) return;
-        setPreviewError(err?.message || err?.error || (isNotebook ? 'Failed to prepare notebook preview' : 'Failed to prepare HTML preview'));
-        setPreviewLoading(false);
-        setSlowPreviewSetup(false);
-        if (previewSetupTimerRef.current) clearTimeout(previewSetupTimerRef.current);
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-      if (previewCancelRef.current === controller) previewCancelRef.current = null;
-      if (previewSetupTimerRef.current) clearTimeout(previewSetupTimerRef.current);
-    };
-  }, [agentId, root, path, isNotebook, shouldLoad, previewRetryToken, mounted]);
-
-  useEffect(() => {
-    if (!iframeLoading || !documentUrl) return;
-    slowTimerRef.current = setTimeout(() => {
-      if (mounted.current) setSlowRendering(true);
-    }, 8000);
-    return () => {
-      if (slowTimerRef.current) clearTimeout(slowTimerRef.current);
-    };
-  }, [iframeLoading, documentUrl, mounted]);
-
-  useEffect(() => () => {
-    previewCancelRef.current?.abort();
-    if (previewSetupTimerRef.current) clearTimeout(previewSetupTimerRef.current);
-    if (slowTimerRef.current) clearTimeout(slowTimerRef.current);
-    if (wrapperRevokeTimerRef.current) clearTimeout(wrapperRevokeTimerRef.current);
-    if (wrapperUrlRef.current) URL.revokeObjectURL(wrapperUrlRef.current);
-  }, []);
-
-  const handleIframeLoad = useCallback(() => {
-    if (slowTimerRef.current) clearTimeout(slowTimerRef.current);
-    setIframeLoading(false);
-    setSlowRendering(false);
-  }, []);
-
-  const handleIframeError = useCallback(() => {
-    if (slowTimerRef.current) clearTimeout(slowTimerRef.current);
-    setIframeLoading(false);
-    setSlowRendering(false);
-  }, []);
-
-  const openInNewWindow = useCallback(() => {
-    if (!documentUrl) return;
-    if (wrapperRevokeTimerRef.current) clearTimeout(wrapperRevokeTimerRef.current);
-    if (wrapperUrlRef.current) URL.revokeObjectURL(wrapperUrlRef.current);
-
-    const wrapperBlob = new Blob([makeSandboxWrapper(documentUrl)], { type: 'text/html' });
-    const wrapperUrl = URL.createObjectURL(wrapperBlob);
-    wrapperUrlRef.current = wrapperUrl;
-    window.open(wrapperUrl, '_blank', 'noopener,noreferrer');
-    wrapperRevokeTimerRef.current = setTimeout(() => {
-      if (wrapperUrlRef.current === wrapperUrl) {
-        URL.revokeObjectURL(wrapperUrl);
-        wrapperUrlRef.current = null;
-      }
-    }, 60000);
-  }, [documentUrl]);
-
-  const handleRefresh = useCallback(() => {
-    if (!documentUrl) return;
-    setIframeLoading(true);
-    setSlowRendering(false);
-    setIframeKey((k) => k + 1);
-  }, [documentUrl]);
-
-  const handlePreviewSetupCancel = useCallback(() => {
-    previewCancelRef.current?.abort();
-    previewCancelRef.current = null;
-    if (previewSetupTimerRef.current) clearTimeout(previewSetupTimerRef.current);
-    setDocumentUrl(null);
-    setPreviewLoading(false);
-    setSlowPreviewSetup(false);
-    setIframeLoading(false);
-    setPreviewError('Cancelled');
-  }, []);
-
-  if (gate.sizeUnknown) {
+  if (gate.sizeUnknown || (!gate.version && !gate.error && gate.bypassed)) {
     return (
       <div style={styles.container}>
         <LoadingOverlay
-          message={gateLoadingMessage(gate.retrying)}
+          message={gateLoadingMessage(gate.retrying, gate.slow)}
           onCancel={gate.cancel}
         />
       </div>
@@ -230,23 +79,117 @@ export function HtmlPreview({ agentId, root, path }: Props) {
     );
   }
 
-  if (previewLoading || (!documentUrl && !previewError && shouldLoad)) {
-    return (
-      <div style={styles.container}>
-        <LoadingOverlay
-          message={slowPreviewSetup ? 'Still preparing secure preview. The agent may be slow or reconnecting...' : 'Preparing secure HTML preview...'}
-          onCancel={handlePreviewSetupCancel}
-        />
-      </div>
-    );
+  return (
+    <SandboxSession key={gate.version} agentId={agentId} root={root} path={path}
+      active={gate.active} reportError={gate.reportError} />
+  );
+}
+
+// Sandboxes are private to one tab. Keep the frame alive when parked, but
+// never mint a session for an inactive view. Expiry is handled on demand,
+// not by periodically reloading a document the user is reading.
+function SandboxSession({ agentId, root, path, active, reportError }: Props & {
+  active: boolean;
+  reportError: (error: unknown) => void;
+}) {
+  const reading = useReading('html');
+  const [recreated] = useState(() => !!reading.read()?.opened);
+  const [session, setSession] = useState<{ url: string; expiresAt: number } | null>(null);
+  const [expired, setExpired] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [slow, setSlow] = useState(false);
+  const [iframeKey, setIframeKey] = useState(0);
+  const [iframeLoading, setIframeLoading] = useState(true);
+  const previewCancelRef = useRef<AbortController | null>(null);
+  const wrapperUrlRef = useRef<string | null>(null);
+  const wrapperRevokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!active || session || previewError) return;
+    const job = new AbortController();
+    previewCancelRef.current = job;
+    queueMicrotask(async () => {
+      if (job.signal.aborted) return;
+      try {
+        const result = await retryAsync(
+          (_, signal) => createPreviewSession(agentId, root, path, signal),
+          { maxAttempts: 3, agentId, signal: job.signal },
+        );
+        if (job.signal.aborted) return;
+        reading.save({ kind: 'html', opened: true });
+        setSession({
+          url: new URL(result.document_url, window.location.href).href,
+          expiresAt: Date.now() + result.expires_in_sec * 1000,
+        });
+      } catch (error) {
+        if (job.signal.aborted) return;
+        reportError(error);
+        setPreviewError((error as { message?: string })?.message || 'Failed to prepare secure preview.');
+      }
+    });
+    return () => {
+      job.abort();
+      previewCancelRef.current = null;
+    };
+  }, [active, agentId, root, path, reading, session, previewError, reportError]);
+
+  useEffect(() => {
+    if (!session) return;
+    const timer = setTimeout(() => setExpired(true), Math.max(0, session.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [session]);
+
+  useEffect(() => {
+    if (!active || !iframeLoading || previewError) return;
+    const timer = setTimeout(() => setSlow(true), 8000);
+    return () => clearTimeout(timer);
+  }, [active, iframeLoading, previewError]);
+
+  useEffect(() => () => {
+    if (wrapperRevokeTimerRef.current) clearTimeout(wrapperRevokeTimerRef.current);
+    if (wrapperUrlRef.current) URL.revokeObjectURL(wrapperUrlRef.current);
+  }, []);
+
+  const documentUrl = session?.url;
+  const openInNewWindow = useCallback(() => {
+    if (!documentUrl) return;
+    if (wrapperRevokeTimerRef.current) clearTimeout(wrapperRevokeTimerRef.current);
+    if (wrapperUrlRef.current) URL.revokeObjectURL(wrapperUrlRef.current);
+
+    const wrapperBlob = new Blob([makeSandboxWrapper(documentUrl)], { type: 'text/html' });
+    const wrapperUrl = URL.createObjectURL(wrapperBlob);
+    wrapperUrlRef.current = wrapperUrl;
+    window.open(wrapperUrl, '_blank', 'noopener,noreferrer');
+    wrapperRevokeTimerRef.current = setTimeout(() => {
+      if (wrapperUrlRef.current === wrapperUrl) {
+        URL.revokeObjectURL(wrapperUrl);
+        wrapperUrlRef.current = null;
+      }
+    }, 60000);
+  }, [documentUrl]);
+
+  function reload() {
+    setExpired(false);
+    setIframeLoading(true);
+    setSlow(false);
+    setPreviewError(null);
+    if (expired) setSession(null);
+    setIframeKey(k => k + 1);
   }
+
+  function cancel() {
+    previewCancelRef.current?.abort();
+    setSession(null);
+    setPreviewError('Cancelled');
+  }
+
   if (previewError) {
     return (
       <div style={styles.container}>
         <div style={styles.largeImageWarning}>
-          <p style={styles.errorText}>{previewError}</p>
+          <p role="alert" style={styles.errorText}>{previewError}</p>
           <div style={{ display: 'flex', gap: 12 }}>
-            <button onClick={() => setPreviewRetryToken((n) => n + 1)} style={styles.retryBtn}>Retry</button>
+            <button onClick={reload} style={styles.retryBtn}>Retry</button>
             <FileDownloadLink agentId={agentId} root={root} path={path} style={styles.downloadLink} />
           </div>
         </div>
@@ -254,37 +197,41 @@ export function HtmlPreview({ agentId, root, path }: Props) {
     );
   }
 
+  if (!documentUrl) return (
+    <LoadingOverlay
+      message={slow ? 'Still preparing secure preview. The agent may be slow or reconnecting…' : 'Preparing secure preview…'}
+      onCancel={cancel}
+    />
+  );
+
+  const status = expired ? 'Preview expired. Reload to reconnect. Scroll position may reset.'
+    : recreated ? 'Preview rebuilt. Scroll position may have reset.' : '';
   return (
     <div style={styles.htmlContainer}>
       <div style={styles.htmlToolbar}>
-        <button onClick={handleRefresh} style={styles.toolbarBtn} title="Reload preview">
-          &#x21bb;
+        <button onClick={reload} style={styles.toolbarBtn} title="Reload preview" aria-label="Reload preview">
+          <IconRefresh />
         </button>
-        <button onClick={openInNewWindow} style={styles.toolbarBtn} title="Open in new window">
-          &#x2197;
+        <button onClick={openInNewWindow} disabled={expired} style={styles.toolbarBtn}
+          title="Open in new window" aria-label="Open in new window">
+          <IconOpenExternal />
         </button>
+        {status && <span style={styles.metaInfo} role="status" title={status}>{status}</span>}
       </div>
-
       <div style={styles.htmlContent}>
         {iframeLoading && (
-          <LoadingOverlay
-            message={slowRendering
-              ? 'Still loading HTML — the agent may be slow or reconnecting...'
-              : 'Loading HTML...'}
-            onCancel={handlePreviewSetupCancel}
-          />
+          <LoadingOverlay message={slow ? 'Still loading preview. The agent may be slow or reconnecting…' : 'Loading preview…'}
+            onCancel={cancel} />
         )}
-        {documentUrl && (
-          <iframe
-            key={iframeKey}
-            src={documentUrl}
-            sandbox={HTML_SANDBOX}
-            style={styles.htmlFrame}
-            title="HTML Preview"
-            onLoad={handleIframeLoad}
-            onError={handleIframeError}
-          />
-        )}
+        <iframe
+          key={iframeKey}
+          src={documentUrl}
+          sandbox={HTML_SANDBOX}
+          style={styles.htmlFrame}
+          title="HTML Preview"
+          onLoad={() => { setIframeLoading(false); setSlow(false); }}
+          onError={() => { setSession(null); setPreviewError('Unable to display the preview.'); }}
+        />
       </div>
     </div>
   );

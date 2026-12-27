@@ -10,9 +10,10 @@ import { LoginAudit } from '../components/LoginAudit';
 import { NoAgentSelected } from '../components/NoAgentSelected';
 import { PortsView } from '../components/PortsView';
 import { PreviewWorkspace } from '../components/PreviewWorkspace';
+import { MIN_PREVIEW_WIDTH } from '../components/previewLayout';
 import { SystemStats } from '../components/SystemStats';
 import { WorkspaceSplit } from '../components/WorkspaceSplit';
-import { MobilePreview } from './MobilePreview';
+import { c, radius } from '../theme';
 import { Transfer } from './Transfer';
 import { usePreviewKeys } from './usePreviewKeys';
 import type { FolderNavigation, PanelControls, WorkspaceLocation, WorkspacePreview } from './navigation';
@@ -47,8 +48,10 @@ export function WorkspaceContent({
   const { selectedAgent: agent, view, sameViewTick, selectAgent } = location;
   const { tabs: previewTabs, showMobilePreview, openFile } = preview;
   const { selectedRoot, currentPath, applyNav, switchRoot, revealFolder, explorerLocate } = browser;
-  const { activeTab } = previewTabs;
-  const onEntriesChange = usePreviewKeys(view, previewTabs, pickerOpen, search.open, search.close);
+  const hasWorkspace = previewTabs.panes.length > 0 && !!agent && previewTabs.agentId === agent.id
+    && previewTabs.registrationId === agent.registration_id;
+  const workspaceOpen = hasWorkspace && previewTabs.visible;
+  const { onEntriesChange, onCollectionBrowse } = usePreviewKeys(view, previewTabs, pickerOpen, search.open, search.close);
   const [splitRatio, setSplitRatio] = useState<number>(() => {
     try {
       const stored = localStorage.getItem('filebox.splitRatio');
@@ -73,10 +76,12 @@ export function WorkspaceContent({
     fileView: View;
     navSig: string;
     sameViewTick: number;
+    forComparison?: boolean;
   } | null>(null);
   const anchorStale = expandedAnchor !== null && (
-    !activeTab
+    !workspaceOpen
     || isMobile
+    || (expandedAnchor.forComparison && (!previewTabs.splitEnabled || previewTabs.panes.length < 2))
     || expandedAnchor.navSig !== navSig
     || (fileView !== null && expandedAnchor.fileView !== fileView)
     // Re-clicking the already-active file navigator in the Sidebar restores the split view.
@@ -100,6 +105,40 @@ export function WorkspaceContent({
       if (isCurrentlyExpanded || !ctx.fileView) return null;
       return { fileView: ctx.fileView, navSig: ctx.navSig, sameViewTick: ctx.sameViewTick };
     });
+  }, []);
+
+  // A deliberate split can take space from the file list. Never persist
+  // this adjustment as the user's preferred single-pane width.
+  const workbench = useRef<HTMLDivElement>(null);
+  const [fittedRatio, setFittedRatio] = useState<number | null>(null);
+  const comparing = workspaceOpen && previewTabs.splitEnabled && previewTabs.panes.length === 2;
+  const { splitRequest } = previewTabs;
+  const lastSplit = useRef({ splitRequest, comparing });
+  useLayoutEffect(() => {
+    const previous = lastSplit.current;
+    lastSplit.current = { splitRequest, comparing };
+    if (!comparing || previous.splitRequest === splitRequest) return;
+    const el = workbench.current;
+    if (!el || !el.clientWidth || isMobile || previewExpanded) return;
+    const width = el.clientWidth;
+    const current = el.querySelector<HTMLElement>('[data-preview-workspace]')?.clientWidth ?? 0;
+    const min = MIN_PREVIEW_WIDTH * 2;
+    // Leave room to drag the inner divider in either direction. Once
+    // the user has resized a comparison, moves between panes must not
+    // change the outer divider again.
+    const preferred = min + 2 * 96;
+    if (current >= min && (previous.comparing || current >= preferred)) return;
+    const available = width - 4; // WorkspaceSplit handle
+    if (available >= 220 + min + 2) {
+      const listWidth = Math.max(220, Math.min(available - min - 48, Math.max(280, available - preferred)));
+      if (available - listWidth > current) setFittedRatio(listWidth / width);
+    } else if (current < min && fileView) {
+      setExpandedAnchor({ fileView, navSig, sameViewTick, forComparison: true });
+    }
+  }, [splitRequest, comparing, isMobile, previewExpanded, fileView, navSig, sameViewTick]);
+  const changeSplitRatio = useCallback((ratio: number) => {
+    setFittedRatio(null);
+    setSplitRatio(ratio);
   }, []);
 
   const handleRevealInBrowser = useCallback((root: string, path: string) => {
@@ -135,12 +174,13 @@ export function WorkspaceContent({
     );
   }
 
-  const workbenchVisible = supportsPreview(view) && !showMobilePreview;
-  const desktopPreview = previewAgent && !isMobile && activeTab
+  const workbenchVisible = supportsPreview(view);
+  const workspace = previewAgent && hasWorkspace
     ? (
       <PreviewWorkspace
-        key={previewAgent.id}
+        key={JSON.stringify([previewAgent.id, previewTabs.registrationId])}
         agent={previewAgent}
+        mobile={isMobile}
         previewTabs={previewTabs}
         onRevealInBrowser={handleRevealInBrowser}
         onAddToCollection={onAddToCollection}
@@ -150,7 +190,7 @@ export function WorkspaceContent({
       />
     )
     : null;
-  const listCollapsed = !isMobile && previewExpanded && !!desktopPreview;
+  const listCollapsed = workspaceOpen && (isMobile || previewExpanded);
   const navigatorActive = workbenchVisible && !listCollapsed;
 
   // Secondary non-file views mount on demand. The file workbench (Files,
@@ -182,7 +222,7 @@ export function WorkspaceContent({
     <div style={styles.contentArea}>
       {agent && (
         <>
-          {/* Single persistent desktop workbench: left navigator swaps lenses
+          {/* Single persistent workbench: left navigator swaps lenses
               (Files / Explorer / Collections) while the right PreviewWorkspace
               stays mounted at one stable React tree position. When visiting
               non-file views (System / Ports / Transfer / Settings / Activity / Audit),
@@ -195,9 +235,11 @@ export function WorkspaceContent({
             aria-hidden={!workbenchVisible || undefined}
           >
             <WorkspaceSplit
-              splitRatio={splitRatio}
-              onSplitRatioChange={setSplitRatio}
-              showPreview={!!desktopPreview}
+              containerRef={workbench}
+              splitRatio={comparing ? fittedRatio ?? splitRatio : splitRatio}
+              onSplitRatioChange={changeSplitRatio}
+              showPreview={workspaceOpen}
+              parkPreview={hasWorkspace && !workspaceOpen}
               listCollapsed={listCollapsed}
               list={(
                 <div style={styles.navigatorHost}>
@@ -213,6 +255,7 @@ export function WorkspaceContent({
                       agentId={agent.id}
                       roots={agent.roots}
                       onFileSelect={openFile}
+                      canOpenOther={previewTabs.canSplit && workspaceOpen}
                       onEntriesChange={onEntriesChange}
                       onRootsChange={onRefresh}
                       onAddToCollection={onAddToCollection}
@@ -235,6 +278,7 @@ export function WorkspaceContent({
                       locateRequest={explorerLocate}
                       onNavigateDir={applyNav}
                       onFileSelect={openFile}
+                      canOpenOther={previewTabs.canSplit && workspaceOpen}
                       onAddToCollection={onAddToCollection}
                       onRootsChange={onRefresh}
                     />
@@ -246,25 +290,36 @@ export function WorkspaceContent({
                         agent={agent}
                         previewTabs={previewTabs}
                         onFileSelect={openFile}
+                        canOpenOther={previewTabs.canSplit && workspaceOpen}
                         onOpenInFiles={handleRevealInBrowser}
                         onRefresh={onRefresh}
-                        active={workbenchVisible}
+                        onCollectionBrowse={onCollectionBrowse}
+                        active={navigatorActive}
                       />
                     </div>
                   )}
                 </div>
               )}
-              preview={desktopPreview}
+              preview={workspace}
             />
           </div>
-          {showMobilePreview && activeTab && (
-            <MobilePreview
-              agent={agent}
-              tab={activeTab}
-              onRefresh={previewTabs.refresh}
-              onReveal={handleRevealInBrowser}
-              onAddToCollection={onAddToCollection}
-            />
+          {workbenchVisible && previewTabs.notice && (
+            <div role="status" style={styles.notice}>
+              <span>{previewTabs.notice}</span>
+              <button type="button" style={styles.resumeButton} onClick={previewTabs.dismissNotice}>Dismiss</button>
+            </div>
+          )}
+          {workbenchVisible && !workspaceOpen && (previewTabs.panes.length > 0 || previewTabs.canReopen) && (
+            <div style={styles.resume}>
+              {previewTabs.panes.length > 0 && (
+                <button type="button" style={styles.resumeButton} onClick={previewTabs.resume}>
+                  Show previews ({previewTabs.panes.reduce((n, p) => n + p.tabs.length, 0)})
+                </button>
+              )}
+              {previewTabs.canReopen && (
+                <button type="button" style={styles.resumeButton} onClick={previewTabs.reopen}>Reopen closed tab</button>
+              )}
+            </div>
           )}
           <Transfer uploads={uploads} agent={agent} active={view === 'transfer'} onOpen={onOpenTransfer} />
         </>
@@ -279,6 +334,18 @@ export function WorkspaceContent({
 }
 
 const styles = {
+  notice: {
+    position: 'absolute', top: 8, right: 8, maxWidth: '90%', padding: '4px 8px', zIndex: 4,
+    background: c.surface, color: c.text, border: '1px solid ' + c.border, borderRadius: radius.md,
+    display: 'flex', alignItems: 'center', gap: 8, fontSize: 12,
+  },
+  resume: {
+    position: 'absolute', bottom: 10, right: 12, display: 'flex', gap: 4,
+  },
+  resumeButton: {
+    background: c.surface, color: c.accent, fontSize: 12, padding: '4px 8px', cursor: 'pointer',
+    border: '1px solid ' + c.border, borderRadius: radius.md,
+  },
   contentArea: { flex: 1, display: 'flex', overflow: 'hidden', minWidth: 0, minHeight: 0, position: 'relative' },
   // ── Unified file workbench ──
   workbenchVisible: { display: 'flex', flex: 1, overflow: 'hidden', minWidth: 0, minHeight: 0 },

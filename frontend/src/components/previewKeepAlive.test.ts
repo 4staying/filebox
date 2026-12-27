@@ -1,20 +1,13 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   MAX_DOM_PARKED,
-  clearViewerState,
-  getViewerState,
   keepAliveParkStyle,
   keepAliveStrategyForExt,
   keepAliveStrategyForPath,
   needsDomPark,
   pinnedPaneHiddenHtmlStyle,
   pinnedPaneHiddenStyle,
-  pruneViewerStates,
-  resetViewerStateRegistryForTests,
   selectDomParkTabIds,
-  setViewerState,
-  takeViewerState,
-  viewerStateKey,
 } from './previewKeepAlive';
 
 describe('keepAliveStrategy', () => {
@@ -89,8 +82,18 @@ describe('selectDomParkTabIds', () => {
       ['a', 'c', 'd', 'e'], // e most recent
     );
     expect(ids).toHaveLength(MAX_DOM_PARKED);
-    expect(ids).toEqual(['e', 'd', 'c']); // newest first
+    expect(ids).toEqual(['c', 'e', 'd']); // sandbox first, then newest pinned viewers
     expect(ids).not.toContain('a'); // oldest dropped from park
+  });
+
+  it('respects both visible selections, the narrow budget and never opens a lazy frame', () => {
+    const frames = [
+      { id: 'live', path: '/live.html', pinned: false },
+      { id: 'lazy', path: '/lazy.html', pinned: true },
+    ];
+    const all = [...tabs, ...frames];
+    expect(selectDomParkTabIds(all, ['a', 'c'], ['live', 'a', 'c', 'd'], 1)).toEqual(['live']);
+    expect(selectDomParkTabIds(all, ['a', 'c'], ['live', 'a', 'c', 'd'], 0)).toEqual([]);
   });
 
   it('returns all candidates when under the cap', () => {
@@ -99,32 +102,5 @@ describe('selectDomParkTabIds', () => {
       { id: 'b', path: '/b.html', pinned: true },
     ];
     expect(selectDomParkTabIds(few, null, ['a', 'b'])).toEqual(['a', 'b']);
-  });
-});
-
-describe('ViewerStateRegistry', () => {
-  beforeEach(() => {
-    resetViewerStateRegistryForTests();
-  });
-
-  it('stores, gets, takes, and clears entries', () => {
-    const key = viewerStateKey('tab:1', 0);
-    setViewerState(key, { kind: 'scroll', scrollTop: 120 });
-    expect(getViewerState(key)).toEqual({ kind: 'scroll', scrollTop: 120 });
-    expect(takeViewerState(key)).toEqual({ kind: 'scroll', scrollTop: 120 });
-    expect(getViewerState(key)).toBeUndefined();
-    setViewerState(key, { kind: 'image', zoom: 2, rotation: 90, pos: { x: 1, y: 2 } });
-    clearViewerState(key);
-    expect(getViewerState(key)).toBeUndefined();
-  });
-
-  it('prunes keys that are no longer live', () => {
-    setViewerState('a@0', { kind: 'scroll', scrollTop: 1 });
-    setViewerState('b@0', { kind: 'scroll', scrollTop: 2 });
-    setViewerState('a@1', { kind: 'scroll', scrollTop: 3 });
-    pruneViewerStates(['a@1']);
-    expect(getViewerState('a@0')).toBeUndefined();
-    expect(getViewerState('b@0')).toBeUndefined();
-    expect(getViewerState('a@1')).toEqual({ kind: 'scroll', scrollTop: 3 });
   });
 });

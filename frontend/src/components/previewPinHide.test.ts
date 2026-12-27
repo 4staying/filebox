@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pinnedPaneHiddenHtmlStyle, pinnedPaneHiddenStyle } from './previewShared';
+import { pinnedPaneHiddenHtmlStyle, pinnedPaneHiddenStyle } from './previewKeepAlive';
 import { keepAliveParkStyle } from './previewKeepAlive';
 
 // Pin-hide contract regression: parked panes must stay unpainted by design

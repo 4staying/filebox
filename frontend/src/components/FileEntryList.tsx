@@ -1,3 +1,4 @@
+import { usePreviewFileDrag, type FileDragScope, type DropSide } from './previewFileDrag';
 import {
   useCallback,
   useEffect,
@@ -54,7 +55,8 @@ export interface FileEntryListProps {
   onToggleSort: (key: FileListSortKey) => void;
   showRootColumn?: boolean;
   emptyMessage?: string;
-  onRowClick: (row: FileEntryListRowModel, index: number) => void;
+  dragScope?: FileDragScope;
+  onRowClick: (row: FileEntryListRowModel, index: number, keep?: boolean, side?: DropSide) => void;
   /** Extra icon buttons in the name cell on hover, before "Copy full path". */
   renderNameHoverActions?: (row: FileEntryListRowModel, index: number) => ReactNode;
   /** Contextual actions for touch `⋯` button, long-press, and right-click menus. */
@@ -125,7 +127,8 @@ export interface FileEntryListRowProps {
   isHovered: boolean;
   onMouseEnter: () => void;
   onMouseLeave: () => void;
-  onClick: () => void;
+  dragScope?: FileDragScope;
+  onClick: (keep: boolean, side?: DropSide) => void;
   gridTemplateColumns: string;
   hoverNamePad: number;
   isMobile: boolean;
@@ -157,6 +160,7 @@ export function FileEntryListRow({
   onMouseEnter,
   onMouseLeave,
   onClick,
+  dragScope,
   gridTemplateColumns,
   hoverNamePad,
   isMobile,
@@ -176,12 +180,14 @@ export function FileEntryListRow({
 }: FileEntryListRowProps) {
   const { entry, fullPath, rootLabel, unavailable } = row;
   const blocked = entry.denied || unavailable;
+  const { startDrag, captureClick } = usePreviewFileDrag(dragScope, !isMobile && !blocked && entry.entry_type === 'file' ? fullPath : null);
   const isRecent = !blocked && isRecentlyModified(entry.modified, nowMs);
   const copyLabel = `path-${index}`;
   const canOpenMenu = !!onOpenRowMenu && (!blocked || allowHoverActionsWhenBlocked);
   // Desktop mouse keeps instant 1-click hover actions (and stays mounted while
   // its anchored `⋯` menu is open); touch/mobile uses the dedicated trailing column.
   const showHoverActions = !showMenuColumn && (isHovered || menuActive) && (!blocked || allowHoverActionsWhenBlocked);
+  const actionsAtEnd = showHoverActions && hoverNamePad === 0;
   const nameHoverPad = showHoverActions ? hoverNamePad : 0;
   const interactiveBlocked = blocked && !allowHoverActionsWhenBlocked;
 
@@ -211,12 +217,14 @@ export function FileEntryListRow({
         opacity: blocked ? 0.4 : 1,
         cursor: interactiveBlocked ? 'not-allowed' : 'pointer',
       }}
-      onClick={() => {
+      onPointerDownCapture={event => startDrag(event, entry.name, side => onClick(false, side))}
+      onClickCapture={captureClick}
+      onClick={event => {
         if (suppressClickRef.current) {
           suppressClickRef.current = false;
           return;
         }
-        onClick();
+        onClick(event.detail >= 2);
       }}
       onContextMenu={(e) => {
         if (!canOpenMenu) return;
@@ -239,6 +247,9 @@ export function FileEntryListRow({
         pressRef.current = { timer, startX, startY, pointerId };
       }}
       onPointerMove={(e) => {
+        // A loading viewer can disappear between the last drop and the
+        // return to this row, leaving React without a matching pointerenter.
+        if (!isHovered && e.pointerType === 'mouse' && !e.buttons) onMouseEnter();
         const p = pressRef.current;
         if (!p || e.pointerId !== p.pointerId) return;
         if (Math.hypot(e.clientX - p.startX, e.clientY - p.startY) > LONG_PRESS_MOVE_SLOP) {
@@ -255,7 +266,10 @@ export function FileEntryListRow({
       }}
     >
       <span style={fileListStyles.icon}>{getEntryIcon(entry)}</span>
-      <div style={fileListStyles.entryNameCell}>
+      <div style={{
+        ...fileListStyles.entryNameCell,
+        ...(actionsAtEnd ? { position: 'static', overflow: 'visible' } : null),
+      }}>
         <span
           style={{
             ...fileListStyles.entryName,
@@ -272,7 +286,10 @@ export function FileEntryListRow({
           <span style={fileListStyles.deniedBadge}>missing</span>
         )}
         {showHoverActions && (
-          <span style={fileListStyles.entryNameHoverActions}>
+          <span style={{
+            ...fileListStyles.entryNameHoverActions,
+            ...(actionsAtEnd ? { right: 12, background: c.bgMuted, zIndex: 1 } : null),
+          }}>
             {renderNameHoverActions?.(row, index)}
             <CopyPathButton
               copied={copiedPath === copyLabel}
@@ -302,13 +319,14 @@ export function FileEntryListRow({
         )}
       </div>
       {showRootColumn && (
-        <span style={fileListStyles.entrySource} title={rootLabel ?? undefined}>
+        <span style={{ ...fileListStyles.entrySource, visibility: actionsAtEnd ? 'hidden' : undefined }} title={rootLabel ?? undefined}>
           {rootLabel ?? '—'}
         </span>
       )}
       <span
         style={{
           ...(isMobile ? fileListStyles.entryDateMobile : fileListStyles.entryDate),
+          visibility: actionsAtEnd ? 'hidden' : undefined,
           ...(entry.modified && isRecent ? fileListStyles.entryDateRecent : {}),
         }}
         title={
@@ -323,7 +341,7 @@ export function FileEntryListRow({
       </span>
       {!isMobile && showSizeColumn && (
         <span
-          style={fileListStyles.entryMeta}
+          style={{ ...fileListStyles.entryMeta, visibility: actionsAtEnd ? 'hidden' : undefined }}
           title={entry.size !== null ? formatSize(entry.size) : undefined}
         >
           {entry.size !== null ? formatSize(entry.size) : '—'}
@@ -369,7 +387,8 @@ interface RowItemData {
   showSizeColumn: boolean;
   copiedPath: string | null;
   copyToClipboard: (text: string, label: string) => void;
-  onRowClick: (row: FileEntryListRowModel, index: number) => void;
+  dragScope?: FileDragScope;
+  onRowClick: (row: FileEntryListRowModel, index: number, keep?: boolean, side?: DropSide) => void;
   renderNameHoverActions?: (row: FileEntryListRowModel, index: number) => ReactNode;
   allowHoverActionsWhenBlocked?: boolean;
   showMenuColumn: boolean;
@@ -391,6 +410,7 @@ const VirtualRow = ({ index, style, data }: ListChildComponentProps<RowItemData>
     copiedPath,
     copyToClipboard,
     onRowClick,
+    dragScope,
     renderNameHoverActions,
     allowHoverActionsWhenBlocked,
     showMenuColumn,
@@ -408,8 +428,9 @@ const VirtualRow = ({ index, style, data }: ListChildComponentProps<RowItemData>
       isHovered={hoveredIdx === index}
       onMouseEnter={() => setHoveredIdx(index)}
       onMouseLeave={() => setHoveredIdx(null)}
-      onClick={() => {
-        if (!blocked) onRowClick(row, index);
+      dragScope={dragScope}
+      onClick={(keep, side) => {
+        if (!blocked) onRowClick(row, index, keep, side);
       }}
       gridTemplateColumns={gridTemplateColumns}
       hoverNamePad={hoverNamePad}
@@ -436,6 +457,7 @@ export function FileEntryList({
   showRootColumn = false,
   emptyMessage = 'Empty',
   onRowClick,
+  dragScope,
   renderNameHoverActions,
   getRowMenuActions,
   allowHoverActionsWhenBlocked = false,
@@ -539,6 +561,7 @@ export function FileEntryList({
       copiedPath,
       copyToClipboard,
       onRowClick,
+      dragScope,
       renderNameHoverActions,
       allowHoverActionsWhenBlocked,
       showMenuColumn,
@@ -548,7 +571,7 @@ export function FileEntryList({
     [
       rows, hoveredIdx, gridTemplateColumns, hoverNamePad, isMobile, nowMs,
       layoutShowRoot, layoutShowSize,
-      copiedPath, copyToClipboard, onRowClick, renderNameHoverActions,
+      copiedPath, copyToClipboard, onRowClick, dragScope, renderNameHoverActions,
       allowHoverActionsWhenBlocked, showMenuColumn, openMenu?.row.fullPath, handleOpenRowMenu,
     ],
   );

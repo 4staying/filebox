@@ -1,24 +1,14 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useId, useLayoutEffect, useMemo } from 'react';
 import Editor, { type OnMount } from '@monaco-editor/react';
-import type { editor as MonacoEditor } from 'monaco-editor';
+import { editor as MonacoEditor } from 'monaco-editor';
 
 import { ensureMonacoConfigured, MONACO_THEME, monacoFontFamily } from '../monacoSetup';
-import {
-  useFetchText,
-  useFileGate,
-  FileGateError,
-  LargeFileWarning,
-  PREVIEW_SIZE_THRESHOLDS,
-  CopyButton,
-  LoadingOverlay,
-  gateLoadingMessage,
-  previewLoadingMessage,
-  wrapPref,
-  setWrapPref,
-  extToLang,
-  styles,
-} from './previewShared';
-import { getViewerState, setViewerState } from './previewKeepAlive';
+import { PREVIEW_SIZE_THRESHOLDS } from '../state/preview/resources';
+import { useFetchText, useFileGate } from './useViewerResource';
+import { extToLang } from './previewFormats';
+import { gateLoadingMessage, previewLoadingMessage, wrapPref, setWrapPref, styles } from './previewPresentation';
+import { FileGateError, LargeFileWarning, CopyButton, LoadingOverlay } from './previewShared';
+import { useReading } from '../state/preview/reading';
 import { FileDownloadLink } from './FileDownloadLink';
 
 ensureMonacoConfigured();
@@ -29,36 +19,19 @@ interface Props {
   agentId: string;
   root: string;
   path: string;
-  /** Pin state-restore key (see previewKeepAlive). */
-  stateKey?: string;
+  navigation?: { seq: number; line: number };
+  onNavigate?: (seq: number) => void;
 }
 
-export function TextPreview({ url, ext, agentId, root, path, stateKey }: Props) {
+export function TextPreview({ url, ext, agentId, root, path, navigation, onNavigate }: Props) {
   const gate = useFileGate({ agentId, root, path, threshold: PREVIEW_SIZE_THRESHOLDS.text });
   const canLoad = !gate.sizeUnknown && !gate.error && (!gate.isLarge || gate.bypassed);
-  const { text, error, loading, retrying, cancel, retry, received, total, slow } = useFetchText(url, canLoad, agentId);
-  const [wrap, setWrap] = useState(wrapPref);
-  const editorRef = useRef<MonacoEditor.IStandaloneCodeEditor | null>(null);
-
-  // Keep word-wrap in sync when the toolbar toggle flips after mount.
-  useEffect(() => {
-    editorRef.current?.updateOptions({ wordWrap: wrap ? 'on' : 'off' });
-  }, [wrap]);
-
-  // Pin = keep state: persist Monaco viewState (scroll/selection) on unmount.
-  useEffect(() => {
-    if (!stateKey) return;
-    return () => {
-      const vs = editorRef.current?.saveViewState();
-      if (vs) setViewerState(stateKey, { kind: 'monaco', viewState: vs });
-    };
-  }, [stateKey]);
-
+  const { text, error, loading, retrying, cancel, retry, received, total, slow, version, refreshing } = useFetchText(url, canLoad, agentId);
   if (gate.sizeUnknown) {
     return (
       <div style={styles.container}>
         <LoadingOverlay
-          message={gateLoadingMessage(gate.retrying)}
+          message={gateLoadingMessage(gate.retrying, gate.slow)}
           onCancel={gate.cancel}
         />
       </div>
@@ -77,12 +50,6 @@ export function TextPreview({ url, ext, agentId, root, path, stateKey }: Props) 
       />
     );
   }
-
-  const toggleWrap = () => {
-    const next = !wrap;
-    setWrapPref(next);
-    setWrap(next);
-  };
 
   if (loading) {
     return (
@@ -105,29 +72,108 @@ export function TextPreview({ url, ext, agentId, root, path, stateKey }: Props) 
     );
   }
 
-  const raw = text!;
-  const totalLines = raw.split('\n').length;
+  return <CodeDocument key={version} raw={text!} ext={ext} version={version}
+    refreshing={refreshing} navigation={navigation} onNavigate={onNavigate} />;
+}
+
+function CodeDocument({
+  raw, ext, version, refreshing, navigation, onNavigate,
+}: Pick<Props, 'ext' | 'navigation' | 'onNavigate'> & {
+  raw: string; version: number; refreshing: boolean;
+}) {
+  const modelId = useId();
+  const reading = useReading('monaco');
+  const [wrap, setWrap] = useState(() => reading.read()?.wrap ?? wrapPref);
+  const [editor, setEditor] = useState<MonacoEditor.IStandaloneCodeEditor | null>(null);
+  const consumed = useRef<number | null>(null);
+  const clearHighlight = useRef<(() => void) | null>(null);
+  const notice = useRef<HTMLSpanElement | null>(null);
+  const totalLines = useMemo(() => raw.split('\n').length, [raw]);
   const lang = extToLang[ext] || 'plaintext';
 
   const handleMount: OnMount = (ed) => {
-    editorRef.current = ed;
-    ed.updateOptions({ wordWrap: wrap ? 'on' : 'off' });
-    if (stateKey) {
-      const saved = getViewerState(stateKey);
-      if (saved?.kind === 'monaco' && saved.viewState) {
-        ed.restoreViewState(saved.viewState as MonacoEditor.ICodeEditorViewState);
-      }
+    // The wrapper creates a hidden editor before calling onMount. Measure it
+    // now or restoring wrapped text will use its provisional one-column width.
+    ed.layout();
+    const saved = reading.read();
+    if (saved?.viewState && saved.version === version) {
+      ed.restoreViewState(saved.viewState as MonacoEditor.ICodeEditorViewState);
+      if (saved.atEnd) ed.setScrollTop(ed.getScrollHeight(), MonacoEditor.ScrollType.Immediate);
+    } else if (saved) {
+      ed.revealLineNearTop(Math.min(totalLines, saved.line), MonacoEditor.ScrollType.Immediate);
     }
+    setEditor(ed);
+  };
+
+  useLayoutEffect(() => {
+    if (!editor) return;
+    editor.updateOptions({ wordWrap: wrap ? 'on' : 'off' });
+    reading.capture(() => {
+      if (!editor.getModel()) return;
+      return {
+        kind: 'monaco', wrap, version, viewState: editor.saveViewState(),
+        atEnd: editor.getScrollTop() > 0 &&
+          editor.getScrollHeight() - editor.getScrollTop() - editor.getLayoutInfo().height < 1,
+        line: editor.getVisibleRanges()[0]?.startLineNumber ?? 1,
+      };
+    });
+  }, [editor, reading, version, wrap]);
+
+  useEffect(() => () => clearHighlight.current?.(), [editor]);
+
+  // Wait for both the lazy editor and a pending new version. Repeated hits
+  // in the same source only move the cursor. User input cancels a late jump.
+  useLayoutEffect(() => {
+    if (!editor || !navigation || consumed.current === navigation.seq) return;
+    const { seq, line } = navigation;
+    const finish = () => {
+      if (consumed.current === seq) return;
+      consumed.current = seq;
+      onNavigate?.(seq);
+    };
+    if (refreshing) {
+      const node = editor.getDomNode();
+      const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+      for (const event of events) node?.addEventListener(event, finish, true);
+      return () => {
+        for (const event of events) node?.removeEventListener(event, finish, true);
+      };
+    }
+
+    const target = Math.max(1, Math.min(totalLines, line));
+    if (notice.current) {
+      notice.current.textContent = target === line ? '' : 'Line unavailable. The file may have changed. ';
+    }
+    clearHighlight.current?.();
+    editor.setPosition({ lineNumber: target, column: 1 });
+    editor.revealLineInCenter(target, MonacoEditor.ScrollType.Immediate);
+    const decoration = editor.createDecorationsCollection([{
+      range: { startLineNumber: target, endLineNumber: target, startColumn: 1, endColumn: 1 },
+      options: { isWholeLine: true, className: 'findMatch' },
+    }]);
+    const timer = setTimeout(() => decoration.clear(), 1600);
+    clearHighlight.current = () => {
+      clearTimeout(timer);
+      if (editor.getModel()) decoration.clear();
+    };
+    finish();
+  }, [editor, navigation, onNavigate, refreshing, totalLines]);
+
+  const toggleWrap = () => {
+    const next = !wrap;
+    setWrapPref(next);
+    setWrap(next);
   };
 
   const openFind = () => {
-    void editorRef.current?.getAction('actions.find')?.run();
+    void editor?.getAction('actions.find')?.run();
   };
 
   return (
     <div style={styles.monacoContainer}>
       <div style={styles.codeToolbar}>
         <span style={styles.metaInfo}>
+          <span ref={notice} role="status" />
           {totalLines.toLocaleString()} lines, {raw.length.toLocaleString()} chars ({lang})
         </span>
         <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexShrink: 0 }}>
@@ -143,6 +189,9 @@ export function TextPreview({ url, ext, agentId, root, path, stateKey }: Props) 
       <div style={styles.monacoEditorHost}>
         <Editor
           height="100%"
+          path={`inmemory://filebox/${modelId}`}
+          saveViewState={false}
+          keepCurrentModel={false}
           language={lang}
           value={raw}
           theme={MONACO_THEME}
