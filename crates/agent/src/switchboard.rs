@@ -1,5 +1,5 @@
 //! Fixed loopback sockets belong to the Agent, independent of the Hub session.
-//! A bounded worker serializes edits and persists them off the WS reader.
+//! The worker owns sockets. The Agent's resource manager owns persisted state.
 use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -12,7 +12,6 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinHandle;
 
-use crate::config_store::ConfigStore;
 use crate::trusted_ports::TrustedPorts;
 use relay::{Counters, Target};
 
@@ -22,12 +21,20 @@ pub struct Request {
     pub req_id: String,
     pub update: Option<SwitchboardUpdate>,
     pub reply: mpsc::OwnedPermit<AgentMessage>,
+    pub changes: mpsc::Sender<WiringChange>,
 }
 
-pub fn start(store: ConfigStore, trusted: TrustedPorts) -> mpsc::Sender<Request> {
+// Each session supplies its own return path. A disconnected session drops
+// any uncommitted edits instead of replaying them on the next connection.
+pub struct WiringChange {
+    pub value: serde_json::Value,
+    pub done: oneshot::Sender<Result<(), String>>,
+}
+
+pub fn start(saved: Option<serde_json::Value>, trusted: TrustedPorts) -> mpsc::Sender<Request> {
     let (tx, mut rx) = mpsc::channel::<Request>(8);
     tokio::spawn(async move {
-        let mut board = Board::load(store, trusted).await;
+        let mut board = Board::load(saved, trusted).await;
         if let Err(error) = &board { tracing::error!(%error, "Cannot start switchboard"); }
         let mut retry = tokio::time::interval(Duration::from_secs(5));
         retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -37,10 +44,10 @@ pub fn start(store: ConfigStore, trusted: TrustedPorts) -> mpsc::Sender<Request>
                     if let Ok(board) = &mut board { board.restore().await; }
                 }
                 request = rx.recv() => {
-                    let Some(Request { req_id, update, reply }) = request else { break; };
+                    let Some(Request { req_id, update, reply, changes }) = request else { break; };
                     let result = match &mut board {
                         Err(error) => Err(error.clone()),
-                        Ok(board) => board.handle(update).await,
+                        Ok(board) => board.handle(&changes, update).await,
                     };
                     let (board, error) = match result {
                         Ok(state) => (Some(state), None),
@@ -153,7 +160,6 @@ impl Drop for Outlet {
 }
 
 struct Board {
-    store: ConfigStore,
     trusted: TrustedPorts,
     revision: u64,
     outlets: Vec<Outlet>,
@@ -161,8 +167,7 @@ struct Board {
 }
 
 impl Board {
-    async fn load(store: ConfigStore, trusted: TrustedPorts) -> Result<Self, String> {
-        let value = store.load_switchboard().map_err(|e| e.to_string())?;
+    async fn load(value: Option<serde_json::Value>, trusted: TrustedPorts) -> Result<Self, String> {
         let saved: Saved = value.map(serde_json::from_value).transpose()
             .map_err(|_| "Invalid saved wiring")?.unwrap_or_default();
         let ports: HashSet<_> = saved.outlets.iter().map(|wire| wire.port).collect();
@@ -172,7 +177,7 @@ impl Board {
             return Err("Invalid saved outlets".into());
         }
         let mut board = Self {
-            store, trusted, revision: saved.revision, slots: Arc::new(Semaphore::new(256)),
+            trusted, revision: saved.revision, slots: Arc::new(Semaphore::new(256)),
             outlets: saved.outlets.into_iter().map(Outlet::new).collect(),
         };
         board.restore().await;
@@ -187,22 +192,22 @@ impl Board {
         }
     }
 
-    async fn save(&mut self, outlets: Vec<Wire>) -> Result<(), String> {
+    async fn save(&mut self, changes: &mpsc::Sender<WiringChange>, outlets: Vec<Wire>) -> Result<(), String> {
         let revision = self.revision.checked_add(1).ok_or("Switchboard revision overflow")?;
-        let store = self.store.clone();
-        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            store.save_switchboard(serde_json::to_value(Saved { revision, outlets })?)
-        }).await.map_err(|e| e.to_string())?.map_err(|e| format!("Cannot save Agent state: {e}"))?;
+        let value = serde_json::to_value(Saved { revision, outlets }).map_err(|_| "Invalid wiring")?;
+        let (done, result) = oneshot::channel();
+        changes.send(WiringChange { value, done }).await.map_err(|_| "Session closed")?;
+        result.await.map_err(|_| "Session closed")??;
         self.revision = revision;
         Ok(())
     }
 
-    async fn handle(&mut self, update: Option<SwitchboardUpdate>) -> Result<SwitchboardState, String> {
+    async fn handle(&mut self, changes: &mpsc::Sender<WiringChange>, update: Option<SwitchboardUpdate>) -> Result<SwitchboardState, String> {
         if let Some(update) = update {
             if update.revision != self.revision {
                 return Err("The wiring changed elsewhere. Review the latest routes and try again.".into());
             }
-            self.apply(update.action).await?;
+            self.apply(changes, update.action).await?;
         }
         Ok(SwitchboardState {
             revision: self.revision,
@@ -212,7 +217,7 @@ impl Board {
         })
     }
 
-    async fn apply(&mut self, action: SwitchboardAction) -> Result<(), String> {
+    async fn apply(&mut self, changes: &mpsc::Sender<WiringChange>, action: SwitchboardAction) -> Result<(), String> {
         use SwitchboardAction::*;
         let mut wires: Vec<_> = self.outlets.iter().map(Outlet::wire).collect();
         let target = match action {
@@ -229,7 +234,7 @@ impl Board {
                 let socket = self.reserve(port, target, &wires).await?;
                 let wire = Wire { port: socket.local_addr().map_err(|e| e.to_string())?.port(), target };
                 wires.push(wire);
-                self.save(wires).await?;
+                self.save(changes, wires).await?;
                 let mut outlet = Outlet::new(wire);
                 outlet.listen(socket, self.slots.clone()).await;
                 self.outlets.push(outlet);
@@ -241,7 +246,7 @@ impl Board {
                 // listener changes. Retain the target, sessions and counters.
                 let socket = self.reserve(Some(new_port), wires[index].target, &wires).await?;
                 wires[index].port = new_port;
-                self.save(wires).await?;
+                self.save(changes, wires).await?;
                 let outlet = &mut self.outlets[index];
                 outlet.port = new_port;
                 outlet.listen(socket, self.slots.clone()).await;
@@ -249,7 +254,7 @@ impl Board {
             Release { port } => {
                 let index = find(port)?;
                 wires.remove(index);
-                self.save(wires).await?;
+                self.save(changes, wires).await?;
                 let mut outlet = self.outlets.remove(index);
                 if let Some(listener) = outlet.listener.take() {
                     listener.task.abort();
@@ -259,9 +264,7 @@ impl Board {
             Check { port } => {
                 let index = find(port)?;
                 wires[index].validate(&self.trusted)?;
-                let outlet = &self.outlets[index];
-                if let Some(error) = &outlet.error { return Err(error.clone()); }
-                let current = outlet.route.borrow().clone().ok_or("No service connected.")?;
+                let current = self.outlets[index].route.borrow().clone().ok_or("No service connected.")?;
                 let _ = current.dial().await;
             }
             Connect { port, .. } | Disconnect { port } => {
@@ -273,7 +276,7 @@ impl Board {
                 }
                 if wires[index].target != target {
                     wires[index].target = target;
-                    self.save(wires).await?;
+                    self.save(changes, wires).await?;
                     let outlet = &mut self.outlets[index];
                     outlet.route.send_replace(target.map(Target::new));
                     outlet.restore(&self.trusted, &self.slots).await;

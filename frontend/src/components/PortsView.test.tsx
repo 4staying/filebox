@@ -544,22 +544,17 @@ it('ignores all Web records for shortcuts and lets the Agent decide whether a hi
   expect(api.deleteForward).not.toHaveBeenCalled();
 });
 
-it('never suggests an unavailable saved target even after disconnecting it', async () => {
+it('keeps the original controls for unavailable outlets and never suggests their targets', async () => {
   const blocked = { ...outlet, port: 12481, target: 48697, listen_error: 'Port unavailable.' };
   vi.mocked(api.getSwitchboard).mockResolvedValue({ revision: 1, outlets: [outlet, blocked] });
-  vi.mocked(api.updateSwitchboard).mockResolvedValue({ revision: 2,
-    outlets: [outlet, { ...blocked, listen_error: null, target: null }] });
   await render(localAgent);
   await clickButton('Switchboard');
   expect(host.querySelector('[title="Route 12480 to 48697"]')).toBeNull();
   expect(host.querySelector('[aria-label="Check target 48697"]')).toBeNull();
   const card = host.querySelector('[aria-label="Outlet 12481"]')!;
-  const clear = [...card.querySelectorAll('button')].find(button => button.textContent === 'Disconnect');
-  await act(async () => clear!.click());
-  expect(api.updateSwitchboard).toHaveBeenCalledWith('a1', 1,
-    { kind: 'disconnect', port: 12481 }, expect.any(AbortSignal));
-  expect(host.querySelector('[title$="to 48697"]')).toBeNull();
-  expect(host.querySelector('[aria-label="New target for 12481"]')).not.toBeNull();
+  expect(card.textContent).not.toContain('Disconnect');
+  expect(card.querySelector<HTMLButtonElement>('[aria-label="Copy address for 12481"]')?.disabled).toBe(false);
+  expect(card.querySelector('[aria-label="Release outlet 12481"]')).not.toBeNull();
 });
 
 it('blocks collisions in both outlet fields and keeps the route intact on rejection', async () => {

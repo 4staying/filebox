@@ -187,8 +187,8 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
             </button>}
           </div>
           <div style={{ ...s.row, gap: 10, marginLeft: 'auto' }}>
-            {target && <button type="button" disabled={!!busy} style={s.flat}
-              title={listenError ? 'Clear the saved target' : 'Keep this port reserved and stop routing new connections'}
+            {target && !listenError && <button type="button" disabled={!!busy} style={s.flat}
+              title="Keep this port reserved and stop routing new connections"
               onClick={() => void apply({ kind: 'disconnect', port })}>{pending === 'disconnect' ? 'Disconnecting…' : 'Disconnect'}</button>}
             <button type="button" style={{ ...s.flat, color: confirm ? c.danger : c.textSecondary }}
               disabled={!!busy} aria-label={`Release outlet ${port}`} title="Release outlet"
@@ -213,7 +213,7 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
             </div>
             <div style={{ ...s.row, gap: 6, flexWrap: 'nowrap' }}>
               <code style={{ ...s.address, fontSize: mobile ? 14 : 16 }}>{address}</code>
-              <button type="button" style={s.flat} disabled={!!listenError} aria-label={`Copy address for ${port}`} title="Copy local address"
+              <button type="button" style={s.flat} aria-label={`Copy address for ${port}`} title="Copy local address"
                 onClick={async () => { if (!await copyToClipboard(address, address)) warn('Could not copy the address.'); }}>
                 {copiedPath === address ? <IconCheck style={{ color: c.success }} /> : <IconClipboard />}
               </button>

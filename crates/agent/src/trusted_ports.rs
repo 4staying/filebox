@@ -1,6 +1,13 @@
-/// Sorted, disjoint Web port ranges. Only the Agent parses this policy.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TrustedPorts(Vec<(u16, u16)>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustedPorts {
+    #[cfg(test)]
+    All,
+    Ranges(Vec<(u16, u16)>),
+}
+
+impl Default for TrustedPorts {
+    fn default() -> Self { Self::Ranges(Vec::new()) }
+}
 
 impl TrustedPorts {
     pub fn parse(value: &str) -> Result<Self, String> {
@@ -25,26 +32,24 @@ impl TrustedPorts {
             if lo > hi { return Err("range start must not exceed range end".into()); }
             ranges.push((lo, hi));
         }
-        // Reject full coverage even if the list is split, overlapping or
-        // out of order. Keep the same intervals for every subsequent check.
-        ranges.sort_unstable();
-        let mut merged: Vec<(u16, u16)> = Vec::new();
-        for (lo, hi) in ranges {
-            if let Some((_, end)) = merged.last_mut() {
-                if lo <= end.saturating_add(1) {
-                    *end = (*end).max(hi);
-                    continue;
-                }
-            }
-            merged.push((lo, hi));
+        // Reject unions covering every port, including unordered or overlapping ranges.
+        let mut ordered = ranges.clone();
+        ordered.sort_unstable();
+        let mut end = 0u16;
+        for (lo, hi) in ordered {
+            if lo > end.saturating_add(1) { break; }
+            end = end.max(hi);
         }
-        if merged == [(1, u16::MAX)] { return Err(FULL_ACCESS.into()); }
-        Ok(Self(merged))
+        if end == u16::MAX { return Err(FULL_ACCESS.into()); }
+        Ok(Self::Ranges(ranges))
     }
 
     pub fn allows(&self, port: u16) -> bool {
-        let i = self.0.partition_point(|&(_, hi)| hi < port);
-        self.0.get(i).is_some_and(|&(lo, _)| lo <= port)
+        port != 0 && match self {
+            #[cfg(test)]
+            Self::All => true,
+            Self::Ranges(ranges) => ranges.iter().any(|(lo, hi)| (*lo..=*hi).contains(&port)),
+        }
     }
 
     pub fn rejection(port: u16) -> String {
@@ -59,6 +64,9 @@ mod tests {
     #[test]
     fn parses_lists_ranges_and_empty_without_accepting_invalid_ports() {
         let policy = TrustedPorts::parse("3080, 8888, 9000 - 9010,1,65535").unwrap();
+        assert_eq!(policy, TrustedPorts::Ranges(vec![
+            (3080, 3080), (8888, 8888), (9000, 9010), (1, 1), (65535, 65535),
+        ]));
         for port in [1, 3080, 8888, 9000, 9005, 9010, 65535] { assert!(policy.allows(port)); }
         for port in [0, 3079, 8999, 9011] { assert!(!policy.allows(port)); }
         for value in ["", "  "] { assert_eq!(TrustedPorts::parse(value).unwrap(), TrustedPorts::default()); }

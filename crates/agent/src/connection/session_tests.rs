@@ -370,6 +370,62 @@ async fn protocol_sized_upload_chunks_and_empty_final_frames_publish_exact_bytes
     }
 }
 
+// Drive the same dispatch loop that commits validated wiring in production.
+async fn wiring_response(session: &mut ConnectionSession<'_>, replies: &mut mpsc::Receiver<Message>) -> AgentMessage {
+    let mut read = futures_util::stream::pending::<Result<Message, std::io::Error>>();
+    tokio::select! {
+        reason = session.drive(&mut read) => panic!("unexpected disconnect: {reason:?}"),
+        message = next_reply(replies) => message,
+    }
+}
+
+// The writer can enqueue a heartbeat before or after the mutation reply.
+async fn next_reply(replies: &mut mpsc::Receiver<Message>) -> AgentMessage {
+    loop {
+        match response(replies).await {
+            AgentMessage::Heartbeat => continue,
+            message => return message,
+        }
+    }
+}
+
+#[tokio::test]
+async fn switchboard_drops_uncommitted_edits_on_disconnect_and_keeps_resource_updates() {
+    use filebox_protocol::switchboard::{SwitchboardAction, SwitchboardUpdate};
+    let temp = tempfile::tempdir().unwrap();
+    let mut runtime = AgentRuntime::for_tests(temp.path());
+    runtime.switchboard = crate::switchboard::start(None, Default::default());
+    let (sink, _replies) = capture();
+    let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+    let request = || HubMessage::SwitchboardRequest {
+        req_id: "reserve".into(),
+        update: Some(SwitchboardUpdate {
+            revision: 0, action: SwitchboardAction::Reserve { port: None, target: None },
+        }),
+    };
+    session.dispatch(request()).unwrap();
+    // Stop after the bind, before the resource manager has accepted the edit.
+    let pending = tokio::time::timeout(Duration::from_secs(5), session.wiring_rx.recv()).await.unwrap().unwrap();
+    session.shutdown().await;
+    drop(session);
+    drop(pending);
+    assert!(runtime.resource_mgr.config.switchboard.is_none());
+
+    let (sink, mut replies) = capture();
+    let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
+    session.dispatch(request()).unwrap();
+    session.runtime.resource_mgr.apply_desired(7, vec![]).unwrap();
+    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = wiring_response(&mut session, &mut replies).await
+        else { panic!("expected the uncommitted revision to remain available"); };
+    assert_eq!(board.revision, 1);
+    assert_eq!(board.outlets.len(), 1);
+    session.runtime.resource_mgr.apply_collections_desired(9, vec![]).unwrap();
+    let state = crate::config_store::PersistedConfig::load_or_create(&temp.path().to_path_buf());
+    assert_eq!((state.resource_revision, state.collections_revision), (7, 9));
+    assert_eq!(state.switchboard.unwrap()["outlets"][0]["port"], board.outlets[0].port);
+    session.shutdown().await;
+}
+
 #[tokio::test]
 async fn switchboard_ignores_disabled_web_forwarding_and_untrusted_saved_forwards() {
     use crate::config_store::PersistedConfig;
@@ -389,7 +445,7 @@ async fn switchboard_ignores_disabled_web_forwarding_and_untrusted_saved_forward
     state.save_fallible(&dir).unwrap();
     let mut runtime = AgentRuntime::for_tests(temp.path());
     runtime.port_forward = false;
-    runtime.switchboard = crate::switchboard::start(runtime.resource_mgr.store.clone(), Default::default());
+    runtime.switchboard = crate::switchboard::start(runtime.resource_mgr.config.switchboard.clone(), Default::default());
     let (sink, mut replies) = capture();
     let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
     session.dispatch(HubMessage::SwitchboardRequest {
@@ -398,7 +454,7 @@ async fn switchboard_ignores_disabled_web_forwarding_and_untrusted_saved_forward
             revision: 0, action: SwitchboardAction::Reserve { port: Some(port), target: Some(target) },
         }),
     }).unwrap();
-    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = response(&mut replies).await
+    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = wiring_response(&mut session, &mut replies).await
         else { panic!("expected independent local outlet"); };
     assert_eq!(board.outlets[0].port, port);
     assert_eq!(board.outlets[0].target, Some(target));
@@ -413,7 +469,7 @@ async fn switchboard_ignores_disabled_web_forwarding_and_untrusted_saved_forward
         HubMessage::TunnelMuxOpen { ticket: "mux".into(), compression: false },
     ] {
         session.dispatch(action).unwrap();
-        assert!(matches!(response(&mut replies).await, AgentMessage::TunnelFailed { code, .. } if code == "disabled"));
+        assert!(matches!(next_reply(&mut replies).await, AgentMessage::TunnelFailed { code, .. } if code == "disabled"));
     }
     session.shutdown().await;
 }
@@ -423,7 +479,7 @@ async fn switchboard_survives_reconnect_without_making_outlets_web_forwardable()
     use filebox_protocol::switchboard::{SwitchboardAction, SwitchboardUpdate};
     let temp = tempfile::tempdir().unwrap();
     let mut runtime = AgentRuntime::for_tests(temp.path());
-    runtime.switchboard = crate::switchboard::start(runtime.resource_mgr.store.clone(), Default::default());
+    runtime.switchboard = crate::switchboard::start(runtime.resource_mgr.config.switchboard.clone(), Default::default());
     let (sink, mut replies) = capture();
     let mut session = ConnectionSession::new(&mut runtime, sink, "agent".into());
     session.dispatch(HubMessage::SwitchboardRequest {
@@ -432,7 +488,7 @@ async fn switchboard_survives_reconnect_without_making_outlets_web_forwardable()
             revision: 0, action: SwitchboardAction::Reserve { port: None, target: None },
         }),
     }).unwrap();
-    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = response(&mut replies).await
+    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = wiring_response(&mut session, &mut replies).await
         else { panic!("expected reserved outlet"); };
     let port = board.outlets[0].port;
     session.shutdown().await;
@@ -446,12 +502,12 @@ async fn switchboard_survives_reconnect_without_making_outlets_web_forwardable()
             port, name: "outlet".into(), keep_prefix: false, trusted: true,
         }],
     }).unwrap();
-    assert!(matches!(response(&mut replies).await, AgentMessage::ForwardsRejected { error, .. } if error == "port_not_trusted"));
+    assert!(matches!(next_reply(&mut replies).await, AgentMessage::ForwardsRejected { error, .. } if error == "port_not_trusted"));
     assert!(session.runtime.resource_mgr.config.forwards.is_empty());
     session.dispatch(HubMessage::TunnelOpen { ticket: "test".into(), port, compression: false }).unwrap();
-    assert!(matches!(response(&mut replies).await, AgentMessage::TunnelFailed { code, .. } if code == "port_not_trusted"));
+    assert!(matches!(next_reply(&mut replies).await, AgentMessage::TunnelFailed { code, .. } if code == "port_not_trusted"));
     session.dispatch(HubMessage::SwitchboardRequest { req_id: "status".into(), update: None }).unwrap();
-    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = response(&mut replies).await
+    let AgentMessage::SwitchboardResponse { board: Some(board), .. } = wiring_response(&mut session, &mut replies).await
         else { panic!("expected switchboard status"); };
     assert_eq!(board.outlets[0].port, port);
     assert_eq!(board.revision, 1);

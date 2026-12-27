@@ -5,12 +5,12 @@ use filebox_protocol::resources::{
     RootConfig,
 };
 
-use crate::config_store::{ConfigStore, PersistedConfig};
+use crate::config_store::PersistedConfig;
 
 pub struct ResourceManager {
     pub config: PersistedConfig,
     pub trusted_ports: crate::trusted_ports::TrustedPorts,
-    pub(crate) store: ConfigStore,
+    data_dir: PathBuf,
 }
 
 #[cfg(test)]
@@ -22,7 +22,7 @@ mod forward_tests {
     fn retained_untrusted_ports_do_not_block_trusted_additions_edits_or_removals() {
         let dir = tempfile::tempdir().unwrap();
         let mut manager = ResourceManager::new(dir.path().to_path_buf());
-        manager.trusted_ports = crate::trusted_ports::TrustedPorts::parse("3080").unwrap();
+        manager.trusted_ports = crate::trusted_ports::TrustedPorts::All;
         let mut saved = ForwardConfig { port: 3080, name: "saved".into(), keep_prefix: false, trusted: false };
         manager.apply_forwards_desired(1, vec![saved.clone()]).unwrap();
         manager.trusted_ports = crate::trusted_ports::TrustedPorts::parse("9000-9010").unwrap();
@@ -81,7 +81,7 @@ mod forward_tests {
     fn forwards_persist_and_failed_updates_preserve_last_good_state() {
         let dir = tempfile::tempdir().unwrap();
         let mut manager = ResourceManager::new(dir.path().to_path_buf());
-        manager.trusted_ports = crate::trusted_ports::TrustedPorts::parse("9001").unwrap();
+        manager.trusted_ports = crate::trusted_ports::TrustedPorts::All;
         let entries = vec![ForwardConfig { port: 9001, name: "app".into(), keep_prefix: true, trusted: false }];
         assert_eq!(manager.apply_forwards_desired(1, entries.clone()).unwrap(), 1);
         let loaded = ResourceManager::new(dir.path().to_path_buf());
@@ -125,7 +125,7 @@ impl ResourceManager {
         let previous = self.config.clone();
         self.config.forwards_revision = revision;
         self.config.forwards = forwards;
-        if let Err(error) = self.store.save_resources(&self.config) {
+        if let Err(error) = self.config.save_fallible(&self.data_dir) {
             self.config = previous;
             return Err(format!("Failed to persist forwards: {error}"));
         }
@@ -133,14 +133,17 @@ impl ResourceManager {
     }
     pub fn new(data_dir: PathBuf) -> Self {
         let config = PersistedConfig::load_or_create(&data_dir);
-        let store = ConfigStore::new(data_dir, &config);
-        Self { config, store, trusted_ports: Default::default() }
+        Self { config, data_dir, trusted_ports: Default::default() }
     }
 
-    fn save_resources(&self) {
-        if let Err(error) = self.store.save_resources(&self.config) {
-            tracing::error!("Failed to persist config: {}", error);
+    pub(crate) fn apply_switchboard(&mut self, wiring: serde_json::Value) -> Result<(), String> {
+        let previous = self.config.switchboard.replace(wiring);
+        if let Err(error) = self.config.save_fallible(&self.data_dir) {
+            self.config.switchboard = previous;
+            tracing::error!(%error, "Failed to persist switchboard");
+            return Err("Cannot save Agent state.".into());
         }
+        Ok(())
     }
 
     pub fn reported_forwards(&self) -> Vec<filebox_protocol::forwards::ForwardConfig> {
@@ -195,7 +198,7 @@ impl ResourceManager {
         // All valid — apply atomically
         self.config.resource_revision = desired_revision;
         self.config.roots = roots;
-        self.save_resources();
+        self.config.save(&self.data_dir);
 
         tracing::info!(
             "Applied resources: rev={}, {} roots",
@@ -257,7 +260,7 @@ impl ResourceManager {
 
         self.config.collections_revision = desired_revision;
         self.config.collections = collections;
-        self.save_resources();
+        self.config.save(&self.data_dir);
 
         tracing::info!(
             "Applied collections: rev={}, {} collections",

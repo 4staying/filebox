@@ -31,6 +31,8 @@ pub(super) struct ConnectionSession<'a> {
     assigned_agent_id: String,
     writer: ConnectionWriter,
     control_tx: mpsc::Sender<Message>,
+    wiring_tx: mpsc::Sender<crate::switchboard::WiringChange>,
+    wiring_rx: mpsc::Receiver<crate::switchboard::WiringChange>,
     search_tx: mpsc::Sender<AgentMessage>,
     office_tx: mpsc::Sender<AgentMessage>,
     stats_tx: mpsc::Sender<AgentMessage>,
@@ -60,6 +62,7 @@ impl<'a> ConnectionSession<'a> {
         let (temp_tx, temp_rx) = mpsc::channel(16);
         let (dir_tx, dir_rx) = mpsc::channel(32);
         let (control_tx, control_rx) = mpsc::channel(CONTROL_QUEUE_CAPACITY);
+        let (wiring_tx, wiring_rx) = mpsc::channel(1);
         let writer = ConnectionWriter(tokio::spawn(run_connection_writer_with_framed(
             write,
             control_rx,
@@ -71,6 +74,7 @@ impl<'a> ConnectionSession<'a> {
         ));
         Self {
             runtime, assigned_agent_id, writer, control_tx, search_tx, office_tx,
+            wiring_tx, wiring_rx,
             stats_tx, fs_tx, temp_tx, dir_tx,
             fs_admission: Arc::new(Semaphore::new(FS_MAX_INFLIGHT)),
             tunnel_admission: Arc::new(Semaphore::new(256)),
@@ -107,6 +111,10 @@ impl<'a> ConnectionSession<'a> {
                 }
                 Some(result) = self.tasks.join_next(), if !self.tasks.is_empty() => {
                     if let Err(error) = result { tracing::warn!("Agent worker task ended unexpectedly: {}", error); }
+                }
+                Some(change) = self.wiring_rx.recv() => {
+                    let result = self.runtime.resource_mgr.apply_switchboard(change.value);
+                    let _ = change.done.send(result);
                 }
                 _ = tokio::time::sleep_until(last_message + NO_MESSAGE_TIMEOUT) => {
                     tracing::warn!("No message from hub in {}s, reconnecting", NO_MESSAGE_TIMEOUT.as_secs());
@@ -148,7 +156,9 @@ impl<'a> ConnectionSession<'a> {
         match message {
             HubMessage::SwitchboardRequest { req_id, update } => {
                 if let (Ok(slot), Ok(reply)) = (self.runtime.switchboard.try_reserve(), self.stats_tx.clone().try_reserve_owned()) {
-                    slot.send(crate::switchboard::Request { req_id, update, reply });
+                    slot.send(crate::switchboard::Request {
+                        req_id, update, reply, changes: self.wiring_tx.clone(),
+                    });
                     return Ok(());
                 }
                 let response = AgentMessage::SwitchboardResponse {

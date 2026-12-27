@@ -1,6 +1,4 @@
-use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -20,10 +18,9 @@ pub struct PersistedConfig {
     pub collections_revision: u64,
     #[serde(default)]
     pub collections: Vec<CollectionConfig>,
-    // Decode this section separately so malformed wiring cannot cause a
-    // valid Agent identity, roots and collections to be regenerated.
+    // Decode wiring separately so invalid routes cannot reset the Agent identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    switchboard: Option<serde_json::Value>,
+    pub(crate) switchboard: Option<serde_json::Value>,
 }
 
 impl PersistedConfig {
@@ -83,54 +80,20 @@ impl PersistedConfig {
 
     pub fn save_fallible(&self, data_dir: &PathBuf) -> std::io::Result<()> {
         let path = data_dir.join("agent_state.json");
-        // Stage in the same directory with owner-only permissions. Never
-        // truncate the last good state on an incomplete write.
-        let mut tmp = tempfile::NamedTempFile::new_in(data_dir)?;
-        tmp.write_all(&serde_json::to_vec_pretty(self)?)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(path)?;
+        let text = serde_json::to_string_pretty(self).map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::Other, error)
+        })?;
+        std::fs::write(&path, text)?;
+        // Restrict to owner read/write. No secrets today, but cheap defense.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                &path,
+                std::fs::Permissions::from_mode(0o600),
+            );
+        }
         Ok(())
-    }
-}
-
-// Resource updates and local wiring run on different tasks. Serialize their
-// commits to the same file and merge only the section owned by each writer.
-#[derive(Clone)]
-pub struct ConfigStore {
-    data_dir: PathBuf,
-    current: Arc<Mutex<PersistedConfig>>,
-}
-
-impl ConfigStore {
-    pub fn new(data_dir: PathBuf, config: &PersistedConfig) -> Self {
-        Self { data_dir, current: Arc::new(Mutex::new(config.clone())) }
-    }
-
-    fn commit(&self, build: impl FnOnce(&PersistedConfig) -> PersistedConfig) -> std::io::Result<()> {
-        let mut current = self.current.lock().map_err(|_| std::io::Error::other("Agent state unavailable"))?;
-        let next = build(&current);
-        next.save_fallible(&self.data_dir)?;
-        *current = next;
-        Ok(())
-    }
-
-    pub fn save_resources(&self, resources: &PersistedConfig) -> std::io::Result<()> {
-        self.commit(|current| PersistedConfig {
-            switchboard: current.switchboard.clone(),
-            ..resources.clone()
-        })
-    }
-
-    pub fn load_switchboard(&self) -> std::io::Result<Option<serde_json::Value>> {
-        let current = self.current.lock().map_err(|_| std::io::Error::other("Agent state unavailable"))?;
-        Ok(current.switchboard.clone())
-    }
-
-    pub fn save_switchboard(&self, value: serde_json::Value) -> std::io::Result<()> {
-        self.commit(|current| PersistedConfig {
-            switchboard: Some(value),
-            ..current.clone()
-        })
     }
 }
 

@@ -93,4 +93,4 @@ Both the fixed port and the target must be outside `trusted_ports`, even when We
 
 The Agent listens on `127.0.0.1` and connects to `127.0.0.1` with fallback to `::1`. Local clients on the same machine can use these addresses. The Hub carries settings and status only. Routing continues through logout and Hub outages.
 
-The Agent saves wiring in `<data_dir>/agent_state.json`. If the section is absent, Switchboard starts empty. Restarting rechecks both ends before listening and retries busy ports at their original addresses. A conflict leaves that route inactive. Disconnect its target, edit the fixed port or release the outlet. Other valid routes keep working.
+The Agent saves wiring in `<data_dir>/agent_state.json`. If the section is absent, Switchboard starts empty. Restarting rechecks both ends before listening and retries busy ports at their original addresses. A conflict leaves that route inactive. Edit the fixed port if only that port conflicts. If the target conflicts, release the outlet and recreate it with an eligible target. Other valid routes keep working.
