@@ -92,18 +92,19 @@ on its own, with no duplicate entries and no lost configuration.
 
 ### Preview
 
-- Multi-tab workspace with keyboard shortcuts
+- [Two-pane preview workspace](website/docs/features/tabs.md) with drag-and-drop, keyboard controls and a searchable tab list
+- Compare different pages of one PDF, or keep a report beside code and tables. Both panes retain their own reading positions
 - Markdown, code (find, wrap, syntax highlighting), PDF, images (zoom and
   pan, including TIFF), HTML in a sandboxed session, and CSV tables
 - Quarto (`.qmd`) and R Markdown (`.rmd`, `.rmarkdown`) as read-only source
   with front-matter and code-chunk highlighting (not executed)
 - Jupyter notebooks (`.ipynb`) with Markdown, code, text/error output and
   images, without running a kernel
-- HTML with relative links and self-contained Quarto/Pandoc reports, plus
-  Source and new-window views
+- HTML with relative links and self-contained Quarto/Pandoc reports, with
+  an option to open a sandboxed report in a new window
 - Optional Office conversion: Word and PowerPoint open as PDF, spreadsheets
   as per-sheet CSV
-- Pin preview tabs to keep their state while you switch
+- Pin tabs to protect them from replacement and bulk close. Reopen recently closed files and optionally restore tabs after reloading the page
 - Oversized files ask before loading instead of freezing the browser
 
 ### System monitoring
@@ -381,8 +382,9 @@ For local bring-up notes, see
 
 ### Browse files
 
-Navigate with the tree, address bar, or folder clicks; click a file to
-preview it (multi-tab on desktop). Use the filename and date filters as
+Navigate with the tree, address bar, or folder clicks. Click a file to
+preview it. In the tab menu, choose **Copy to other pane** to compare two
+parts of the same file. On mobile, Back hides the preview and keeps the tabs. Use the filename and date filters as
 needed, and pin frequently used folders from the sidebar.
 
 ### Use collections

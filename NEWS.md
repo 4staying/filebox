@@ -2,6 +2,17 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## Unreleased
+
+### Added
+- Compare files or read two parts of one document side by side. Drag tabs within and between panes, filter open tabs, reopen recently closed tabs, open in the background or enable temporary previews.
+- Opt into **Restore after reload** in **Tab actions → Preview options**. The Hub provides a public login identifier on authenticated Agent lists. Older Hubs support in-memory layouts only.
+
+### Changed
+- Keep separate layouts and reading positions for each Agent. Mobile Back hides the preview. Pinning protects tabs from browsing and bulk close. Ordinary tabs also remember reading positions.
+- Share in-flight reads and cached file data across panes, preserve the existing document on recoverable refresh failures, and remove affected views when access is revoked. Navigate to search hits in the existing code viewer.
+- Keep sandboxed reports mounted within a shared limit. Eviction or expiry can require a fresh session and reset the report's internal position.
+
 ## v3.8.0
 
 ### Added

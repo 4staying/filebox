@@ -1,86 +1,86 @@
 # Preview
 
-Click a file to preview it in the workspace without downloading to your laptop first. Desktop uses a [multi-tab workspace](/features/tabs); on phones preview swaps full-screen.
+Click a file to read it in Filebox. The preview is read-only. To compare files or open the same PDF at two different pages, use [multi-tab preview](/features/tabs). Each tab keeps its own reading position, including tabs you haven't pinned.
+
+## Loading and refreshing
+
+Filebox can reuse recently read data when you switch tabs. Two views of the same PDF, image or text file can share a request. Closing one view leaves the other running. To limit reuse, turn off **Tab actions → Preview options → Cache inactive files**. Reading positions still work.
+
+| What you see | What to do |
+| --- | --- |
+| A large-file warning | Choose **Load anyway** or download the file. Confirmation starts at 2 MiB for text, Markdown, CSV, TSV and HTML, or 15 MiB for images, PDF and notebooks. Some formats have additional limits below. |
+| A slow load or a failed request | Check the progress, choose **Cancel** to stop waiting, or use **Retry** after a failure. A slow connection alone does not cancel a transfer. |
+| The remote file has changed | Choose **Reload** when you're ready. To request a fresh copy at any time, click **Refresh preview** in the file header. |
+| The Agent is offline | An already displayed copy may still be readable. Filebox checks visible files again when the Agent reconnects. A missing file or a loss of access removes the old content. |
+
+Filebox checks for changes when you return to a file or bring the page back into focus. A quick switch within two seconds can reuse a recent check. If a change preserves the file size and modification time, use **Refresh preview** to fetch it explicitly.
 
 ## Images
 
-Zoom and pan; the toolbar adjusts scale.
+Use the wheel, pinch gesture or toolbar to zoom. Drag a zoomed image to pan. Rotate it with the toolbar arrows, or select **Reset** to return to the initial view. Filebox remembers the zoom, rotation and pan when you switch tabs. TIFF is supported.
 
-![Image preview plot.png](/screenshots/08-preview-image.png)
+![Image preview of plot.png](/screenshots/08-preview-image.png)
 
-## Markdown / text
+## Markdown and text
 
-Markdown is rendered; plain text and code use a syntax-highlighted editor (read-only: find, wrap).
+Markdown files open as formatted documents. Filebox remembers the visible section and scroll position. When the width changes, it tries to keep the same block of text in view.
 
-![Markdown preview](/screenshots/08b-preview-markdown.png)
+![Formatted Markdown preview](/screenshots/08b-preview-markdown.png)
 
-![Code preview hello.py](/screenshots/08c-preview-code.png)
+Text, code and supported log files open in the read-only Monaco editor. Use **Find** (`Ctrl+F` or `Cmd+F`), **Wrap** and **Copy**. Returning to a tab restores the editor view when the same version is available. After a file changes, the viewer uses the saved line as a starting point.
+
+In [workspace search](/features/search), choose **Open in preview pane** on a content match to jump to the matching line. If the file has become shorter, the editor shows a notice and takes you to the last available line.
+
+![Python source with syntax highlighting](/screenshots/08c-preview-code.png)
 
 ## Markdown math
 
-Markdown renders math locally with KaTeX, without a CDN. Supported forms: `$...$`, `$$...$$` (inline or multiline), `\(...\)`, `\[...\]`, GitHub’s `` $`...`$ ``, and fenced `math`, `latex`, `tex` or `katex` blocks. Standalone `math`, `displaymath`, `equation`, `align`, `alignat`, `gather`, `aligned` and `gathered` LaTeX environments are recognized, including supported starred variants. Matrices, cases and other KaTeX commands work inside math delimiters.
+Markdown renders math locally with KaTeX. Supported forms include `$...$`, `$$...$$` (inline or multiline), `\\(...\\)`, `\\[...\\]`, GitHub’s `` $`...`$ ``, and fenced `math`, `latex`, `tex` or `katex` blocks. Standalone `math`, `displaymath`, `equation`, `align`, `alignat`, `gather`, `aligned` and `gathered` environments also work, including supported starred variants.
 
-Ordinary code stays literal. To avoid currency ambiguity, single-dollar inline math must not start or end with whitespace, or end immediately before a digit; write literal dollars as `\$`. Use double dollars or LaTeX delimiters for display math. Wide formulas scroll horizontally. Invalid or unsupported TeX stays readable rather than breaking the preview; this is not a full LaTeX engine with arbitrary packages.
+Ordinary code stays literal. Single-dollar inline math must start and end without whitespace, and a digit cannot immediately follow the closing dollar. Write a literal dollar as `\\$`. Use double dollars or LaTeX delimiters for display math. Wide formulas scroll horizontally. Unsupported TeX remains readable as text.
 
-![Markdown math](/screenshots/08j-preview-math.png)
+![KaTeX formulas in Markdown](/screenshots/08j-preview-math.png)
 
-## Quarto / R Markdown
+## Quarto and R Markdown
 
-`.qmd`, `.rmd`, and `.rmarkdown` open in the same read-only Monaco viewer with a custom `quarto` language — not download-only. Highlighting covers YAML / Quarto front matter, fenced chunks such as `{r}` / `{python}` (and plain fence language tags), optional `:::` fenced divs, and inline `` `r …` `` / `` `python …` ``. Chunk bodies reuse Monaco’s built-in highlighters for R, Python, Julia, SQL, shell, YAML, and similar. Plain `.md` still uses the rendered Markdown preview. A rich knitr-aware rendered Rmd view is a follow-up — this release is source highlighting only. File-list badges use the R colour category (RMD / QMD).
+`.qmd`, `.rmd` and `.rmarkdown` open as source in Monaco. Highlighting covers YAML front matter, fenced code chunks such as `{r}` and `{python}`, fenced divs and inline expressions. You can search the source and return to a line just as you would in other code files. Filebox does not execute chunks.
 
-![Quarto source preview qc-methods.qmd](/screenshots/08g-preview-quarto.png)
+![Quarto source preview of qc-methods.qmd](/screenshots/08g-preview-quarto.png)
 
 ## PDF
 
-Built-in PDF viewer with Adaptive / percentage zoom (50 %–200 %) and continuous multi-page scrolling. The demo dataset’s `demo-report.pdf` is a 6-page synthetic lab report (tables, multi-panel figures, a correlation heatmap, equations) so the preview looks realistically dense.
+Scroll continuously through pages. Choose **Adaptive** to fit the pane width or a fixed zoom from 50% to 200%. Each tab remembers its page, position within the page and zoom. If a refreshed PDF has fewer pages than before, the viewer falls back to the last available page.
 
-![PDF preview](/screenshots/08d-preview-pdf.png)
+![PDF report in the built-in viewer](/screenshots/08d-preview-pdf.png)
 
-## CSV / TSV
+## CSV and TSV
 
-Table rendering with row/column counts and delimiter; toggle Raw / Copy.
+The toolbar shows the record count and detected delimiter. Select **Raw** or **Table** to switch views. Each view keeps its own scroll position, including horizontal scrolling across columns.
 
-![CSV preview](/screenshots/08e-preview-csv.png)
+Both views show up to the first 100 records, including the header. **Copy** copies the full loaded text. Files larger than 15 MiB offer **Download original file** instead of a table preview.
 
-## Office (optional)
+![CSV data in table view](/screenshots/08e-preview-csv.png)
 
-Word / PowerPoint convert to PDF on the Agent via LibreOffice; spreadsheets export one CSV per sheet. Requires `FILEBOX_AGENT_SOFFICE` — see [Office preview](/ops/office).
+## Office
 
-![PowerPoint → PDF preview](/screenshots/08f-preview-office.png)
+When [Office preview](/ops/office) is available, the Agent uses LibreOffice to convert Word and PowerPoint files to PDF and Excel or ODS workbooks to one CSV per sheet. Select a **Worksheet** to switch sheets. Two panes can use the same conversion while displaying different sheets, each with its own position. **Download** retrieves the original document.
 
-Settings has an **Office preview** toggle (browser-local preference, on by default).
+![PowerPoint presentation converted to PDF](/screenshots/08f-preview-office.png)
+
+The Agent needs `FILEBOX_AGENT_SOFFICE`. **Office preview** in **Settings** is a browser preference enabled by default. If conversion is unavailable or disabled, you can still download the original file.
 
 ## HTML
 
-`.html` / `.htm` open in a **sandboxed preview session** (directory-scoped bearer token, TTL, per-session request/byte limits) — not a raw same-origin iframe. In document mode the Hub injects a locked absolute `<base>`, CSP and charset meta, and fixes anchors on navigation so relative links between files and in-page `#fragment` links work inside the sandbox; `../` is a hard boundary. Subresource / HEAD / XHR stay in locked-down raw mode. Document-mode CSP allows `data:` on `script-src` and `style-src`, so self-contained Quarto / Pandoc `data:text/css` stylesheets and `data:application/javascript` module scripts render with their intended fonts and layout (network egress remains limited to the tokenized preview origin). Use **Source** for the HTML source; open-in-new-window uses the same sandboxed pattern. Documents over 64 MiB are refused; like other HTML-class previews, files at or above 2 MiB ask for confirmation before loading.
+`.html` and `.htm` open in a sandbox. Each view has its own time-limited session scoped to the document directory. Copying an HTML tab opens a fresh session, so changes inside the report stay in the original view. Relative links within that directory and in-page anchors work. Paths containing `../` are blocked. The Hub applies a content security policy and supports embedded scripts and styles in self-contained Quarto or Pandoc reports. Documents larger than 64 MiB cannot be previewed.
 
-![HTML preview quarto-user.html](/screenshots/08i-preview-html.png)
+Use **Open in new window** to view the sandbox separately. If the session expires, choose **Reload preview**. When you switch tabs, hide previews or use Back on mobile, Filebox tries to keep the sandbox running. Background capacity is limited across both panes. Reopening a discarded session can reset its internal scroll position and controls. To inspect the original source, download the file.
 
-## Jupyter notebook (`.ipynb`)
+![HTML report in its sandbox](/screenshots/08i-preview-html.png)
 
-Notebooks open through Filebox’s sandboxed HTML preview: the Hub washes nbformat JSON into a self-contained HTML document (markdown cells, code cells with execution counts, stream / error text with ANSI stripped, and png / jpeg / svg outputs). Mid-size png/jpeg payloads (decoded above ~350 KiB) get mild server-side recompression / downscale before embedding; payloads that remain above ~1.5 MiB are omitted with a note. Raw HTML, widgets, and JavaScript outputs are not rendered. This is **not** an interactive Jupyter runtime — read-only preview only. Large notebooks may ask for confirmation before loading (same oversized-file gate as other HTML-class previews).
+## Jupyter notebooks
 
-![Jupyter notebook preview qc-recovery.ipynb](/screenshots/08h-preview-ipynb.png)
+A `.ipynb` file uses the same sandbox as HTML. The Hub creates a read-only document containing Markdown, code, execution counts and saved output, including text, errors and supported PNG, JPEG or SVG images. Filebox does not run a kernel or render raw HTML, JavaScript or widget outputs.
 
-## Supported types
+The viewer shows up to 5,000 cells. The Hub may compress large PNG and JPEG images and omit oversized outputs with a notice. Download the original notebook to inspect all cells and outputs.
 
-| Type | Behavior |
-|------|----------|
-| Images | Zoom / pan (including TIFF) |
-| PDF | Built-in viewer |
-| Markdown | Rendered, with local KaTeX math |
-| Code / text / logs | Monaco read-only |
-| Quarto / R Markdown (`.qmd` / `.rmd` / `.rmarkdown`) | Monaco source view (`quarto` language; YAML + chunks; not rendered) |
-| HTML (`.html` / `.htm`) | Sandboxed session (locked `<base>` + CSP; relative / `#fragment` links; `data:` CSS/JS for self-contained Quarto/Pandoc; 64 MiB hard cap; 2 MiB confirm) |
-| Jupyter notebook (`.ipynb`) | Hub-washed HTML in the same sandboxed session (read-only; mid-size png/jpeg mildly recompressed; oversized omitted; no widgets/JS) |
-| CSV / TSV | Table |
-| Word / PPT | Optional: Agent-side → PDF |
-| Excel / ODS | Optional: each sheet → CSV |
-
-## Tips
-
-- Desktop multi-tab: keep several files open, switch, pin, close in bulk; `Esc` closes the active tab, `←` / `→` step through the folder. See [Multi-tab preview](/features/tabs).
-- Very large files ask before loading so the browser stays responsive.
-- Click the path in the preview header to jump the file browser to that file's containing folder.
-- Use **Download** from the preview bar.
-- Without `soffice`, Office files remain downloadable but preview is unavailable.
+![Saved notebook cells and outputs](/screenshots/08h-preview-ipynb.png)

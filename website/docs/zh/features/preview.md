@@ -1,86 +1,86 @@
 # 预览
 
-点击文件即可在工作区内预览，无需先下载到笔记本。桌面为[多标签工作区](/zh/features/tabs)；手机上预览全屏切换。
+点击文件即可在 Filebox 中只读查看。要对照不同文件，或同时查看同一份 PDF 的两个页面，请使用[多标签预览](/zh/features/tabs)。每个标签单独记住阅读位置，普通标签也一样。
+
+## 加载和刷新
+
+切换标签时，Filebox 可以复用刚读过的内容。同一份 PDF、图片或文本在两栏打开时可以共用一次读取。关闭一边，另一边仍可继续加载。若想减少后台缓存，在 **Tab actions → Preview options** 中关闭 **Cache inactive files**。阅读位置仍会保留。
+
+| 看到的提示 | 可以采取的操作 |
+| --- | --- |
+| 文件较大，需要确认 | 选择 **Load anyway** 继续，或下载文件。文本、Markdown、CSV、TSV、HTML 达到 2 MiB 时会询问。图片、PDF 和笔记本的确认门槛为 15 MiB。部分格式另有上限，见下文。 |
+| 加载较慢或请求失败 | 查看进度，点 **Cancel** 停止等待，失败后可用 **Retry** 重试。只要传输仍在推进，就不会仅因耗时较长而自动取消。 |
+| 远端文件有变化 | 读完当前内容后，点 **Reload** 加载新版本。也可随时点文件标题栏里的 **Refresh preview** 主动重新读取。 |
+| Agent 离线 | 已经显示的内容可能仍可阅读。重连后会重新检查可见文件。确认文件已不存在或访问权限被撤回时，旧内容会被撤下。 |
+
+切回文件或让页面重新回到前台时，Filebox 会按需检查变更。两秒内快速切换可能复用上次检查的结果。如果文件被覆盖后大小和修改时间都没变，请点 **Refresh preview** 主动刷新。
 
 ## 图片
 
-缩放、平移；工具条可调缩放比例。
+用滚轮、双指手势或工具栏缩放，放大后可以拖动图片。工具栏的旋转按钮可调整方向，点 **Reset** 恢复初始视图。切换标签后会记住缩放、旋转和平移位置。支持 TIFF 图片。
 
 ![图片预览 plot.png](/screenshots/08-preview-image.png)
 
-## Markdown / 文本
+## Markdown 和文本
 
-Markdown 渲染；纯文本与代码走语法高亮编辑器（只读：查找、换行）。
+Markdown 文件以排版后的文档显示。Filebox 会记录正在阅读的内容块和滚动位置。窗格宽度改变后，会尽量让同一段文字留在视野内。
 
-![Markdown 预览](/screenshots/08b-preview-markdown.png)
+![排版后的 Markdown 文档](/screenshots/08b-preview-markdown.png)
 
-![代码预览 hello.py](/screenshots/08c-preview-code.png)
+文本、代码和支持的日志文件会在只读 Monaco 编辑器中打开。使用 **Find**（`Ctrl+F` 或 `Cmd+F`）查找，点 **Wrap** 切换自动换行，点 **Copy** 复制。切回标签时，如果文件版本相同，会恢复编辑器视图。文件更新后，会优先定位到记住的行。
+
+在[工作区搜索](/zh/features/search)的内容匹配结果上点 **Open in preview pane**，代码查看器会跳到目标行并短暂高亮。如果文件变短导致目标行不存在，界面会提示并定位到最后一行。
+
+![带语法高亮的 Python 源码](/screenshots/08c-preview-code.png)
 
 ## Markdown 数学公式
 
-Markdown 使用本地 KaTeX 渲染，无需 CDN。支持 `$...$`、`$$...$$`（行内或多行）、`\(...\)`、`\[...\]`、GitHub 的 `` $`...`$ ``，以及 `math`、`latex`、`tex`、`katex` 围栏代码块。独立的 `math`、`displaymath`、`equation`、`align`、`alignat`、`gather`、`aligned`、`gathered` LaTeX 环境也可识别（含受支持的星号变体）。矩阵、分段函数等 KaTeX 命令可放在数学定界符内。
+Markdown 使用本地 KaTeX 渲染数学公式。支持 `$...$`、`$$...$$`（行内或多行）、`\\(...\\)`、`\\[...\\]`、GitHub 的 `` $`...`$ ``，以及 `math`、`latex`、`tex`、`katex` 围栏代码块。也可识别独立的 `math`、`displaymath`、`equation`、`align`、`alignat`、`gather`、`aligned`、`gathered` 环境及受支持的星号变体。
 
-普通代码保持原样。为避免货币歧义，单美元行内公式首尾不能是空白，结束符后不能紧跟数字；字面美元写作 `\$`。展示公式可用双美元或 LaTeX 定界符，宽公式可横向滚动。无效或不支持的 TeX 保持可读，不会破坏预览；这不是支持任意宏包的完整 LaTeX 引擎。
+普通代码保持原样。单美元符号内的公式首尾不能是空白，结束符后不能紧跟数字。要显示美元符号本身，写作 `\\$`。独立展示的公式可用双美元符号或 LaTeX 定界符。宽公式可以横向滚动，不支持的 TeX 会保留为可读文本。
 
-![Markdown 数学公式](/screenshots/08j-preview-math.png)
+![Markdown 中的 KaTeX 数学公式](/screenshots/08j-preview-math.png)
 
-## Quarto / R Markdown
+## Quarto 和 R Markdown
 
-`.qmd`、`.rmd`、`.rmarkdown` 走同一只读 Monaco 查看器，并使用自定义 `quarto` 语言高亮——不再只能下载。高亮覆盖 YAML / Quarto front matter、形如 `{r}` / `{python}` 的代码块（以及普通 fence 语言标签）、可选的 `:::` fenced div，以及行内 `` `r …` `` / `` `python …` ``。块内代码复用 Monaco 内置的 R、Python、Julia、SQL、shell、YAML 等语言。普通 `.md` 仍走渲染型 Markdown 预览。带 knitr 语义的富文本 Rmd 预览仍是后续项——本版仅源码高亮。文件列表徽章使用 R 色系（RMD / QMD）。
+`.qmd`、`.rmd` 和 `.rmarkdown` 会以源码形式在 Monaco 中打开。高亮覆盖 YAML 文件头、`{r}` 和 `{python}` 等代码块、围栏区块和行内表达式。可以像阅读其他代码一样查找内容、恢复行号。Filebox 不会执行代码块。
 
 ![Quarto 源码预览 qc-methods.qmd](/screenshots/08g-preview-quarto.png)
 
 ## PDF
 
-内置 PDF 查看器，支持 Adaptive / 百分比缩放（50%–200%），多页连续滚动。演示数据里的 `demo-report.pdf` 为 6 页合成实验报告（表格、多面板图、相关性热图、公式），便于看出预览效果。
+可以连续滚动浏览多页。选择 **Adaptive** 自适应窗格宽度，或选择 50% 到 200% 的固定倍率。每个标签分别记住页码、页内位置和缩放方式。刷新后如果 PDF 页数减少，原页码超出范围时会回到最后一页。
 
-![PDF 预览](/screenshots/08d-preview-pdf.png)
+![内置查看器中的 PDF 报告](/screenshots/08d-preview-pdf.png)
 
-## CSV / TSV
+## CSV 和 TSV
 
-表格渲染，显示行列数与分隔符；可切换 Raw / Copy。
+工具栏显示记录数和检测到的分隔符。点 **Raw** 或 **Table** 切换原文与表格，两种视图分别记录滚动位置，包括横向浏览到的列。
 
-![CSV 预览](/screenshots/08e-preview-csv.png)
+两种视图最多显示前 100 条记录，包含表头。**Copy** 会复制已加载的完整文本。文件大于 15 MiB 时，界面会提供 **Download original file** 下载原件。
 
-## Office（可选）
+![CSV 表格视图](/screenshots/08e-preview-csv.png)
 
-Word / PowerPoint 经 Agent 上 LibreOffice 转为 PDF 后预览；表格导出为每 sheet 一份 CSV。需配置 `FILEBOX_AGENT_SOFFICE`，见 [Office 预览](/zh/ops/office)。
+## Office
 
-![PowerPoint → PDF 预览](/screenshots/08f-preview-office.png)
+配置[Office 预览](/zh/ops/office)后，Agent 会通过 LibreOffice 将 Word 和 PowerPoint 文件转为 PDF，将 Excel 或 ODS 文档的每张工作表分别转为 CSV。通过 **Worksheet** 切换工作表。两栏可以共用转换结果，分别查看不同工作表并记住各自位置。点 **Download** 下载原始文档。
 
-Settings 里有 **Office preview** 开关（浏览器本地偏好，默认开）。
+![PowerPoint 转换为 PDF 后的预览](/screenshots/08f-preview-office.png)
+
+Agent 需要配置 `FILEBOX_AGENT_SOFFICE`。**Settings** 中的 **Office preview** 是浏览器本地偏好，默认开启。如果转换不可用或预览已关闭，仍可下载原件。
 
 ## HTML
 
-`.html` / `.htm` 在**沙箱预览会话**中打开（目录范围的 bearer token、TTL、按会话的请求/字节上限）——不是同源裸 iframe。文档模式下 Hub 注入锁定的绝对 `<base>`、CSP 与 charset meta，并在导航请求上修正锚点，使文件间相对链接与页内 `#fragment` 在沙箱内可用；`../` 为硬边界。子资源 / HEAD / XHR 仍走锁定的 raw 模式。文档模式 CSP 允许 `script-src` / `style-src` 的 `data:`，因此自包含 Quarto / Pandoc 的 `data:text/css` 样式表与 `data:application/javascript` 模块脚本能按预期字体与版式渲染（网络出口仍限于带 token 的预览源）。可用 **Source** 查看 HTML 源码；新窗口打开沿用同一沙箱模式。超过 64 MiB 的文档直接拒绝；与其他 HTML 类预览相同，达到或超过 2 MiB 会先询问再加载。
+`.html` 和 `.htm` 会在沙箱中打开。每个视图都有独立的限时会话，访问范围限于文档所在目录。复制 HTML 标签时会新建会话，原报告中调整过的控件只在原视图中保留。支持目录内的相对链接和页内锚点，禁止通过 `../` 访问上级目录。Hub 会应用内容安全策略，并支持自包含 Quarto 或 Pandoc 报告中嵌入的脚本和样式。超过 64 MiB 的文档无法预览。
 
-![HTML 预览 quarto-user.html](/screenshots/08i-preview-html.png)
+点 **Open in new window** 可在新窗口中查看沙箱内容。会话过期后，点 **Reload preview** 重新加载。切换标签、收起预览或在手机上返回时，Filebox 会尽量保留原来的沙箱。两栏共用的后台容量有限，会话被回收后重新打开，文档内部的滚动位置和控件状态可能重置。如需检查 HTML 源码，请下载原件。
 
-## Jupyter 笔记本（`.ipynb`）
+![沙箱中的 HTML 报告](/screenshots/08i-preview-html.png)
 
-笔记本通过 Filebox 既有的沙箱 HTML 预览打开：Hub 把 nbformat JSON 清洗成自包含 HTML（markdown 单元格、带执行序号的代码单元格、去掉 ANSI 的 stream / error 文本，以及 png / jpeg / svg 输出）。中等体积的 png/jpeg（解码后约超过 ~350 KiB）会在嵌入前做轻度服务端重压缩 / 降采样；仍超过约 ~1.5 MiB 的载荷会省略并附说明。原始 HTML、widget、JavaScript 输出不渲染。这不是交互式 Jupyter 运行时——只读预览。较大笔记本可能先询问再加载（与其他 HTML 类预览的过大文件门槛相同）。
+## Jupyter 笔记本
 
-![Jupyter 笔记本预览 qc-recovery.ipynb](/screenshots/08h-preview-ipynb.png)
+`.ipynb` 沿用 HTML 沙箱。Hub 生成只读文档，展示 Markdown、代码、执行序号和已保存的输出，包括文本、错误信息和受支持的 PNG、JPEG 或 SVG 图片。Filebox 不会启动内核，也不渲染原始 HTML、JavaScript 或交互式组件输出。
 
-## 支持类型一览
+预览最多显示 5,000 个单元格。较大的 PNG 和 JPEG 图片可能经过压缩，过大的输出会省略并附提示。下载原始笔记本即可检查完整的单元格和输出。
 
-| 类型 | 行为 |
-|------|------|
-| 图片 | 缩放平移（含 TIFF） |
-| PDF | 内置查看器 |
-| Markdown | 渲染，含本地 KaTeX 数学公式 |
-| 代码 / 文本 / 日志 | Monaco 只读 |
-| Quarto / R Markdown（`.qmd` / `.rmd` / `.rmarkdown`） | Monaco 源码视图（`quarto` 语言；YAML + 代码块；非渲染） |
-| HTML（`.html` / `.htm`） | 沙箱会话（锁定 `<base>` + CSP；相对 / `#fragment` 链接；自包含 Quarto/Pandoc 的 `data:` CSS/JS；64 MiB 硬上限；2 MiB 确认） |
-| Jupyter 笔记本（`.ipynb`） | Hub 清洗为 HTML，走同一沙箱会话（只读；中等 png/jpeg 轻度重压缩；过大省略；无 widget/JS） |
-| CSV / TSV | 表格 |
-| Word / PPT | 可选：Agent 侧 → PDF |
-| Excel / ODS | 可选：每 sheet → CSV |
-
-## 提示
-
-- 桌面多标签：同时打开多个文件、切换、固定、批量关闭，`Esc` 关闭当前标签、`←` / `→` 切同目录上一个 / 下一个文件。详见 [多标签预览](/zh/features/tabs)。
-- 过大文件会先询问，避免拖死浏览器。
-- 点击预览栏中的路径，左侧文件浏览器会跳到该文件所在目录。
-- 预览栏可直接 **Download**。
-- 无 `soffice` 时 Office 仍可下载，预览入口不可用。
+![笔记本单元格和已保存的输出](/screenshots/08h-preview-ipynb.png)
