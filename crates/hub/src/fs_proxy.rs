@@ -548,7 +548,8 @@ pub async fn file_raw_handler(
     Query(params): Query<FileRawParams>,
     req: axum::extract::Request,
 ) -> Response {
-    serve_raw_file(
+    let meter = state.activity.meter(&session.principal_id, &params.agent_id);
+    let response = serve_raw_file(
         state,
         RawFileTarget {
             temp_target_id: params.temp_target_id,
@@ -560,7 +561,8 @@ pub async fn file_raw_handler(
         },
         req,
     )
-    .await
+    .await;
+    meter.file_response(response)
 }
 
 pub async fn preview_resource_handler(
@@ -645,7 +647,7 @@ pub async fn preview_resource_handler(
     if !is_document_mode || resp.status() != StatusCode::OK {
         apply_preview_headers(&mut resp);
     }
-    resp
+    state.activity.meter(&preview.session_id, &preview.agent_id).file_response(resp)
 }
 
 /// Document-mode decision: a GET navigation request for an HTML or `.ipynb` file.
@@ -3028,6 +3030,38 @@ mod tests {
             id: "test-session".to_string(),
             principal_id: "test-principal".to_string(),
         })
+    }
+
+    #[tokio::test]
+    async fn cancelled_download_counts_only_frames_handed_to_http() {
+        use http_body_util::BodyExt;
+        let state = AppState::new(&test_config(), true);
+        let chunk = filebox_protocol::message::FILE_CHUNK_MAX_BYTES;
+        let (tx, agent) = spawn_mock_file_agent(state.clone(), "a1", 4 * chunk, chunk);
+        register_mock_agent(&state, "a1", tx).await;
+
+        for frames in 0..=2 {
+            let params = FileRawParams {
+                temp_target_id: None, agent_id: "a1".into(), root: "test".into(), path: "big.bin".into(),
+            };
+            let before = state.activity.file_bytes_sent();
+            let response = file_raw_handler(
+                State(state.clone()), test_session(), Query(params), build_raw_request(None),
+            ).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(state.activity.file_bytes_sent(), before);
+            let mut body = response.into_body();
+            for _ in 0..frames {
+                let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
+                assert_eq!(data.len() as u64, chunk);
+            }
+            // Drop even before the first poll. Prefetch and Content-Length
+            // must never charge a chunk that the HTTP layer did not take.
+            drop(body);
+            tokio::task::yield_now().await;
+            assert_eq!(state.activity.file_bytes_sent(), before + frames * chunk);
+        }
+        agent.abort();
     }
 
     #[tokio::test]

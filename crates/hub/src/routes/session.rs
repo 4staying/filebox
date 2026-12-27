@@ -181,6 +181,7 @@ pub(super) async fn session_exchange_handler(
     let (session, ttl) = inner.sessions.create_session(&req.username, remember);
     let session_id = session.session_id.clone();
     let csrf_token = session.csrf_token.clone();
+    state.activity.seen(&session, &headers);
     drop(inner);
 
     // Clear rate limits on successful login (password attempts, login
@@ -251,6 +252,7 @@ pub(super) async fn session_logout_handler(
         .map(|s| s.username.clone())
         .unwrap_or_default();
     inner.sessions.remove(&session.id);
+    state.activity.logout(&session.principal_id);
     state.tunnels.cancel_session(&session.principal_id);
     let preview_sessions = inner.preview_sessions.clone();
     let get_access_tokens = inner.get_access_tokens.clone();

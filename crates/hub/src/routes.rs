@@ -27,6 +27,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/events", get(events::sse_handler))
         .route("/api/session/refresh", post(session::session_refresh_handler))
         .route("/api/session/logout", post(session_logout_handler))
+        .route("/api/hub/activity", get(crate::activity::handler))
         .route("/api/audit/logins", get(login_audit_handler))
         .route("/api/agents", get(agents_list_handler))
         .route("/api/agents/{agent_id}", get(agent_detail_handler))

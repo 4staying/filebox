@@ -3,7 +3,7 @@ import {
   IconCollection, IconExplorer, IconFolder, IconPorts, IconSearch, IconSettings, IconStats, IconUpload,
 } from '../components/icons';
 
-// Search overlays the current view. Audit belongs to the hub, even without an agent.
+// Search overlays the current view. Activity and Audit belong to the hub, even without an agent.
 export const workspaceItems = [
   { id: 'files', label: 'Files', Icon: IconFolder },
   { id: 'explorer', label: 'Explorer', Icon: IconExplorer },
@@ -15,7 +15,7 @@ export const workspaceItems = [
   { id: 'stats', label: 'System', Icon: IconStats },
 ] as const;
 
-export type View = Exclude<typeof workspaceItems[number]['id'], 'search'> | 'audit';
+export type View = Exclude<typeof workspaceItems[number]['id'], 'search'> | 'activity' | 'audit';
 
 export function supportsPreview(view: View) {
   return view === 'files' || view === 'explorer' || view === 'collections';

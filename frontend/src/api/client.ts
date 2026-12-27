@@ -372,6 +372,48 @@ export async function logout() {
   return request<{ ok: boolean }>('/api/session/logout', { method: 'POST' }, true);
 }
 
+export type ActivityHours = 1 | 6 | 24;
+
+export interface TrafficRate {
+  sent_bps: number;
+  received_bps: number;
+}
+
+export interface ActivityBucket {
+  file_out: number;
+  file_in: number;
+  web_out: number;
+  web_in: number;
+  observed_s: number;
+}
+
+export interface HubActivitySnapshot {
+  now: number;
+  uptime_sec: number;
+  rate: TrafficRate;
+  sent_24h: number;
+  received_24h: number;
+  hours: ActivityHours;
+  start: number;
+  buckets: ActivityBucket[];
+  history_unavailable: boolean;
+  browsers: (TrafficRate & {
+    browser: string;
+    os: string;
+    current: boolean;
+    username: string;
+    since: number;
+    tabs: number;
+    sent: number;
+    received: number;
+  })[];
+  agents: Record<string, TrafficRate>;
+}
+
+export function getHubActivity(hours: ActivityHours, signal: AbortSignal) {
+  return request<HubActivitySnapshot>(`/api/hub/activity?hours=${hours}`, { signal, cache: 'no-store' }, false, 10_000);
+}
+
 // ── Login audit ──────────────────────────────────────────────────────────────
 
 export type LoginAuditEvent =

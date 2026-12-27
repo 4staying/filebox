@@ -1482,3 +1482,38 @@ async fn switchboard_relays_only_the_requested_change_and_surfaces_agent_rejecti
     assert!(inner.pending_responses.read().await.is_empty());
     assert!(inner.agents.get("agent").unwrap().forwards.is_empty());
 }
+
+#[tokio::test]
+async fn activity_is_protected_and_groups_tabs_without_exposing_credentials() {
+    let state = AppState::new(&test_config(), false);
+    let (session, _) = state.inner.write().await.sessions.create_session("admin", false);
+    let router = create_router(state.clone());
+    let request = |auth: bool, hours: i32| {
+        let mut req = axum::http::Request::builder().uri(format!("/api/hub/activity?hours={hours}"));
+        if auth {
+            req = req.header(header::COOKIE, format!("filebox_session_{}={}", state.cookie_suffix, session.session_id))
+                .header("x-csrf-token", &session.csrf_token)
+                .header(header::USER_AGENT, "Mozilla/5.0 (iPhone) Version/18 Mobile Safari/605");
+        }
+        req.body(axum::body::Body::empty()).unwrap()
+    };
+    assert_eq!(router.clone().oneshot(request(false, 24)).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(router.clone().oneshot(request(true, 9)).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    let mut first = state.activity.tab(&session.principal_id);
+    let _other = state.activity.tab(&session.principal_id).unwrap();
+    for count in [2, 1] {
+        let response = router.clone().oneshot(request(true, 6)).await.unwrap();
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+        let body = axum::body::to_bytes(response.into_body(), 100_000).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(data["buckets"].as_array().unwrap().len(), 72);
+        assert_eq!(data["browsers"].as_array().unwrap().len(), 1);
+        assert_eq!(data["browsers"][0]["browser"], "Safari");
+        assert_eq!(data["browsers"][0]["tabs"], count);
+        assert_eq!(data["browsers"][0]["current"], true);
+        for secret in [&session.principal_id, &session.session_id, &session.csrf_token] {
+            assert!(!std::str::from_utf8(&body).unwrap().contains(secret));
+        }
+        if count == 2 { drop(first.take()); }
+    }
+}

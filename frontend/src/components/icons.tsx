@@ -278,6 +278,10 @@ export function IconRefresh({ style }: SvgProps) {
   );
 }
 
+export function IconActivity({ style }: SvgProps) {
+  return <Svg style={style}><path d="M1 8h3l2.5-6 3 12L12 8h3" /></Svg>;
+}
+
 /// Document with record lines — login audit log nav icon. Same stroke
 /// language as the other nav glyphs (outline only, currentColor).
 export function IconAudit({ style }: SvgProps) {

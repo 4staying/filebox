@@ -210,6 +210,7 @@ pub(super) async fn require_session(
         }
     };
 
+    state.activity.seen(&session, req.headers());
     req.extensions_mut().insert(AuthenticatedSession {
         id: session.session_id.clone(),
         principal_id: session.principal_id.clone(),

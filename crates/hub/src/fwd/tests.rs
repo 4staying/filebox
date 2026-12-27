@@ -445,6 +445,11 @@ async fn forwarding_recovers_browser_origin_without_forwarded_proto_or_fetch_met
 #[tokio::test]
 async fn websocket_upgrade_crosses_data_tunnel() {
     let harness = harness().await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let activity = || client.get(format!("{}/api/hub/activity", harness.hub))
+        .header(header::COOKIE, &harness.cookie).header("x-csrf-token", &harness.csrf);
+    // Associate the test login with its browser before opening the tunnel.
+    assert_eq!(activity().send().await.unwrap().status(), StatusCode::OK);
     let mut request = format!("{}/_fwd/agent/{}/socket", harness.hub.replace("http:", "ws:"), harness.port).into_client_request().unwrap();
     request.headers_mut().insert(header::COOKIE, harness.cookie.parse().unwrap());
     request.headers_mut().insert(header::ORIGIN, harness.hub.parse().unwrap());
@@ -454,6 +459,11 @@ async fn websocket_upgrade_crosses_data_tunnel() {
     socket.send(tokio_tungstenite::tungstenite::Message::Text("echo me".into())).await.unwrap();
     let message = tokio::time::timeout(Duration::from_secs(5), socket.next()).await.unwrap().unwrap().unwrap();
     assert_eq!(message.into_text().unwrap(), "echo me");
+    // The upgraded connection is still open. Count the WebSocket stream,
+    // including frame headers, without waiting for EOF.
+    let stats: serde_json::Value = activity().send().await.unwrap().json().await.unwrap();
+    assert!(stats["browsers"][0]["sent"].as_u64().unwrap() >= 7);
+    assert!(stats["browsers"][0]["received"].as_u64().unwrap() >= 7);
 }
 
 #[tokio::test]
