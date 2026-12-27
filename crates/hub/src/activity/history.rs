@@ -291,6 +291,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn file_streams_progress_while_sqlite_is_blocked() {
+        use super::super::{now_sec, Activity};
+        use axum::{body::Body, response::Response};
+        use http_body_util::BodyExt;
+        use std::time::Instant;
+
+        // EXCLUSIVE blocks the initial restore. IMMEDIATE allows the restore
+        // but prevents the worker from writing its first snapshot.
+        for (lock, restored) in [("BEGIN EXCLUSIVE", 0), ("BEGIN IMMEDIATE", 8192)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("activity.sqlite");
+            let db = open(&path).unwrap();
+            let now = now_sec();
+            db.execute("INSERT INTO traffic_minute VALUES (?1, 8192, 0, 0, 0, 60)", [now / 60 - 1]).unwrap();
+            db.execute_batch(lock).unwrap();
+            let activity = Activity::default();
+            activity.history.lock().unwrap().record(now / 60, Minute::default());
+            let (wake, finished) = writer(path, activity.history.clone());
+            // With a one-slot queue, the third send completes once the first
+            // attempt has failed and the worker has taken the retry.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                for _ in 0..3 { wake.send(()).await.unwrap(); }
+            }).await.unwrap();
+            assert!(activity.history.lock().unwrap().unavailable);
+
+            let meter = activity.meter("login", "agent");
+            let chunk = axum::body::Bytes::from(vec![42; 512 * 1024]);
+            let body = || Body::from_stream(futures_util::stream::iter(
+                vec![Ok::<_, std::convert::Infallible>(chunk.clone()); 16],
+            ));
+            let mut download = meter.clone().file_response(Response::new(body())).into_body();
+            let mut upload = meter.upload(body());
+            for _ in 0..16 {
+                for stream in [&mut download, &mut upload] {
+                    let frame = stream.frame().await.unwrap().unwrap();
+                    assert_eq!(frame.data_ref().unwrap().len(), chunk.len());
+                }
+            }
+            activity.sample(now, now + 1, Instant::now());
+            let bytes = 16 * chunk.len() as u64;
+            let live = activity.history.lock().unwrap().snapshot(now / 60, 1).0;
+            assert_eq!((live.file_out, live.file_in), (restored + bytes, bytes));
+            assert_eq!(wake.capacity(), 0, "streams waited for the SQLite retry");
+
+            db.execute_batch("ROLLBACK").unwrap();
+            drop(wake);
+            tokio::time::timeout(Duration::from_secs(5), finished).await.unwrap().unwrap();
+            let saved: (u64, u64) = db.query_row("SELECT sum(file_out), sum(file_in) FROM traffic_minute",
+                [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            assert_eq!(saved, (8192 + bytes, bytes));
+        }
+    }
+
+    #[tokio::test]
     async fn writer_recovers_and_flushes_buffered_minutes_on_close() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing").join("activity.sqlite");
