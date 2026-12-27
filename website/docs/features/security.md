@@ -1,6 +1,6 @@
 # Security & sensitive files
 
-filebox’s default posture: **read-only browse, path jail, sensitive files denied**. Transfer writes only to a dedicated scratch folder; Ports forwards only Agent-local loopback services explicitly allowlisted on the Agent.
+Filebox keeps browsing read-only, confines paths to configured roots and denies access to sensitive files by default. Transfer writes only to a dedicated scratch folder. Web forwarding and Switchboard both run on loopback addresses.
 
 ![Sidebar capability entries](/screenshots/00-sidebar-overview.png)
 
@@ -11,7 +11,8 @@ Browse paths have no write / delete / rename / arbitrary exec messages.
 | Exception | Scope | Protections |
 |-----------|-------|-------------|
 | **Transfer** | Agent scratch directory only | Quotas, no overwrite, not a normal root |
-| **Ports** | Agent-local loopback (`127.0.0.1` / `::1`) web apps | Agent-local `trusted_ports` allowlist (deny-all by default); kill switch `FILEBOX_AGENT_PORT_FORWARD=off` |
+| **Web forwarding** | Agent-local loopback (`127.0.0.1` / `::1`) web apps | The Agent checks `trusted_ports` locally. Empty denies all Web ports. `FILEBOX_AGENT_PORT_FORWARD=off` disables Web forwarding. |
+| **Switchboard** | Local connections on the Agent only | The Agent excludes all Web-authorized ports from both ends, even when Web forwarding is off. The Hub carries settings and status only. |
 
 ## Sensitive files denied by default (excerpt)
 

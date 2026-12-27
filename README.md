@@ -117,7 +117,7 @@ on its own, with no duplicate entries and no lost configuration.
 
 - Browsing is read-only. Transfer writes only to its dedicated scratch folder.
   Web forwarding requires an Agent-local `trusted_ports` entry (deny-all by default).
-  Switchboard outlets must stay outside this list and all saved Web forwards.
+  The Agent excludes every Web-authorized port from both ends of Switchboard routes.
 - Per-user logins; a separate token authenticates each machine
 - Sensitive files (credentials, private keys, shell history, `.env`, and
   more) are denied by default, even inside allowed folders
@@ -284,8 +284,8 @@ Most users never need this — see [`docs/`](docs/) for development details.
 | `name` | `FILEBOX_AGENT_NAME` | Name shown in the sidebar | `default-agent` |
 | `data_dir` | `FILEBOX_AGENT_DATA_DIR` | Where the agent keeps its state | system data dir + `filebox` |
 | — | `FILEBOX_AGENT_CONFIG` | Agent TOML file to load; environment values override TOML | `./agent.toml` |
-| `port_forward` | `FILEBOX_AGENT_PORT_FORWARD` | Controls Web forwarding and Switchboard. TOML `false` disables both. Environment values `off`, `false`, or `0` (case-insensitive) disable both. Other values enable them. Restart after changing. | `true` |
-| `trusted_ports` | `FILEBOX_AGENT_TRUSTED_PORTS` | Agent-local string: comma-separated ports / inclusive ranges, e.g. `"3080,8888,9000-9010"`. Empty/unset denies all; case-insensitive `"all"` is allowed but not recommended. Environment overrides TOML; restart after changing | empty (deny all) |
+| `port_forward` | `FILEBOX_AGENT_PORT_FORWARD` | Controls Web forwarding only. TOML `false` or environment values `off`, `false`, or `0` (case-insensitive) disable it. Other environment values enable it. Restart after changing. | `true` |
+| `trusted_ports` | `FILEBOX_AGENT_TRUSTED_PORTS` | Comma-separated Web ports and inclusive ranges, e.g. `"3080,8888,9000-9010"`. Empty or unset denies Web forwarding for every port. `all` and lists covering every port prevent Agent startup. Environment overrides TOML. Restart after changing. | empty (deny all) |
 | — | `FILEBOX_AGENT_SOFFICE` | Path to `soffice` (enables Office preview) | unset |
 | — | `FILEBOX_AGENT_SOFFICE_DIR` | Directory containing `soffice` | unset |
 
@@ -409,12 +409,16 @@ add a port and label, and click **Open** to reach it at `/_fwd/<agent>/<port>/`.
 
 Reserve a port on the selected Agent or leave **Fixed port** blank for automatic
 selection. For example, use `127.0.0.1:12480` in a script on that machine and
-switch its target from `3000` to `5173`. Both targets can be outside
-`trusted_ports`. With `trusted_ports = "all"` there is no eligible outlet.
+switch its target from `3000` to `5173`. The fixed port and both targets must
+be outside the Agent’s `trusted_ports`, even with Web forwarding disabled.
+The Agent checks this locally. Saved Web forwards have no effect on the check.
+An empty Web allowlist leaves Switchboard available.
 Use **Add outlet** for more addresses, or **Edit port** to change an existing
 address while keeping its target. If the new port is busy, the old one stays live.
 **Disconnect** keeps the port reserved. **Release** closes its sessions and frees
-the port. The Agent restores its wiring from `<data_dir>/switchboard.json`.
+the port. The Agent saves wiring in `<data_dir>/agent_state.json` and checks
+both endpoints again before restoring a route. A missing wiring section starts
+empty. Update the Agent to enforce these checks and reload the updated Hub UI.
 
 ### Monitor the Hub
 

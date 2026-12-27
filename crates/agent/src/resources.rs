@@ -1,4 +1,8 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+
+use serde_json::value::RawValue;
+use tokio::sync::{Mutex, oneshot, OwnedSemaphorePermit};
 
 use filebox_protocol::resources::{
     validate_collection_item_path, validate_collection_name, validate_pinned_path, CollectionConfig,
@@ -11,6 +15,16 @@ pub struct ResourceManager {
     pub config: PersistedConfig,
     pub trusted_ports: crate::trusted_ports::TrustedPorts,
     data_dir: PathBuf,
+    pending: Option<(Arc<Mutex<PendingSave>>, tokio::time::Instant)>,
+    #[cfg(test)]
+    pub(crate) before_replace: Option<Box<dyn FnOnce() + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) at_rename: Option<Box<dyn FnOnce() + Send + Sync>>,
+}
+
+struct PendingSave {
+    done: Option<oneshot::Sender<Result<(), String>>>,
+    saved: Option<Box<RawValue>>,
 }
 
 #[cfg(test)]
@@ -122,18 +136,106 @@ impl ResourceManager {
         for forward in &mut forwards {
             forward.trusted = false;
         }
-        let previous = self.config.clone();
-        self.config.forwards_revision = revision;
-        self.config.forwards = forwards;
-        if let Err(error) = self.config.save_fallible(&self.data_dir) {
-            self.config = previous;
-            return Err(format!("Failed to persist forwards: {error}"));
-        }
+        let mut next = self.config.clone();
+        next.forwards_revision = revision;
+        next.forwards = forwards;
+        self.persist(next, "forwards")?;
         Ok(revision)
     }
     pub fn new(data_dir: PathBuf) -> Self {
         let config = PersistedConfig::load_or_create(&data_dir);
-        Self { config, data_dir, trusted_ports: Default::default() }
+        Self {
+            config, data_dir, trusted_ports: Default::default(), pending: None,
+            #[cfg(test)] before_replace: None,
+            #[cfg(test)] at_rename: None,
+        }
+    }
+
+    fn persist(&mut self, next: PersistedConfig, resource: &str) -> Result<(), String> {
+        if self.pending.is_some() {
+            return Err("Agent settings are busy. Retry the change.".into());
+        }
+        next.save_update(&self.data_dir, Some(&self.config), #[cfg(test)] None,
+            |source, target| std::fs::rename(source, target))
+            .map_err(|error| {
+                tracing::error!(%error, resource, "Failed to persist Agent state");
+                format!("Failed to persist {resource}. Check the Agent log.")
+            })?;
+        self.config = next;
+        Ok(())
+    }
+
+    pub(crate) fn has_pending_save(&self) -> bool { self.pending.is_some() }
+
+    // Supersede uncommitted wiring. A rename already in the kernel cannot be
+    // cancelled. Give a normal rename a brief chance to settle, then reject
+    // conflicting writes through the existing resource handlers.
+    pub(crate) async fn finish_save(&mut self) {
+        if let Some((pending, until)) = &self.pending {
+            // One shared budget per save, even for a burst of settings changes.
+            let Ok(mut save) = tokio::time::timeout_at(*until, pending.lock()).await else { return; };
+            if let Some(done) = save.done.take() {
+                let _ = done.send(Err("Agent settings changed. Retry the wiring update.".into()));
+            }
+            if let Some(value) = save.saved.take() {
+                self.config.switchboard = Some(value);
+            }
+        }
+        self.pending = None;
+    }
+
+    pub(crate) fn save_wiring(
+        &mut self, change: crate::switchboard::WiringChange,
+        flag: Arc<AtomicBool>, deadline: tokio::time::Instant,
+        permit: OwnedSemaphorePermit,
+        cancel: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let previous = self.config.clone();
+        let dir = self.data_dir.clone();
+        let pending = Arc::new(Mutex::new(PendingSave {
+            done: Some(change.done), saved: None,
+        }));
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
+        self.pending = Some((pending.clone(), until));
+        let writer = pending.clone();
+        #[cfg(test)]
+        let (before_replace, at_rename) = (self.before_replace.take(), self.at_rename.take());
+        let worker = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let cancelled = || flag.load(Ordering::Acquire) || tokio::time::Instant::now() >= deadline;
+            if cancelled() { return Err(std::io::ErrorKind::Interrupted.into()); }
+            let mut snapshot = previous.clone();
+            snapshot.switchboard = Some(change.value);
+            snapshot.save_update(&dir, Some(&previous), #[cfg(test)] before_replace, |source, target| {
+                let mut save = writer.try_lock().map_err(|_| std::io::ErrorKind::Interrupted)?;
+                if save.done.is_none() || cancelled() {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                #[cfg(test)]
+                if let Some(pause) = at_rename { pause(); }
+                std::fs::rename(source, target)?;
+                save.saved = snapshot.switchboard.clone();
+                if let Some(done) = save.done.take() { let _ = done.send(Ok(())); }
+                Ok(())
+            })
+        });
+        async move {
+            let error = tokio::select! {
+                _ = cancel => "Wiring update cancelled.",
+                _ = tokio::time::sleep_until(deadline) => "Saving wiring timed out. Try again.",
+                result = worker => match result {
+                    Ok(Ok(())) => return,
+                    Ok(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => "Wiring update cancelled.",
+                    failure => {
+                        tracing::error!(?failure, "Failed to persist Agent state");
+                        "Cannot save Agent state."
+                    }
+                }
+            };
+            if let Some(done) = pending.lock().await.done.take() {
+                let _ = done.send(Err(error.into()));
+            }
+        }
     }
 
     pub fn reported_forwards(&self) -> Vec<filebox_protocol::forwards::ForwardConfig> {
@@ -186,9 +288,10 @@ impl ResourceManager {
         }
 
         // All valid — apply atomically
-        self.config.resource_revision = desired_revision;
-        self.config.roots = roots;
-        self.config.save(&self.data_dir);
+        let mut next = self.config.clone();
+        next.resource_revision = desired_revision;
+        next.roots = roots;
+        self.persist(next, "resources")?;
 
         tracing::info!(
             "Applied resources: rev={}, {} roots",
@@ -248,9 +351,10 @@ impl ResourceManager {
             }
         }
 
-        self.config.collections_revision = desired_revision;
-        self.config.collections = collections;
-        self.config.save(&self.data_dir);
+        let mut next = self.config.clone();
+        next.collections_revision = desired_revision;
+        next.collections = collections;
+        self.persist(next, "collections")?;
 
         tracing::info!(
             "Applied collections: rev={}, {} collections",

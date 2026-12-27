@@ -1,6 +1,6 @@
 # 安全与敏感文件
 
-filebox 的默认姿态是：**浏览只读、路径牢笼、敏感文件拒绝**。Transfer 仅写入专用临时目录；Ports 仅转发在 Agent 本地显式放行的回环 Web 服务。
+Filebox 的浏览操作只读，路径限定在已配置的目录内，默认拒绝读取敏感文件。Transfer 只写入专用临时目录。Web 转发和本机接线板都限定在 Agent 的回环地址上。
 
 ![侧栏能力入口](/screenshots/00-sidebar-overview.png)
 
@@ -11,7 +11,8 @@ filebox 的默认姿态是：**浏览只读、路径牢笼、敏感文件拒绝*
 | 例外 | 作用域 | 防护 |
 |------|--------|------|
 | **Transfer** | 仅 Agent 专用 scratch 目录 | 配额、禁覆盖、不作为普通 root |
-| **Ports** | 仅 Agent 本机回环（`127.0.0.1` / `::1`）Web 应用 | Agent 本地 `trusted_ports` 白名单（默认全拒绝）；可用 `FILEBOX_AGENT_PORT_FORWARD=off` 彻底关闭 |
+| **Web 转发** | Agent 回环地址（`127.0.0.1` / `::1`）上的 Web 应用 | Agent 在本机校验 `trusted_ports`。默认不授权任何 Web 端口。`FILEBOX_AGENT_PORT_FORWARD=off` 只关闭 Web 转发。 |
+| **Switchboard 接线板** | 仅 Agent 本机的回环连接 | Agent 禁止获准 Web 转发的端口用作出口或目标，关闭 Web 转发后仍校验。Hub 只传递设置和状态。 |
 
 ## 敏感文件默认拒绝（节选）
 

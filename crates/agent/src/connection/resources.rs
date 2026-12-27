@@ -121,3 +121,60 @@ impl ConnectionSession<'_> {
         Ok(())
     }
 }
+
+use crate::switchboard::WiringChange;
+
+// Register before queueing the edit, so Cancel and session shutdown also
+// cover a request waiting for its turn in the socket worker.
+pub(super) struct WiringRequest {
+    id: String,
+    map: FsCancellationMap,
+    token: Arc<FsCancellation>,
+    deadline: tokio::time::Instant,
+}
+
+impl Drop for WiringRequest {
+    fn drop(&mut self) {
+        remove_fs_cancellation(&self.map, &self.id, &self.token);
+    }
+}
+
+impl ConnectionSession<'_> {
+    pub(super) fn wiring_writer(&mut self, id: String) -> mpsc::Sender<WiringChange> {
+        let (tx, mut rx) = mpsc::channel(1);
+        let token = FsCancellation::new();
+        let map = self.fs_cancellations.clone();
+        if let Ok(mut entries) = map.lock() {
+            if let Some(previous) = entries.insert(id.clone(), token.clone()) {
+                previous.cancel();
+            }
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let request = WiringRequest { id, map, token, deadline };
+        let session = self.wiring_tx.clone();
+        self.tasks.spawn(async move {
+            if let Some(change) = rx.recv().await {
+                let _ = session.send((request, change)).await;
+            }
+        });
+        tx
+    }
+
+    pub(super) fn save_wiring(&mut self, request: WiringRequest, change: WiringChange) {
+        let Ok(permit) = self.runtime.wiring_workers.clone().try_acquire_owned() else {
+            let _ = change.done.send(Err("Switchboard busy. Try again.".into()));
+            return;
+        };
+        let token = request.token.clone();
+        let save = self.runtime.resource_mgr.save_wiring(
+            change, token.cancelled.clone(), request.deadline, permit,
+            async move { token.notify.notified().await },
+        );
+        // The existing session cancellation map signals disconnect. Keep
+        // the completion alive until the socket owner has been notified.
+        tokio::spawn(async move {
+            save.await;
+            drop(request);
+        });
+    }
+}

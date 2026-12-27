@@ -20,24 +20,26 @@ type Controls = {
   mobile: boolean;
 };
 
-export function Switchboard({ agent }: { agent: AgentInfo }) {
+type LocalAgent = Pick<AgentInfo, 'id' | 'name' | 'status'>;
+
+export function Switchboard({ agent }: { agent: LocalAgent }) {
   if (agent.status === 'offline') {
     return <div role="status" style={s.note}>Agent offline. Reconnect to view and change local routes.</div>;
   }
   return <OnlineBoard agent={agent} />;
 }
 
-function OnlineBoard({ agent }: { agent: AgentInfo }) {
+function OnlineBoard({ agent }: { agent: LocalAgent }) {
   const { data, busy, error, pollError, setError, change } = useSwitchboard(agent.id);
   const mobile = useIsMobile();
   const [adding, setAdding] = useState(false);
   const [errorPort, setErrorPort] = useState<number>();
   const [recent, setRecent] = useState<number[]>([]);
   const outlets = data?.board.outlets ?? [];
-  const choices = new Map<number, string>();
-  for (const port of recent) choices.set(port, '');
-  for (const outlet of outlets) if (outlet.target) choices.set(outlet.target, '');
-  for (const app of agent.forwards ?? []) choices.set(app.port, app.name);
+  const choices = new Set(recent);
+  for (const outlet of outlets) {
+    if (outlet.target && !outlet.listen_error) choices.add(outlet.target);
+  }
   for (const outlet of outlets) choices.delete(outlet.port);
   const shortcuts = [...choices].slice(0, 7);
 
@@ -48,7 +50,8 @@ function OnlineBoard({ agent }: { agent: AgentInfo }) {
 
   async function apply(action: SwitchboardAction) {
     setErrorPort(action.kind === 'reserve' ? undefined : action.port);
-    const before = outlets.find(o => o.port === action.port)?.target;
+    const previous = outlets.find(o => o.port === action.port);
+    const before = previous?.listen_error ? undefined : previous?.target;
     const ok = await change(action);
     if (ok && action.kind !== 'check') {
       const ports = ['target' in action && action.target, before].filter((p): p is number => !!p);
@@ -78,13 +81,13 @@ function OnlineBoard({ agent }: { agent: AgentInfo }) {
         </div>
         {!outlets.some(o => o.port === errorPort) && notice}
         {(outlets.length === 0 || adding) && (
-          <ReserveForm {...controls} agent={agent} />
+          <ReserveForm {...controls} />
         )}
         {outlets.map(outlet => (
           <Outlet key={outlet.port} {...controls} outlet={outlet}
             warn={message => warn(message, outlet.port)}
             notice={errorPort === outlet.port ? notice : null}
-            choices={shortcuts.filter(([port]) => port !== outlet.target).slice(0, 6)}
+            choices={shortcuts.filter(port => port !== outlet.target).slice(0, 6)}
             rate={data.rates.get(outlet.port)} />
         ))}
         <div style={s.note}>
@@ -97,7 +100,7 @@ function OnlineBoard({ agent }: { agent: AgentInfo }) {
   );
 }
 
-function ReserveForm({ apply, agent, busy, warn, outlets, mobile }: Controls & { agent: AgentInfo }) {
+function ReserveForm({ apply, busy, warn, outlets, mobile }: Controls) {
   const [port, setPort] = useState('');
   const [target, setTarget] = useState('');
   function reserve(event: FormEvent) {
@@ -105,7 +108,6 @@ function ReserveForm({ apply, agent, busy, warn, outlets, mobile }: Controls & {
     const fixed = portNumber(port);
     const service = portNumber(target);
     if ((port && !fixed) || (target && !service)) return warn('Enter a port from 1 to 65535 or leave the field blank.');
-    if (fixed && agent.forwards?.some(f => f.port === fixed)) return warn('This port is already listed under Web forwarding.');
     if (fixed && (fixed === service || outlets.some(o => o.port === fixed || o.target === fixed))) {
       return warn('Choose a fixed port outside the current outlets and targets.');
     }
@@ -128,8 +130,7 @@ function ReserveForm({ apply, agent, busy, warn, outlets, mobile }: Controls & {
         </button>
       </div>
       <p style={{ ...s.hint, margin: '10px 0 0' }}>
-        Leave the fixed port blank to pick a free port automatically. Outlets must be outside the Agent’s
-        {' '}<code>trusted_ports</code> and saved Web forwards. Any local service can be a target.
+        Leave the fixed port blank to pick a free port automatically. The Agent checks both ports locally.
       </p>
     </form>
   );
@@ -139,7 +140,7 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
   outlet: OutletStatus;
   notice: React.ReactNode;
   rate?: { up: number; down: number };
-  choices: [number, string][];
+  choices: number[];
 }) {
   const { port, target, reachable, listen_error: listenError } = outlet;
   const [input, setInput] = useState('');
@@ -255,10 +256,10 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
               {pending === 'connect' ? 'Connecting…' : target ? 'Switch' : 'Connect'}
             </button>
             {choices.length > 0 && <div style={{ ...s.row, gap: 6 }}>
-              {choices.map(([choice, name]) => (
+              {choices.map(choice => (
                 <button key={choice} type="button" disabled={!!busy} style={s.quick}
                   title={`Route ${port} to ${choice}`} onClick={() => void connect(choice)}>
-                  {name && <span style={s.truncate}>{name}</span>}<span>{choice}</span>
+                  {choice}
                 </button>
               ))}
             </div>}
@@ -297,7 +298,6 @@ const s = {
   button,
   primary: { ...button, background: c.accent, color: c.onAccent, border: 0 },
   quick: { ...button, background: c.bgSubtle, height: toolbarHeight, fontSize: 12, padding: '0 7px', fontVariantNumeric: 'tabular-nums' },
-  truncate: { maxWidth: 98, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
   flat: { ...button, padding: 0, height: toolbarHeight, fontSize: 12, background: 'transparent', border: 0, gap: 3 },
   note: { fontSize: 12.5, color: c.textSecondary, lineHeight: 1.6, overflowWrap: 'anywhere' },
   warning: { fontSize: 12.5, color: c.text, lineHeight: 1.5, background: c.warningBg, borderRadius: radius.md, padding: '9px 12px' },

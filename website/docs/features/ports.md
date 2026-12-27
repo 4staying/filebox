@@ -21,7 +21,7 @@ Web port forwarding **denies all ports by default**. Before you can add or open 
   export FILEBOX_AGENT_TRUSTED_PORTS="3080,8888,9000-9010"
   ```
 
-Restart the Agent after changing this setting. Syntax accepts comma-separated decimal ports (`1`–`65535`) and inclusive ascending ranges. Case-insensitive `"all"` is allowed (with a startup warning) but **not recommended**.
+Restart the Agent after changing this setting. Use comma-separated decimal ports (`1`–`65535`) and inclusive ascending ranges. The Agent rejects `all` and any combination that covers all ports at startup.
 
 - The policy stays **Agent-local** and is never sent to the Hub.
 - Existing forwards that are no longer in `trusted_ports` remain saved in `agent_state.json`, show **Not trusted by agent**, cannot be opened, and return `403`.
@@ -80,7 +80,7 @@ The Hub presents loopback `Host` / `Origin` / `Referer` headers to the local ser
 
 ## Switchboard
 
-Select an online Agent and open **Ports → Switchboard**. Update both the Hub and Agent if the tab is missing. The Agent's `port_forward = false` setting also disables Switchboard.
+Select an online Agent and open **Ports → Switchboard**. With `port_forward = false`, **Ports** opens Switchboard directly. Update the Agent for local enforcement and reload the updated Hub UI.
 
 1. Enter a **Fixed port** or leave it blank for automatic selection. Optionally enter a **Target port** and click **Reserve outlet**. Use **Add outlet** to create more addresses.
 2. Use the copied address, for example `127.0.0.1:12480`, in a client on that Agent. Enter a new target port or pick a shortcut to switch services. Multiple outlets can use the same service.
@@ -89,6 +89,8 @@ Select an online Agent and open **Ports → Switchboard**. Update both the Hub a
 
 To change an existing address, click **Edit port** next to **Fixed outlet**, enter the new port and click **Save**. Existing sessions keep running. New clients should use the new address. If the new port is unavailable or the change cannot be saved, the original address keeps working.
 
-An outlet must be outside the entire `trusted_ports` policy and every saved Web forward. For example, with `trusted_ports = "8888,9000-9010"`, port `9005` is ineligible even if you have never added that forward. With `"all"`, no outlet is available. Targets can be any local service, including those outside the allowlist. Outlets cannot target themselves or each other.
+Both the fixed port and the target must be outside `trusted_ports`, even when Web forwarding is off. With `trusted_ports = "8888,9000-9010"`, port `9005` is excluded at both ends. An empty list leaves Switchboard available. The Agent keeps the allowlist local. Saved Web entries neither supply shortcuts nor reserve ports after authorization is withdrawn. Outlets cannot target themselves or each other.
 
-The Agent listens on `127.0.0.1` and connects to `127.0.0.1` with fallback to `::1`. Local clients on the same machine can use these addresses. The Hub carries settings and status only. Routing continues through logout and Hub outages. On restart the Agent rechecks saved outlets in `<data_dir>/switchboard.json` and retries busy ports at their original addresses.
+The Agent listens on `127.0.0.1` and connects to `127.0.0.1` with fallback to `::1`. Local clients on the same machine can use these addresses. The Hub carries settings and status only. Routing continues through logout and Hub outages.
+
+The Agent saves wiring in `<data_dir>/agent_state.json`. If the section is absent, Switchboard starts empty. Restarting rechecks both ends before listening and retries busy ports at their original addresses. A conflict leaves that route inactive. Edit the fixed port if only that port conflicts. If the target conflicts, release the outlet and recreate it with an eligible target. Other valid routes keep working.

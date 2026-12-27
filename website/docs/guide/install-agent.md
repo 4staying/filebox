@@ -71,7 +71,7 @@ After disconnects the Agent reconnects indefinitely; `agent_id` persists in the 
 |------------|---------------|
 | Office preview | Install LibreOffice and set `FILEBOX_AGENT_SOFFICE` — see [Office preview](/ops/office) |
 | Transfer | Capability `temp_upload` (on by default in current releases); writes only to a dedicated scratch dir |
-| Ports | Set Agent `trusted_ports` / `FILEBOX_AGENT_TRUSTED_PORTS` (denies all by default; `all` is not recommended). Disable entirely with `FILEBOX_AGENT_PORT_FORWARD=off` — see [Ports](/features/ports) |
+| Ports | Configure Web ports in `trusted_ports` or `FILEBOX_AGENT_TRUSTED_PORTS`. The default allows none. Full access prevents startup. `FILEBOX_AGENT_PORT_FORWARD=off` disables Web forwarding only. See [Ports](/features/ports). |
 
 With Office enabled, Settings shows the Office preview toggle.
 

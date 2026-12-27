@@ -31,6 +31,8 @@ pub(super) struct ConnectionSession<'a> {
     assigned_agent_id: String,
     writer: ConnectionWriter,
     control_tx: mpsc::Sender<Message>,
+    wiring_tx: mpsc::Sender<(resources::WiringRequest, crate::switchboard::WiringChange)>,
+    wiring_rx: mpsc::Receiver<(resources::WiringRequest, crate::switchboard::WiringChange)>,
     search_tx: mpsc::Sender<AgentMessage>,
     office_tx: mpsc::Sender<AgentMessage>,
     stats_tx: mpsc::Sender<AgentMessage>,
@@ -60,6 +62,7 @@ impl<'a> ConnectionSession<'a> {
         let (temp_tx, temp_rx) = mpsc::channel(16);
         let (dir_tx, dir_rx) = mpsc::channel(32);
         let (control_tx, control_rx) = mpsc::channel(CONTROL_QUEUE_CAPACITY);
+        let (wiring_tx, wiring_rx) = mpsc::channel(1);
         let writer = ConnectionWriter(tokio::spawn(run_connection_writer_with_framed(
             write,
             control_rx,
@@ -71,6 +74,7 @@ impl<'a> ConnectionSession<'a> {
         ));
         Self {
             runtime, assigned_agent_id, writer, control_tx, search_tx, office_tx,
+            wiring_tx, wiring_rx,
             stats_tx, fs_tx, temp_tx, dir_tx,
             fs_admission: Arc::new(Semaphore::new(FS_MAX_INFLIGHT)),
             tunnel_admission: Arc::new(Semaphore::new(256)),
@@ -108,6 +112,10 @@ impl<'a> ConnectionSession<'a> {
                 Some(result) = self.tasks.join_next(), if !self.tasks.is_empty() => {
                     if let Err(error) = result { tracing::warn!("Agent worker task ended unexpectedly: {}", error); }
                 }
+                Some((request, change)) = self.wiring_rx.recv() => {
+                    self.runtime.resource_mgr.finish_save().await;
+                    self.save_wiring(request, change);
+                }
                 _ = tokio::time::sleep_until(last_message + NO_MESSAGE_TIMEOUT) => {
                     tracing::warn!("No message from hub in {}s, reconnecting", NO_MESSAGE_TIMEOUT.as_secs());
                     return DisconnectReason::InboundTimeout;
@@ -121,6 +129,20 @@ impl<'a> ConnectionSession<'a> {
                             return DisconnectReason::ReadFailed;
                         }
                         Some(Ok(Message::Text(text))) => match serde_json::from_str::<HubMessage>(&text) {
+                            // Preserve wire order. Only an overlapping mutation
+                            // needs to settle an outstanding save first.
+                            Ok(message @ (HubMessage::ResourcesSetDesired { .. }
+                                | HubMessage::CollectionsSetDesired { .. } | HubMessage::ForwardsSetDesired { .. }))
+                                if self.runtime.resource_mgr.has_pending_save() => {
+                                let finish = self.runtime.resource_mgr.finish_save();
+                                tokio::select! {
+                                    _ = finish => {}
+                                    _ = &mut self.writer.0 => return DisconnectReason::WriterStopped,
+                                    _ = tokio::time::sleep_until(last_message + NO_MESSAGE_TIMEOUT) =>
+                                        return DisconnectReason::InboundTimeout,
+                                }
+                                if let Err(reason) = self.dispatch(message) { return reason; }
+                            }
                             Ok(message) => if let Err(reason) = self.dispatch(message) { return reason; },
                             Err(error) => tracing::debug!("Failed to parse hub message: {}", error),
                         },
@@ -147,19 +169,17 @@ impl<'a> ConnectionSession<'a> {
         self.temp_writers.retain(|_, writer| writer.is_active());
         match message {
             HubMessage::SwitchboardRequest { req_id, update } => {
-                let error = if let Some(board) = &self.runtime.switchboard {
-                    if let (Ok(slot), Ok(reply)) = (board.try_reserve(), self.stats_tx.clone().try_reserve_owned()) {
-                        slot.send(crate::switchboard::Request {
-                            req_id, update, reply,
-                            forwards: self.runtime.resource_mgr.config.forwards.iter().map(|f| f.port).collect(),
-                        });
-                        return Ok(());
-                    }
-                    "Switchboard busy. Try again."
-                } else {
-                    "Switchboard disabled on this Agent."
+                if let (Ok(slot), Ok(reply)) = (self.runtime.switchboard.clone().try_reserve_owned(), self.stats_tx.clone().try_reserve_owned()) {
+                    let changes = if update.is_some() { self.wiring_writer(req_id.clone()) }
+                        else { mpsc::channel(1).0 };
+                    slot.send(crate::switchboard::Request {
+                        req_id, update, reply, changes,
+                    });
+                    return Ok(());
+                }
+                let response = AgentMessage::SwitchboardResponse {
+                    req_id, board: None, error: Some("Switchboard busy. Try again.".into()),
                 };
-                let response = AgentMessage::SwitchboardResponse { req_id, board: None, error: Some(error.into()) };
                 if queue_agent_message(&self.control_tx, &response) { Ok(()) }
                 else { Err(DisconnectReason::ControlQueueClosed) }
             }

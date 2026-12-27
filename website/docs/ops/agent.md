@@ -19,7 +19,7 @@ Install an Agent on every host you want to browse; it dials out to the Hub. Inst
 | `FILEBOX_AGENT_NAME` | Sidebar display name |
 | `FILEBOX_AGENT_DATA_DIR` | State directory |
 | `FILEBOX_AGENT_TRUSTED_PORTS` | Agent-local trusted Web ports; overrides TOML `trusted_ports`, including an empty override (deny all); restart to apply |
-| `FILEBOX_AGENT_PORT_FORWARD` | Set `off` / `false` / `0` to disable Web forwarding and Switchboard. Restart to apply. |
+| `FILEBOX_AGENT_PORT_FORWARD` | Set `off` / `false` / `0` to disable Web forwarding. Switchboard remains available. Restart to apply. |
 | `FILEBOX_ALLOW_INSECURE_HUB` | Allow plaintext Hub (dev only) |
 | `FILEBOX_AGENT_SOFFICE` / `_DIR` | LibreOffice (optional) |
 | `FILEBOX_AGENT_STATS_TTL_SECS` | sysinfo cache TTL (default 60) |
@@ -35,7 +35,9 @@ Web forwarding denies all ports by default. On the Agent machine, add a string t
 trusted_ports = "3080,8888,9000-9010"
 ```
 
-Or set `FILEBOX_AGENT_TRUSTED_PORTS="3080,8888,9000-9010"`. The environment overrides TOML, including an empty value. Restart the Agent after changes. Syntax is comma-separated decimal ports (1–65535) or inclusive ascending ranges; whitespace is accepted. Empty/unset denies all. Malformed values prevent startup. Case-insensitive `"all"` permits every loopback port, logs a warning, and is **not recommended**; prefer an explicit list. TOML arrays are not supported.
+Or set `FILEBOX_AGENT_TRUSTED_PORTS="3080,8888,9000-9010"`. The environment overrides TOML, including an empty value. Restart the Agent after changes. Use comma-separated decimal ports (1–65535) or inclusive ascending ranges. Whitespace is accepted. TOML arrays are unsupported. An empty or absent value authorizes no Web ports.
+
+**Before upgrading**, replace `all` and any combination covering ports 1–65535 with the ports you need. The Agent rejects full coverage and malformed values at startup, before connecting to the Hub.
 
 The policy stays Agent-local and is never advertised to the Hub. The Agent rejects untrusted desired forwards without replacing the saved list and refuses untrusted tunnel opens. Already-saved forwards remain in `agent_state.json`; Ports marks them **Not trusted by agent**, disables Open, and displays Agent rejection messages. The proxy returns 403 for untrusted forwards. Only each configured forward's trust flag is reported, not the allowed ports. Upgrade Agent and Hub together: legacy Agents cannot enforce this setting, and a missing trust flag is treated as untrusted by current Hubs.
 
