@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { c, radius, shadow, font } from '../theme';
+import { c, compactText, radius, shadow, font } from '../theme';
+import { TextInput } from './TextInput';
 import { IconBrandMark, IconCheck, IconRefresh } from './icons';
 import { useIsMobile } from '../state/useIsMobile';
 import { getPowChallenge, type ApiError } from '../api/client';
@@ -181,10 +182,12 @@ export function Login({ onLogin, onInstallApp }: Props) {
             </div>
           </header>
 
-          <div style={styles.fields}>
+          <div style={isMobile ? { ...styles.fields, gap: 12 } : styles.fields}>
             <div style={styles.field}>
               <label htmlFor="fb-username" style={styles.label}>Username</label>
-              <input
+              <TextInput compact={isMobile}
+                frameStyle={styles.inputMobile}
+                invalid={!!error}
                 id="fb-username"
                 type="text"
                 value={username}
@@ -193,7 +196,6 @@ export function Login({ onLogin, onInstallApp }: Props) {
                 onBlur={() => setFocused(null)}
                 style={{
                   ...styles.input,
-                  ...(isMobile ? styles.inputMobile : null),
                   ...(focused === 'user' ? styles.inputFocus : null),
                   ...(error ? styles.inputError : null),
                 }}
@@ -208,7 +210,10 @@ export function Login({ onLogin, onInstallApp }: Props) {
             <div style={styles.field}>
               <label htmlFor="fb-password" style={styles.label}>Password</label>
               <div style={styles.passwordWrap}>
-                <input
+                <TextInput compact={isMobile}
+                  frameStyle={styles.inputMobile}
+                  endInset={54}
+                  invalid={!!error}
                   id="fb-password"
                   type={showPassword ? 'text' : 'password'}
                   value={password}
@@ -219,7 +224,6 @@ export function Login({ onLogin, onInstallApp }: Props) {
                   style={{
                     ...styles.input,
                     ...styles.passwordInput,
-                    ...(isMobile ? styles.inputMobile : null),
                     ...(focused === 'pass' ? styles.inputFocus : null),
                     ...(error ? styles.inputError : null),
                   }}
@@ -241,8 +245,8 @@ export function Login({ onLogin, onInstallApp }: Props) {
 
             <div style={styles.field}>
               <label htmlFor="fb-pow" style={styles.label}>Verification</label>
-              <div style={styles.powBadge} aria-live="polite">
-                <span style={styles.powBadgeText}>
+              <div style={isMobile ? { ...styles.powBadge, minHeight: 32, paddingLeft: 8 } : styles.powBadge} aria-live="polite">
+                <span style={isMobile ? { ...styles.powBadgeText, ...compactText, letterSpacing: 0 } : styles.powBadgeText}>
                   {powStatus === 'solving' && `Solving… ${powProgress}%`}
                   {powStatus === 'ready' && 'Ready'}
                   {powStatus === 'error' && 'Unavailable'}
@@ -308,6 +312,7 @@ export function Login({ onLogin, onInstallApp }: Props) {
               onMouseLeave={() => setBtnHover(false)}
               style={{
                 ...styles.submit,
+                ...(isMobile ? { height: 32, fontSize: 12.5, fontWeight: 500 } : null),
                 ...(canSubmit && btnHover ? styles.submitHover : null),
                 ...(!canSubmit ? styles.submitDisabled : null),
               }}
@@ -460,9 +465,9 @@ const styles: Record<string, React.CSSProperties> = {
     transition: 'border-color 0.12s, box-shadow 0.12s',
     lineHeight: 1.35,
   },
-  // 16px prevents iOS Safari / standalone PWA from auto-zooming on input focus.
   inputMobile: {
-    fontSize: 16,
+    height: 32,
+    borderRadius: radius.md,
   },
   inputFocus: {
     borderColor: c.accent,

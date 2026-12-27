@@ -7,7 +7,6 @@ import { Login } from './Login';
 
 vi.mock('../api/client', () => ({ getPowChallenge: vi.fn() }));
 vi.mock('../lib/pow', () => ({ solvePow: vi.fn() }));
-vi.mock('../state/useIsMobile', () => ({ useIsMobile: () => false }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
@@ -54,7 +53,32 @@ beforeEach(() => {
 afterEach(() => {
   act(() => { root?.unmount(); });
   host.remove();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it('keeps focus, autofill and password controls when switching to compact fields', async () => {
+  await ready();
+  const user = host.querySelector<HTMLInputElement>('#fb-username')!;
+  const password = host.querySelector<HTMLInputElement>('#fb-password')!;
+  act(() => { password.focus(); password.setSelectionRange(1, 4); });
+  vi.stubGlobal('innerWidth', 375);
+  act(() => { window.dispatchEvent(new Event('resize')); });
+  expect(document.activeElement).toBe(password);
+  expect(password.selectionStart).toBe(1);
+  expect(password.selectionEnd).toBe(4);
+  for (const field of [user, password]) {
+    expect(field.style.fontSize).toBe('12.5px');
+    expect(field.style.fontWeight).toBe('400');
+    expect(field.parentElement?.style.height).toBe('32px');
+  }
+  expect(user.autocomplete).toBe('username');
+  expect(password.autocomplete).toBe('current-password');
+  act(() => button('Show').click());
+  expect(password.type).toBe('text');
+  expect(password.value).toBe('secret');
+  act(() => button('Hide').click());
+  expect(password.type).toBe('password');
 });
 
 describe('Login verification', () => {

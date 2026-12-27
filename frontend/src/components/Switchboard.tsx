@@ -2,10 +2,10 @@ import { useState, type CSSProperties, type FormEvent } from 'react';
 import type { AgentInfo, OutletStatus, SwitchboardAction } from '../api/client';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
-import { c, font, portControl, radius, settingsLayout } from '../theme';
+import { c, font, compactControl, radius, settingsLayout } from '../theme';
 import { formatSize } from './fileListShared';
 import { IconCheck, IconClipboard, IconClose, IconPlus, IconRefresh, IconTrash } from './icons';
-import { PortInput } from './PortInput';
+import { TextInput } from './TextInput';
 import { useSwitchboard } from './useSwitchboard';
 
 function portNumber(text: string) {
@@ -116,11 +116,11 @@ function ReserveForm({ apply, agent, busy, warn, outlets, mobile }: Controls & {
     <form style={{ ...settingsLayout.card, padding: mobile ? 12 : 16 }} onSubmit={reserve}>
       <div style={{ ...s.row, alignItems: 'end' }}>
         <label style={s.field}>Fixed port
-          <PortInput aria-label="Fixed port" value={port} inputMode="numeric" placeholder="Auto" disabled={!!busy}
+          <TextInput aria-label="Fixed port" value={port} inputMode="numeric" placeholder="Auto" disabled={!!busy}
             onChange={e => { setPort(e.target.value); warn(''); }} />
         </label>
         <label style={s.field}>Target port
-          <PortInput aria-label="Target port" value={target} inputMode="numeric" placeholder="Optional" disabled={!!busy}
+          <TextInput aria-label="Target port" value={target} inputMode="numeric" placeholder="Optional" disabled={!!busy}
             onChange={e => { setTarget(e.target.value); warn(''); }} />
         </label>
         <button type="submit" disabled={!!busy} style={s.primary}>
@@ -238,7 +238,7 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
           <form style={s.row} onSubmit={rebind}>
             <label style={{ ...s.row, fontSize: 12, color: c.textSecondary }}>
               Fixed port
-              <PortInput aria-label={`Fixed port for ${port}`} inputMode="numeric" value={fixed} disabled={!!busy} width={68}
+              <TextInput aria-label={`Fixed port for ${port}`} inputMode="numeric" value={fixed} disabled={!!busy} width={68}
                 autoFocus onFocus={event => event.target.select()}
                 onKeyDown={event => { if (event.key === 'Escape') { setFixed(null); warn(''); } }}
                 onChange={event => { setFixed(event.target.value); warn(''); }} />
@@ -248,7 +248,7 @@ function Outlet({ outlet, apply, busy, outlets, warn, mobile, rate, choices, not
           </form>
         ) : listenError ? <div role="alert" style={s.warning}>{listenError}</div> : <>
           <form style={s.row} onSubmit={event => { event.preventDefault(); void connect(portNumber(input)); }}>
-            <PortInput aria-label={`New target for ${port}`} inputMode="numeric" value={input} disabled={!!busy}
+            <TextInput aria-label={`New target for ${port}`} inputMode="numeric" value={input} disabled={!!busy}
               placeholder="Target port" width={100} onChange={event => { setInput(event.target.value); warn(''); }} />
             <button type="submit" style={s.primary} disabled={!!busy}>
               {pending === 'connect' ? 'Connecting…' : target ? 'Switch' : 'Connect'}
@@ -282,7 +282,7 @@ function Metric({ label, value, detail }: { label: string; value: string; detail
 }
 
 const button: CSSProperties = {
-  ...portControl,
+  ...compactControl,
   display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5, cursor: 'pointer',
   color: c.textSecondary, background: c.surface, fontWeight: 500,
   padding: '0 10px', border: `1px solid ${c.border}`,

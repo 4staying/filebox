@@ -7,8 +7,9 @@ import {
   officeConvert,
   type OfficePreviewOutput,
 } from '../api/client';
+import { useIsMobile } from '../state/useIsMobile';
 import { useSse } from '../state/events';
-import { c } from '../theme';
+import { c, compactText } from '../theme';
 import { FileDownloadLink } from './FileDownloadLink';
 import {
   LoadingOverlay,
@@ -101,6 +102,7 @@ function waitForDelay(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 export function OfficePreview({ agentId, root, path }: Props) {
+  const isMobile = useIsMobile();
   const [phase, setPhase] = useState<Phase>({ kind: 'converting', message: 'Preparing preview…' });
   const [retryToken, setRetryToken] = useState(0);
   const [selectedOutput, setSelectedOutput] = useState(0);
@@ -327,7 +329,8 @@ export function OfficePreview({ agentId, root, path }: Props) {
               onChange={(event) => setSelectedOutput(Number(event.target.value))}
               style={{
                 minWidth: 120,
-                maxWidth: 320,
+                maxWidth: isMobile ? 'min(320px, 100%)' : 320,
+                ...(isMobile ? compactText : null),
                 padding: '4px 8px',
                 border: `1px solid ${c.border}`,
                 borderRadius: 6,

@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import { c, radius, shadow, font } from '../theme';
+import { useIsMobile } from '../state/useIsMobile';
+import { TextInput } from './TextInput';
 import type { AgentInfo, HealthResponse } from '../api/client';
 import { friendlyMessage } from '../api/client';
 import { IconBrandMark, IconChevronLeft } from './icons';
@@ -60,6 +62,7 @@ function loadLicenseManifest(): Promise<LicenseManifest> {
 }
 
 export function AboutDialog({ open, health, agents, healthError, isLikelyDev, onClose }: Props) {
+  const isMobile = useIsMobile();
   const [view, setView] = useState<'main' | 'licenses'>('main');
   const [licenseManifest, setLicenseManifest] = useState<LicenseManifest | null>(null);
   const [licenseLoading, setLicenseLoading] = useState(false);
@@ -227,7 +230,7 @@ export function AboutDialog({ open, health, agents, healthError, isLikelyDev, on
               filebox is licensed under Apache-2.0 and includes {licenseManifest.packages.length} third-party packages.
             </div>
           )}
-          <input
+          <TextInput compact={isMobile}
             type="search"
             aria-label="Filter licenses"
             placeholder="Filter by name or license…"

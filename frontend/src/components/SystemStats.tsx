@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { FixedSizeList as VList } from 'react-window';
 import { getSysStats, friendlyMessage } from '../api/client';
 import type { ProcessInfo, SysStats, UserAgg } from '../api/client';
-import { c, radius, shadow, font } from '../theme';
+import { c, compactText, radius, shadow, font } from '../theme';
 import { useIsMobile } from '../state/useIsMobile';
 
 interface Props {
@@ -501,7 +501,7 @@ function ProcessesTab({ stats }: { stats: SysStats }) {
           <label style={styles.toolbarField}>
             <span style={styles.toolbarLabel}>User</span>
             <select
-              style={styles.select}
+              style={isMobile ? { ...styles.select, ...compactText } : styles.select}
               value={uidFilter ?? ''}
               onChange={(e) => setUidFilter(e.target.value ? Number(e.target.value) : null)}
             >
@@ -514,7 +514,7 @@ function ProcessesTab({ stats }: { stats: SysStats }) {
           <label style={styles.toolbarField}>
             <span style={styles.toolbarLabel}>Show</span>
             <select
-              style={styles.select}
+              style={isMobile ? { ...styles.select, ...compactText } : styles.select}
               value={displayLimit}
               onChange={(e) => changeLimit(Number(e.target.value))}
             >

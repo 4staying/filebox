@@ -189,11 +189,16 @@ export function menuListSubStyle(selected: boolean, extra?: CSSProperties): CSSP
   };
 }
 
-/** Shared sizing for Web forwarding and Switchboard. */
-export const portControl = {
-  height: 28,
+export const compactText = {
   fontFamily: font.sans,
   fontSize: 12.5,
+  fontWeight: 400,
+} as const;
+
+/** Shared sizing for compact text fields and adjacent controls. */
+export const compactControl = {
+  ...compactText,
+  height: 28,
   borderRadius: radius.sm,
 } as const;
 

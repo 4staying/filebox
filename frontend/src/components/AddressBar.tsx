@@ -2,6 +2,8 @@ import { listDirectory } from '../api/filesystem';
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import * as api from '../api/client';
 import { c, radius, font } from '../theme';
+import { useIsMobile } from '../state/useIsMobile';
+import { TextInput } from './TextInput';
 import { IconClose } from './icons';
 
 interface Props {
@@ -14,6 +16,7 @@ interface Props {
 }
 
 export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId, onNavigate }: Props) {
+  const isMobile = useIsMobile();
   const [editing, setEditing] = useState(false);
   const [typed, setTyped] = useState('');
   const [suggestions, setSuggestions] = useState<api.FsEntry[]>([]);
@@ -255,7 +258,9 @@ export function AddressBar({ selectedRoot, currentPath, roots, entries, agentId,
     <div ref={barRef} style={styles.bar}>
       <span style={styles.rootChip}>{selectedRoot}</span>
       <div style={styles.inputWrap}>
-        <input
+        <TextInput compact={isMobile}
+          plain
+          frameStyle={{ height: 20, fontSize: 12 }}
           ref={inputRef}
           type="text"
           value={typed}

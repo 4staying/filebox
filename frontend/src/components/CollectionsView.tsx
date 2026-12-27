@@ -6,7 +6,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { AgentInfo, CollectionInfo, CollectionItem, FsEntry } from '../api/client';
 import * as api from '../api/client';
 import { statToFsEntry } from '../api/client';
-import { c, radius, font } from '../theme';
+import { c, compactText, radius, font } from '../theme';
+import { TextInput } from './TextInput';
 import { FileEntryList, type FileEntryListRowModel } from './FileEntryList';
 import { fileListStyles, sortFileListRows, type FileListSortKey } from './fileListShared';
 import type { FileRowMenuAction } from './FileRowActionMenu';
@@ -528,8 +529,9 @@ export function CollectionsView({
         <p style={styles.emptyHint}>Group files across roots.</p>
         {error && <p style={styles.errorText}>{error}</p>}
         {newOpen ? (
-          <div style={styles.newRow}>
-            <input
+          <div style={isMobile ? { ...styles.newRow, width: '100%', maxWidth: 320 } : styles.newRow}>
+            <TextInput compact={isMobile}
+              frameStyle={{ flex: 1, background: c.bgSubtle }}
               autoFocus
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
@@ -559,7 +561,7 @@ export function CollectionsView({
         <select
           value={selectedName ?? ''}
           onChange={(e) => setSelectedName(e.target.value)}
-          style={styles.select}
+          style={isMobile ? { ...styles.select, ...compactText } : styles.select}
         >
           {collections.map((c: CollectionInfo) => (
             <option key={c.name} value={c.name}>{c.name}</option>
@@ -577,7 +579,8 @@ export function CollectionsView({
       </div>
       {newOpen && (
         <div style={styles.newBar}>
-          <input
+          <TextInput compact={isMobile}
+            frameStyle={{ flex: 1, background: c.bgSubtle }}
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && createCollection()}

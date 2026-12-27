@@ -11,6 +11,7 @@ import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
 import { useIsCoarsePointer } from '../state/useTouchDevice';
 import { c, radius, font, menuList, menuListItemStyle, menuListSubStyle } from '../theme';
+import { TextInput } from './TextInput';
 import { AddressBar } from './AddressBar';
 import { DirectoryTree } from './DirectoryTree';
 import {
@@ -1088,7 +1089,9 @@ export function FileBrowser({ agentId, active = true, offline = false, registrat
       {filterOpen && (
         <div id="file-filter-panel" style={styles.filterBar}>
           <div style={styles.filterRow}>
-            <input
+            <TextInput compact={isMobile}
+              frameStyle={{ flex: 1 }}
+              invalid={!!filterError}
               ref={filterInputRef}
               type="text"
               value={filterText}

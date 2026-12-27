@@ -3,6 +3,7 @@ import type { AgentInfo, CollectionInfo } from '../api/client';
 import * as api from '../api/client';
 import { useIsMobile } from '../state/useIsMobile';
 import { c, font, menuList, menuListItemStyle, menuListSubStyle, radius, shadow } from '../theme';
+import { TextInput } from './TextInput';
 import { IconCheck, IconClose } from './icons';
 
 interface TargetFile {
@@ -296,7 +297,8 @@ export function CollectionPicker({ agent, target, anchorEl, anchorPoint, onClose
         </div>
         {creating ? (
           <div style={styles.createRow}>
-            <input
+            <TextInput compact={isMobile}
+              frameStyle={{ flex: 1, height: 24, fontSize: 12, background: c.bgSubtle }}
               autoFocus
               value={newName}
               onChange={(e) => setNewName(e.target.value)}

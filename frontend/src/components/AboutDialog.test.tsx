@@ -100,8 +100,11 @@ describe('AboutDialog licenses', () => {
   });
 
   it('filters by package name and license and reports empty results', async () => {
+    vi.stubGlobal('innerWidth', 375);
     await render();
     await openLicenses();
+    const filter = container.querySelector<HTMLInputElement>('[aria-label="Filter licenses"]')!;
+    expect(filter.parentElement?.style.minHeight).toBe('28px');
     await search('react');
     expect(rows()).toHaveLength(1);
     expect(rows()[0]).toContain('react');

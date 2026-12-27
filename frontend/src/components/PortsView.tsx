@@ -3,9 +3,9 @@ import * as api from '../api/client';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useIsMobile } from '../state/useIsMobile';
 import { useIsStandalone } from '../state/useIsStandalone';
-import { c, font, portControl, radius, settingsLayout, shadow } from '../theme';
+import { c, font, compactControl, radius, settingsLayout, shadow } from '../theme';
 import { IconCheck, IconChevronRight, IconClipboard, IconClose, IconOpenExternal, IconPorts, IconTrash } from './icons';
-import { PortInput } from './PortInput';
+import { TextInput } from './TextInput';
 import { Switchboard } from './Switchboard';
 
 interface Props {
@@ -78,7 +78,7 @@ function ActionIconButton({
   disabled = false,
   active = false,
   danger = false,
-  size = portControl.height,
+  size = compactControl.height,
   onClick,
   children,
 }: {
@@ -315,7 +315,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                     <div style={styles.fieldPair}>
                       <label style={{ ...styles.field, flex: '0 0 76px' }}>
                         <span style={styles.fieldLabel}>Port</span>
-                        <PortInput
+                        <TextInput
                           aria-label="Port"
                           type="number"
                           inputMode="numeric"
@@ -333,7 +333,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                         <span style={styles.fieldLabel}>
                           Name <span style={styles.optionalTag}>(optional)</span>
                         </span>
-                        <PortInput
+                        <TextInput
                           aria-label="Name (optional)"
                           value={name}
                           onChange={(event) => { setName(event.target.value); clearAddError(); }}
@@ -490,7 +490,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                                 label={`Copy link for ${forward.name}`}
                                 title={copyLinkActive ? 'Copied!' : 'Copy link'}
                                 active={copyLinkActive}
-                                size={isMobile ? 24 : portControl.height}
+                                size={isMobile ? 24 : compactControl.height}
                                 onClick={async () => {
                                   const ok = await copyToClipboard(new URL(path, window.location.origin).href, path);
                                   setErrors((previous) => ({
@@ -507,7 +507,7 @@ function PortsViewContent({ agent, onRefresh }: Props) {
                                 label={`Delete ${forward.name}`}
                                 title="Delete port"
                                 disabled={!!busy}
-                                size={isMobile ? 24 : portControl.height}
+                                size={isMobile ? 24 : compactControl.height}
                                 danger
                                 onClick={() => void change(async () => {
                                   const result = await api.deleteForward(agent.id, forward.port);
@@ -723,7 +723,7 @@ const styles = {
     fontWeight: 400,
   },
   select: {
-    ...portControl,
+    ...compactControl,
     display: 'block',
     appearance: 'none',
     width: '100%',
@@ -735,7 +735,7 @@ const styles = {
     outlineWidth: 1,
   },
   primaryButton: {
-    ...portControl,
+    ...compactControl,
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -873,7 +873,7 @@ const styles = {
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    height: portControl.height,
+    height: compactControl.height,
     boxSizing: 'border-box',
     padding: '0 8px',
     borderWidth: 1,
@@ -900,7 +900,7 @@ const styles = {
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    height: portControl.height,
+    height: compactControl.height,
     boxSizing: 'border-box',
     padding: '0 8px',
     borderWidth: 1,
