@@ -215,7 +215,7 @@ pub(super) async fn request_preview_stat(
         path: path.to_string(),
     };
     let value = request_agent_once(state, session_id, agent_id, req_id, msg).await?;
-    check_preview_response(&value)?;
+    check_preview_response(&value, preview_invalid_response)?;
     let Some(stat_value) = value.get("stat").filter(|v| !v.is_null()) else {
         return Err(preview_invalid_response("Preview path not found"));
     };
@@ -223,7 +223,7 @@ pub(super) async fn request_preview_stat(
         .map_err(|_| preview_invalid_response("Invalid stat response from agent"))
 }
 
-pub(super) async fn request_preview_read_probe(
+pub(crate) async fn request_preview_read_probe(
     state: &AppState,
     session_id: &str,
     agent_id: &str,
@@ -240,15 +240,19 @@ pub(super) async fn request_preview_read_probe(
         binary: false,
     };
     let value = request_agent_once(state, session_id, agent_id, req_id, msg).await?;
-    check_preview_response(&value)
+    check_preview_response(&value, crate::fs_proxy::raw_file_refusal_response)?;
+    if value["type"] != "file_chunk" || value["offset"] != 0 {
+        return Err(crate::fs_proxy::raw_file_refusal_response("invalid_read_probe"));
+    }
+    Ok(())
 }
 
 // Both probes can lose their connection after dispatch. Preserve the Hub's
 // retryable disconnect result without treating path or read denials as transient.
-fn check_preview_response(value: &serde_json::Value) -> Result<(), Response> {
+fn check_preview_response(value: &serde_json::Value, refuse: fn(&str) -> Response) -> Result<(), Response> {
     match value["error"].as_str() {
         Some("backend_offline") => Err(preview_disconnected_response()),
-        Some(err) => Err(preview_invalid_response(err)),
+        Some(err) => Err(refuse(err)),
         None => Ok(()),
     }
 }

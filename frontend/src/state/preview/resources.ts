@@ -143,7 +143,7 @@ export class ResourceStore {
     // All viewers, including that one, switch to the same published result.
     if (patch.status && patch.status !== 'loading' && patch.status !== 'checking') {
       for (const [owner, state] of slot.cancelled) {
-        if (state.version || patch.version === 0) slot.cancelled.delete(owner);
+        if (state.version || (patch.version === 0 && patch.status !== 'cancelled')) slot.cancelled.delete(owner);
       }
     }
     slot.snapshot = { ...slot.snapshot, ...patch };
@@ -329,7 +329,8 @@ export class ResourceStore {
       if (offline && this.needed(slot)) {
         this.publish(slot, {
           status: 'error', error: 'The agent is offline.', slow: false, retrying: false,
-          reconnecting: !!slot.snapshot.version,
+          // A failed health poll alone does not replace the Agent.
+          reconnecting: slot.snapshot.reconnecting || (reconnected && !!slot.snapshot.version),
         });
       } else if (reconnected && slot.snapshot.version) {
         this.publish(slot, { reconnecting: true });
@@ -367,19 +368,18 @@ export class ResourceStore {
   cancel(key: string, owner: string) {
     const slot = this.slots.get(key);
     if (!slot?.readers.has(owner)) return;
-    // A version can refer to a completed stat with its iframe still pending.
-    // Keep Retry reachable when its reconnect check is cancelled.
-    slot.cancelled.set(owner, !slot.snapshot.version ? CANCELLED : {
-      ...slot.snapshot, retrying: false, slow: false,
-      ...(slot.snapshot.reconnecting
-        ? { status: 'cancelled', error: 'Refresh cancelled.' }
-        : { status: 'ready' }),
-    });
+    // A cancelled access check cannot leave the old body on display. Keep
+    // this reader cancelled across visibility changes until an explicit retry.
+    const cancelled: ResourceSnapshot = slot.snapshot.reconnecting
+      ? { ...CANCELLED, error: 'Refresh cancelled.' } : CANCELLED;
+    const keep = slot.snapshot.version && !slot.snapshot.reconnecting;
+    slot.cancelled.set(owner, keep
+      ? { ...slot.snapshot, status: 'ready', retrying: false, slow: false } : cancelled);
     if (!this.needed(slot)) {
       this.stop(slot);
-      this.publish(slot, slot.snapshot.version
+      this.publish(slot, keep
         ? { status: 'cancelled', error: 'Refresh cancelled.', retrying: false, slow: false }
-        : CANCELLED);
+        : cancelled);
       this.pump();
     } else this.notify(key);
   }
@@ -486,7 +486,7 @@ export class ResourceStore {
     };
     const metadata = url ? { size: 0, modified: null }
       : mode === 'confirm' ? slot.pending
-      : await retryAsync((_, attempt) => statPath(agentId, root, path, attempt), {
+      : await retryAsync((_, attempt) => statPath(agentId, root, path, attempt, slot.snapshot.reconnecting), {
           maxAttempts: 3, maxDurationMs: 90_000, agentId, signal, onRetry: retry,
         });
     if (slot.job !== job) return;

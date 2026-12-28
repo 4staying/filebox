@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { createPreviewSession } from '../api/client';
 import { isRetryableError, retryAsync } from '../api/retry';
 import { c } from '../theme';
@@ -101,6 +101,8 @@ function SandboxSession({ agentId, root, path, active, reconnecting, reportError
   const [slow, setSlow] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
   const [iframeLoading, setIframeLoading] = useState(true);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [confirmed, setConfirmed] = useState(false);
   const previewCancelRef = useRef<AbortController | null>(null);
   const wrapperUrlRef = useRef<string | null>(null);
   const wrapperRevokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -108,12 +110,26 @@ function SandboxSession({ agentId, root, path, active, reconnecting, reportError
   // A stat can be ready while the tab's private navigation is still in
   // progress. Keep completed documents, but detach unfinished ones before
   // their old load event can mark the replacement ready.
-  if (reconnecting && iframeLoading && (session || previewError)) {
+  if (reconnecting && ((session && (iframeLoading || !confirmed)) || (iframeLoading && previewError))) {
     setSession(null);
+    setConfirmed(false);
+    setIframeLoading(true);
     setPreviewError(null);
     setExpired(false);
     setSlow(false);
   }
+
+  // Browsers also fire load for blocked HTTP error pages. Only the current
+  // opaque frame can confirm its own rendering. This grants no access.
+  useLayoutEffect(() => {
+    if (!session) return;
+    const receive = (event: MessageEvent) => {
+      if (event.data === 'filebox-preview-document' && event.origin === 'null' &&
+          event.source && event.source === frame.current?.contentWindow) setConfirmed(true);
+    };
+    window.addEventListener('message', receive);
+    return () => window.removeEventListener('message', receive);
+  }, [session]);
 
   useEffect(() => {
     if (!active || session || previewError) return;
@@ -185,7 +201,8 @@ function SandboxSession({ agentId, root, path, active, reconnecting, reportError
     setIframeLoading(true);
     setSlow(false);
     setPreviewError(null);
-    if (expired) setSession(null);
+    if (expired || !confirmed) setSession(null);
+    setConfirmed(false);
     setIframeKey(k => k + 1);
   }
 
@@ -219,7 +236,7 @@ function SandboxSession({ agentId, root, path, active, reconnecting, reportError
   );
 
   const status = expired ? 'Preview expired. Reload to reconnect. Scroll position may reset.'
-    : recreated && !iframeLoading && iframeKey === 0 ? 'Preview rebuilt. Scroll position may have reset.' : '';
+    : recreated && confirmed && !iframeLoading && iframeKey === 0 ? 'Preview rebuilt. Scroll position may have reset.' : '';
   return (
     <div style={styles.htmlContainer}>
       <div style={styles.htmlToolbar}>
@@ -231,6 +248,9 @@ function SandboxSession({ agentId, root, path, active, reconnecting, reportError
           <IconOpenExternal />
         </button>
         {status && <PreviewHint key={status} message={status} style={styles.metaInfo} />}
+        {!iframeLoading && !confirmed && !expired && (
+          <span role="alert" style={styles.metaInfo}>Preview could not be confirmed. Reload to retry.</span>
+        )}
       </div>
       <div style={styles.htmlContent}>
         {iframeLoading && (
@@ -238,6 +258,7 @@ function SandboxSession({ agentId, root, path, active, reconnecting, reportError
             onCancel={cancel} />
         )}
         <iframe
+          ref={frame}
           key={iframeKey}
           src={documentUrl}
           sandbox={HTML_SANDBOX}

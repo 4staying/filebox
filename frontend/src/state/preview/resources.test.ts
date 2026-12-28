@@ -335,6 +335,7 @@ describe('preview resource leases', () => {
     expect(store.active('report', 'left')).toBe(true);
     expect(store.get('report')).toMatchObject({ status: 'ready', version: published });
     expect(stat).toHaveBeenCalledTimes(5);
+    expect(stat.mock.calls.filter(args => args[4]).map(args => args[2])).toEqual(['/report.html']);
     expect(fetchBody).toHaveBeenCalledTimes(2);
     transfer.resolve({ ...body, data: new ArrayBuffer(99) });
     await settle();
@@ -343,7 +344,46 @@ describe('preview resource leases', () => {
     expect(store.active('book', 'right')).toBe(false);
     await settle();
     expect(stat).toHaveBeenCalledTimes(6);
+    expect(stat.mock.calls[5][4]).toBe(true);
     expect(store.get('book')).toMatchObject({ status: 'ready', version: 1 });
+  });
+
+  it('keeps a cancelled reconnect check cancelled until Retry and ignores its late success', async () => {
+    show(tab());
+    await settle();
+    const stale = deferred<typeof meta>();
+    stat.mockReturnValueOnce(stale.promise);
+    store.setOffline(false, true);
+    store.cancel('a', 'a');
+    expect(stat.mock.calls[1][3]?.aborted).toBe(true);
+    stale.resolve(meta);
+    store.revalidate();
+    store.setOffline(true);
+    store.setOffline(false, true);
+    await settle();
+    expect(stat).toHaveBeenCalledTimes(2);
+    expect(store.get('a', 'a')).toMatchObject({ status: 'cancelled', version: 0, data: null });
+    store.retry('a', 'a');
+    await settle();
+    expect(stat).toHaveBeenCalledTimes(3);
+    expect(fetchBody.mock.calls[1][3]).toBe(true);
+    expect(store.get('a', 'a').status).toBe('ready');
+  });
+
+  it('cancelling one copy does not abort the other copy’s permission check or defeat revocation', async () => {
+    show(tab(), tab('a', 'right'));
+    await settle();
+    const check = deferred<typeof meta>();
+    stat.mockReturnValueOnce(check.promise);
+    store.setOffline(false, true);
+    store.cancel('a', 'a');
+    expect(store.get('a', 'a').data).toBeNull();
+    expect(stat.mock.calls[1][3]?.aborted).toBe(false);
+    check.resolve({ ...meta, denied: true });
+    await settle();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('a');
+    expect(store.get('a', 'right').data).toBeNull();
+    expect(store.get('a', 'a').status).toBe('idle');
   });
 
   it('retires a stale check, even if it finishes with a denial after the new registration', async () => {

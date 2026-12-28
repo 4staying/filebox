@@ -32,7 +32,9 @@ async function mockHub(page: Page, office = true) {
         return route.fulfill({ json: { items, next_cursor: null } });
       case '/api/fs/stat':
         counts.stats++;
-        return route.fulfill({ json: { stat: { ...items[0], path } } });
+        return route.fulfill({ json: {
+          stat: { ...items[0], path }, read_verified: url.searchParams.get('verify_read') === 'true',
+        } });
       case '/api/preview/sessions':
         counts.sessions++;
         return route.fulfill({ json: {
@@ -40,7 +42,8 @@ async function mockHub(page: Page, office = true) {
         } });
       case '/api/test-document':
         counts.documents++;
-        return route.fulfill({ contentType: 'text/html', body: '<input aria-label="Note">' });
+        return route.fulfill({ contentType: 'text/html',
+          body: '<script>parent.postMessage("filebox-preview-document", location.origin)</script><input aria-label="Note">' });
       case '/api/agents/a/office-convert':
         counts.conversions++;
         return route.fulfill({ json: { outputs: sheets } });
@@ -56,11 +59,15 @@ async function mockHub(page: Page, office = true) {
   return counts;
 }
 
-async function registerAgain(page: Page, counts: { registration: number }) {
-  counts.registration++;
+async function pollAgents(page: Page) {
   const snapshot = page.waitForResponse('/api/agents');
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await snapshot;
+}
+
+async function registerAgain(page: Page, counts: { registration: number }) {
+  counts.registration++;
+  await pollAgents(page);
 }
 
 test('moving and parking a sandbox keeps the original iframe and its browsing context', async ({ page }) => {
@@ -308,11 +315,72 @@ test('cancelling the reconnect check of an unfinished document leaves an explici
   await registerAgain(page, counts);
   await page.getByRole('status').filter({ hasText: 'Checking for changes' }).getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByText('Refresh cancelled.')).toBeVisible();
+  const poll = page.waitForResponse('/api/agents');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await poll;
+  await registerAgain(page, counts);
+  await expect(page.getByText('Refresh cancelled.')).toBeVisible();
+  expect(counts.stats).toBe(1);
   expect(counts.sessions).toBe(1);
   await page.getByRole('button', { name: 'Retry' }).click();
   await expect(page.frameLocator('iframe').getByLabel('Note')).toBeVisible();
   expect(counts).toMatchObject({ sessions: 2, documents: 1, stats: 2 });
 });
+
+test('a 503 iframe load is not a completed document when the Agent reconnects', async ({ page }) => {
+  const counts = await mockHub(page);
+  await page.route('/api/test-document?*', route => route.fulfill({
+    status: 503, json: { error: 'file_stat_error', retryable: true },
+    headers: { 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'", 'X-Frame-Options': 'DENY' },
+  }), { times: 1 });
+  await page.getByText('report.html', { exact: true }).first().click();
+  await expect(page.getByTitle('Reload preview', { exact: true })).toBeVisible();
+  await expect(page.getByText('Loading preview…', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('alert')).toContainText('Reload to retry');
+  // A different window must not be able to mark this frame as successful.
+  await page.evaluate(() => window.postMessage('filebox-preview-document', '*'));
+  await registerAgain(page, counts);
+  await expect(page.frameLocator('iframe').getByLabel('Note')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(counts).toMatchObject({ sessions: 2, documents: 1, stats: 2 });
+});
+
+for (const pending of [true, false]) {
+  test('one poll failure leaves a ' + (pending ? 'loading' : 'changed') + ' document intact', async ({ page }) => {
+    const counts = await mockHub(page);
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const navigation = page.waitForRequest('/api/test-document?*');
+    if (pending) await page.route('/api/test-document?*', async route => {
+      await wait;
+      await route.fallback();
+    }, { times: 1 });
+    await page.getByText('report.html', { exact: true }).first().click();
+    await navigation;
+    const frame = page.locator('iframe[title="HTML Preview"]');
+    const original = await frame.elementHandle();
+    const note = frame.contentFrame().getByLabel('Note');
+    if (!pending) {
+      await note.fill('Still reading');
+      await page.route('/api/fs/stat?*', route => route.fulfill({ json: { stat: {
+        path: '/report.html', entry_type: 'file', denied: false, size: 17, modified: 'new',
+      } } }));
+    }
+    await page.route('/api/agents', route => route.fulfill({
+      status: 503, json: { error: 'hub_overloaded', retryable: true },
+    }), { times: 1 });
+    await pollAgents(page);
+    await expect(page.getByText('The agent is offline.')).toBeVisible();
+    release();
+    const checked = page.waitForResponse('/api/fs/stat?*');
+    await pollAgents(page);
+    await checked;
+    if (!pending) await expect(page.getByText('The remote file has changed.')).toBeVisible();
+    await expect(note).toHaveValue(pending ? '' : 'Still reading');
+    expect(await frame.evaluate((el, prior) => el === prior, original)).toBe(true);
+    expect(counts).toMatchObject({ sessions: 1, documents: 1 });
+  });
+}
 
 test('a permanent refusal is not retried on a new registration', async ({ page }) => {
   const counts = await mockHub(page);

@@ -936,9 +936,18 @@ export async function fsList(
 }
 
 /** @internal Raw Agent envelope. Workspace consumers use api/filesystem. */
-export async function fsStat(agentId: string, root: string, path: string, signal?: AbortSignal) {
+export async function fsStat(agentId: string, root: string, path: string, signal?: AbortSignal, verifyRead = false) {
   const params = new URLSearchParams({ agent_id: agentId, root, path });
-  return request<{ stat: FileStat | null; error?: string }>(`/api/fs/stat?${params}`, { signal });
+  if (verifyRead) params.set('verify_read', 'true');
+  const result = await request<{ stat: FileStat | null; error?: string; read_verified?: boolean }>(
+    `/api/fs/stat?${params}`, verifyRead ? { signal, cache: 'no-store' } : { signal },
+  );
+  // A cached or older Hub response with only metadata cannot verify access.
+  if (verifyRead && !result.error && result.stat && !result.stat.denied &&
+      result.stat.entry_type !== 'directory' && result.read_verified !== true) {
+    throw { error: 'file_unavailable', retryable: false };
+  }
+  return result;
 }
 
 /** Bare raw-file URL (session cookie + CSRF header, or `access_token` query). */

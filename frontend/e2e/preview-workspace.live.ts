@@ -12,7 +12,9 @@ test('production viewers share a read, restore within one login and revalidate o
   await mkdir(folder, { recursive: true });
   const source = resolve(folder, 'notes.md');
   const report = resolve(folder, 'report.html');
+  const protectedNote = resolve(folder, 'protected.md');
   await writeFile(report, '<input aria-label="Note"><div style="height:4000px"></div>');
+  await writeFile(protectedNote, '# Protected note');
   const document = '# First version\n\n' + 'A paragraph of test data.\n\n'.repeat(160);
   await writeFile(source, document);
   const soffice = process.env.FILEBOX_TEST_SOFFICE;
@@ -125,6 +127,32 @@ test('production viewers share a read, restore within one login and revalidate o
     await expect(note).toHaveValue('Still reading');
     expect(await frame.evaluate((el, before) => el === before, original)).toBe(true);
     expect(await note.evaluate(el => el.ownerDocument.defaultView!.scrollY)).toBe(600);
+    // On macOS ACL denial leaves size, mtime and Unix mode unchanged.
+    // On Linux exercise the same Agent open failure with mode bits.
+    if (process.platform === 'darwin' || (process.platform === 'linux' && process.getuid?.() !== 0)) {
+      await page.getByLabel('Tab actions for report.html').click();
+      await page.getByRole('menuitem', { name: 'Copy to other pane' }).click();
+      await expect(frame).toHaveCount(2);
+      await page.getByText('protected.md', { exact: true }).first().click();
+      const protectedHeading = page.getByRole('heading', { name: 'Protected note' });
+      await expect(protectedHeading).toBeVisible();
+      await expect(page.locator('[data-preview-body]:not([inert]) iframe[title="HTML Preview"]')).toHaveCount(1);
+      await stop(agent);
+      await expect(page.getByTitle(/^isolated-test \(Offline/)).toBeVisible({ timeout: 12000 });
+      const files = [report, protectedNote];
+      const acl = process.platform === 'darwin';
+      try {
+        const deny = acl ? ['+a', execFileSync('id', ['-un'], { encoding: 'utf8' }).trim() + ' deny read'] : ['000'];
+        execFileSync('chmod', [...deny, ...files]);
+        agent = startAgent();
+        await expect(online).toBeVisible({ timeout: 12000 });
+        await expect(frame).toHaveCount(0);
+        await expect(protectedHeading).toHaveCount(0);
+        await expect(page.getByRole('tab', { name: /report\.html|protected\.md/ })).toHaveCount(0);
+      } finally {
+        execFileSync('chmod', [acl ? '-N' : '600', ...files]);
+      }
+    }
     if (soffice) {
       let conversions = 0;
       let sheetReads = 0;

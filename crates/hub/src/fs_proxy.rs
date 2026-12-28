@@ -102,6 +102,9 @@ pub struct FsStatParams {
     pub agent_id: String,
     pub root: String,
     pub path: String,
+    /// Revalidate an already displayed preview after an Agent replacement.
+    #[serde(default)]
+    pub verify_read: bool,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -239,6 +242,14 @@ pub async fn fs_stat_handler(
     }
 
     let req_id = format!("fs_stat_{}", Uuid::new_v4());
+    let verify = if params.verify_read {
+        let Some(root) = agent.roots.iter().find(|r| r.enabled && r.name == params.root) else {
+            return error_response(StatusCode::NOT_FOUND, "root_unavailable", "Root is no longer available", false);
+        };
+        Some((agent.connection_id, root.name.clone(), root.path.clone(), params.path.clone()))
+    } else {
+        None
+    };
 
     let msg = HubMessage::FsStatRequest {
         req_id: req_id.clone(),
@@ -280,8 +291,29 @@ pub async fn fs_stat_handler(
     let cancelled = !matches!(resp, Ok(Some(_)));
     cleanup.finish(cancelled).await;
 
-    match resp {
-        Ok(Some(value)) => Json(value).into_response(),
+    match (resp, verify) {
+        (Ok(Some(mut value)), Some((connection, root, root_path, path)))
+            if value["error"].is_null() && value["stat"]["entry_type"] == "file" && value["stat"]["denied"] == false => {
+            // Metadata does not reflect ACLs. Use the same zero-byte open
+            // as session creation and never combine two Agent generations.
+            if let Err(response) = crate::routes::request_preview_read_probe(
+                &state, &session.principal_id, &params.agent_id, &root, &path,
+            ).await {
+                return response;
+            }
+            let inner = state.inner.read().await;
+            let Some(agent) = inner.agents.get(&params.agent_id).filter(|agent| {
+                agent.connection_id == connection && agent.status != crate::agent_registry::AgentStatus::Offline
+            }) else {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(crate::state::agent_disconnect_pending_error())).into_response();
+            };
+            if !agent.roots.iter().any(|r| r.enabled && r.name == root && r.path == root_path) {
+                return error_response(StatusCode::NOT_FOUND, "root_unavailable", "Root is no longer available", false);
+            }
+            value["read_verified"] = true.into();
+            Json(value).into_response()
+        }
+        (Ok(Some(value)), _) => Json(value).into_response(),
         _ => error_response(
             StatusCode::GATEWAY_TIMEOUT,
             "request_timeout",
@@ -380,7 +412,7 @@ fn is_raw_chunk_retryable(err: &str) -> bool {
 /// overload → retryable 503, denied → 403, anything else → 400.
 /// (The upfront-stat path additionally checks structured `retryable` flags
 /// from the agent's stat response before falling through to this.)
-fn raw_file_refusal_response(err: &str) -> Response {
+pub(crate) fn raw_file_refusal_response(err: &str) -> Response {
     tracing::warn!("raw file request refused: {}", err);
     if is_raw_chunk_retryable(err) {
         return error_response(

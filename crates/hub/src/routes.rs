@@ -277,6 +277,7 @@ use middleware::{security_headers, cache_headers, require_session};
 use session::{pow_challenge_handler, session_exchange_handler, session_logout_handler, login_audit_handler};
 use access::access_token_create_handler;
 use preview::preview_session_create_handler;
+pub(crate) use preview::request_preview_read_probe;
 pub(crate) use cancel::cancel_handler;
 #[cfg(test)]
 pub(crate) use cancel::CancelRequest;
