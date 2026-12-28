@@ -2,6 +2,16 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v3.9.6
+
+### Fixed
+- After an Agent reconnects, unchanged HTML reports and notebooks keep their scroll position and form inputs when read access is confirmed. Interrupted previews recover automatically, and cancelled checks stay cancelled until you retry. (#176)
+- A missed Agent status update no longer restarts a loading preview or replaces a document you are reading. (#176)
+- The Agent reopens files to verify read access after a reconnect, even when the metadata is unchanged. If access is denied, Filebox closes the affected previews in both panes and in the background. (#176)
+
+### Upgrade notes
+- Update both the Hub and the Agent, then reload the web app. Older Agents can reuse cached data during the read access check.
+
 ## v3.9.5
 
 ### Ports
