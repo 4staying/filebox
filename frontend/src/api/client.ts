@@ -134,6 +134,7 @@ export function friendlyMessage(error: unknown): string {
     request_cancelled: 'Request was cancelled.',
     login_rate_limited: 'Too many login attempts. Please wait and retry.',
     file_too_large: 'File is too large to preview.',
+    preview_size_changed: 'The file grew during loading. Retry to check its new size.',
     file_unavailable: 'The file is no longer available or cannot be accessed.',
     preview_too_large: 'Preview is too large to render.',
     permission_denied: 'Permission denied.',

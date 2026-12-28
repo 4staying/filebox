@@ -2,6 +2,15 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v3.9.7
+
+### Fixed
+- Returning to a Word, PowerPoint or Excel preview checks the original document. Unchanged files no longer trigger a warning about the converted copy, and a changed document shows one Reload button per pane. (#177)
+- Large previews keep their confirmation prompt when you switch tabs. Filebox checks the size again when you confirm and stops a download if it grows past the allowed size. (#177)
+
+### Upgrade notes
+- Update the Hub's bundled frontend and reload the web app. These fixes require no Agent update.
+
 ## v3.9.6
 
 ### Fixed

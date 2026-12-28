@@ -8,12 +8,20 @@ import { fetchWithRetry, sleepMs } from './retry';
 export async function readBodyWithProgress(
   res: Response,
   onProgress: (received: number, total: number | null) => void,
+  maxBytes = Infinity,
 ): Promise<ArrayBuffer> {
+  // A file can grow between stat and GET, including on a retried request.
+  const checkSize = (size: number, stream?: Pick<ReadableStream, 'cancel'> | null) => {
+    if (size <= maxBytes) return;
+    void stream?.cancel().catch(() => {});
+    throw { error: 'preview_size_changed', retryable: false };
+  };
   const rawLength = res.headers.get('content-length');
   const parsedLength = rawLength != null && rawLength.trim() !== ''
     ? Number(rawLength)
     : NaN;
   const total = Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : null;
+  if (total !== null) checkSize(total, res.body);
   onProgress(0, total);
   const reader = res.body?.getReader();
   let receivedBytes = 0;
@@ -31,6 +39,7 @@ export async function readBodyWithProgress(
   if (!reader) {
     const buf = await res.arrayBuffer();
     receivedBytes = buf.byteLength;
+    checkSize(receivedBytes);
     if (total != null && receivedBytes !== total) {
       throw incompleteDownloadError(receivedBytes, total);
     }
@@ -41,6 +50,7 @@ export async function readBodyWithProgress(
     const { done, value } = await reader.read();
     if (done) break;
     if (value && value.byteLength > 0) {
+      checkSize(receivedBytes + value.byteLength, reader);
       chunks.push(value);
       receivedBytes += value.byteLength;
       report(receivedBytes);
@@ -77,6 +87,7 @@ export function fetchPreviewBody(
   signal: AbortSignal,
   progress: (received: number, total: number | null) => void,
   retry: () => void,
+  maxBytes = Infinity,
 ) {
   return fetchWithRetry(url, withCsrf({ signal, cache: refresh ? 'no-store' : 'default' }), {
     maxAttempts: asText ? 5 : 3,
@@ -84,7 +95,7 @@ export function fetchPreviewBody(
     maxDurationMs: null,
     agentId,
     consume: async (res) => {
-      const bytes = await readBodyWithProgress(res, progress);
+      const bytes = await readBodyWithProgress(res, progress, maxBytes);
       signal.throwIfAborted();
       return {
         data: asText ? null : bytes,
