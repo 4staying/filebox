@@ -102,6 +102,9 @@ pub struct FsStatParams {
     pub agent_id: String,
     pub root: String,
     pub path: String,
+    /// Revalidate an already displayed preview after an Agent replacement.
+    #[serde(default)]
+    pub verify_read: bool,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -239,6 +242,14 @@ pub async fn fs_stat_handler(
     }
 
     let req_id = format!("fs_stat_{}", Uuid::new_v4());
+    let verify = if params.verify_read {
+        let Some(root) = agent.roots.iter().find(|r| r.enabled && r.name == params.root) else {
+            return error_response(StatusCode::NOT_FOUND, "root_unavailable", "Root is no longer available", false);
+        };
+        Some((agent.connection_id, root.name.clone(), root.path.clone(), params.path.clone()))
+    } else {
+        None
+    };
 
     let msg = HubMessage::FsStatRequest {
         req_id: req_id.clone(),
@@ -280,8 +291,29 @@ pub async fn fs_stat_handler(
     let cancelled = !matches!(resp, Ok(Some(_)));
     cleanup.finish(cancelled).await;
 
-    match resp {
-        Ok(Some(value)) => Json(value).into_response(),
+    match (resp, verify) {
+        (Ok(Some(mut value)), Some((connection, root, root_path, path)))
+            if value["error"].is_null() && value["stat"]["entry_type"] == "file" && value["stat"]["denied"] == false => {
+            // Metadata does not reflect ACLs. Use the same zero-byte open
+            // as session creation and never combine two Agent generations.
+            if let Err(response) = crate::routes::request_preview_read_probe(
+                &state, &session.principal_id, &params.agent_id, &root, &path,
+            ).await {
+                return response;
+            }
+            let inner = state.inner.read().await;
+            let Some(agent) = inner.agents.get(&params.agent_id).filter(|agent| {
+                agent.connection_id == connection && agent.status != crate::agent_registry::AgentStatus::Offline
+            }) else {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(crate::state::agent_disconnect_pending_error())).into_response();
+            };
+            if !agent.roots.iter().any(|r| r.enabled && r.name == root && r.path == root_path) {
+                return error_response(StatusCode::NOT_FOUND, "root_unavailable", "Root is no longer available", false);
+            }
+            value["read_verified"] = true.into();
+            Json(value).into_response()
+        }
+        (Ok(Some(value)), _) => Json(value).into_response(),
         _ => error_response(
             StatusCode::GATEWAY_TIMEOUT,
             "request_timeout",
@@ -305,6 +337,22 @@ impl RawFileTarget {
     fn matches(&self, agent: &crate::agent_registry::AgentConnection) -> bool {
         self.temp_target_id.is_none() || (agent.temp_target_id() == self.temp_target_id
             && agent.visible_temp_root_name() == Some(self.root.as_str()))
+    }
+
+    // Called under the dispatch lock. A retained iframe may outlive its
+    // connection, but its token cannot follow a remapped or disabled root.
+    async fn check_preview(
+        &self, inner: &crate::state::AppStateInner, agent: &crate::agent_registry::AgentConnection,
+    ) -> Result<(), String> {
+        let Some(token) = &self.preview_token else { return Ok(()); };
+        let previews = inner.preview_sessions.read().await;
+        let valid = previews.get(token).is_some_and(|p| {
+            p.agent_id == self.agent_id && p.root == self.root
+                && p.expires_at > std::time::Instant::now()
+                && inner.sessions.get_session_by_principal(&p.session_id).is_some()
+                && agent.roots.iter().any(|r| r.enabled && r.name == p.root && r.path == p.root_path)
+        });
+        if valid { Ok(()) } else { Err("path_denied".into()) }
     }
 }
 
@@ -364,7 +412,7 @@ fn is_raw_chunk_retryable(err: &str) -> bool {
 /// overload → retryable 503, denied → 403, anything else → 400.
 /// (The upfront-stat path additionally checks structured `retryable` flags
 /// from the agent's stat response before falling through to this.)
-fn raw_file_refusal_response(err: &str) -> Response {
+pub(crate) fn raw_file_refusal_response(err: &str) -> Response {
     tracing::warn!("raw file request refused: {}", err);
     if is_raw_chunk_retryable(err) {
         return error_response(
@@ -418,7 +466,9 @@ async fn fetch_raw_stream_chunk(
         Ok(Ok(permit)) => permit,
         _ => return Err("Hub raw stream concurrency limit reached".to_string()),
     };
-    let result = request_raw_chunk_with_retry(state, target, offset, length).await;
+    let result = request_raw_with_retry(RAW_CHUNK_RETRY_BUDGET, Some(offset), |timeout| {
+        request_raw_chunk(state, target, offset, length, timeout)
+    }).await;
     drop(permit);
     result
 }
@@ -887,7 +937,7 @@ async fn serve_raw_file(
     // agent's content cache answer the first chunk from memory instantly).
     let needs_size_upfront = is_head || range_header.is_some() || if_none_match.is_some();
     let upfront = if needs_size_upfront {
-        match request_raw_file_size(&state, &target).await {
+        match raw_file_size(request_raw_stat(&state, &target, Duration::from_secs(30)).await) {
             Ok(size) => Some(size),
             Err(resp) => return resp,
         }
@@ -1147,23 +1197,25 @@ async fn serve_preview_document(
     target: RawFileTarget,
     document_base_url: String,
 ) -> Response {
-    let raw_permit = match tokio::time::timeout(
-        Duration::from_secs(30),
-        state.raw_read_semaphore.clone().acquire_owned(),
-    )
-    .await
-    {
-        Ok(Ok(permit)) => permit,
-        _ => {
-            return error_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "hub_overloaded",
-                "The server is busy streaming files. Please retry shortly.",
-                true,
-            )
+    // Failed iframe navigations can fire load even on a 503. Cover the
+    // initial stat with the same retry path as document chunks, within
+    // the stat deadline. Release capacity before sleeping between attempts.
+    let stat = request_raw_with_retry(Duration::from_secs(30), None, |timeout| {
+        let (state, target) = (&state, &target);
+        async move {
+            let started = tokio::time::Instant::now();
+            let _permit = match tokio::time::timeout(timeout, state.raw_read_semaphore.clone().acquire_owned()).await {
+                Ok(Ok(permit)) => permit,
+                _ => return Err("Hub raw stream concurrency limit reached".to_string()),
+            };
+            let value = request_raw_stat(state, target, timeout.saturating_sub(started.elapsed())).await?;
+            if value["error"] == "backend_offline" {
+                return Err("backend_offline".to_string());
+            }
+            Ok(value)
         }
-    };
-    let (file_size, initial_modified) = match request_raw_file_size(&state, &target).await {
+    }).await;
+    let (file_size, initial_modified) = match raw_file_size(stat) {
         Ok(size) => size,
         Err(resp) => return resp,
     };
@@ -1180,10 +1232,6 @@ async fn serve_preview_document(
             false,
         );
     }
-    // The semaphore bounds Agent round-trips, not response lifetime: drop the
-    // upfront permit before the chunked collect re-acquires per chunk.
-    drop(raw_permit);
-
     let raw = match collect_raw_file(&state, &target, file_size, initial_modified).await {
         Ok(raw) => raw,
         Err(resp) => return resp,
@@ -1376,12 +1424,13 @@ async fn fetch_first_chunk(
     Ok((chunk, done, size, chunk_modified))
 }
 
-async fn request_raw_file_size(
+async fn request_raw_stat(
     state: &AppState,
     target: &RawFileTarget,
-) -> Result<(u64, Option<String>), Response> {
+    timeout: Duration,
+) -> Result<serde_json::Value, String> {
     let req_id = format!("file_stat_{}", Uuid::new_v4());
-    let value = request_raw_agent(
+    request_raw_agent(
         state,
         target,
         req_id.clone(),
@@ -1390,10 +1439,19 @@ async fn request_raw_file_size(
             root: target.root.clone(),
             path: target.path.clone(),
         },
-        Duration::from_secs(30),
+        timeout,
     )
     .await
-    .map_err(|message| {
+}
+
+fn raw_file_size(result: Result<serde_json::Value, String>) -> Result<(u64, Option<String>), Response> {
+    let value = result.map_err(|message| {
+        if message == "path_denied" {
+            return raw_file_refusal_response(&message);
+        }
+        if message.contains("concurrency limit") {
+            return collect_raw_chunk_error(&message);
+        }
         tracing::warn!("raw file stat request failed: {}", message);
         error_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1442,13 +1500,12 @@ async fn request_raw_file_size(
     Ok((size, value["stat"]["modified"].as_str().map(str::to_string)))
 }
 
-async fn request_raw_chunk_with_retry(
-    state: &AppState,
-    target: &RawFileTarget,
-    offset: u64,
-    length: u64,
-) -> Result<RawStreamChunk, String> {
-    let deadline = tokio::time::Instant::now() + RAW_CHUNK_RETRY_BUDGET;
+async fn request_raw_with_retry<T, F: std::future::Future<Output = Result<T, String>>>(
+    budget: Duration,
+    offset: Option<u64>,
+    request: impl Fn(Duration) -> F,
+) -> Result<T, String> {
+    let deadline = tokio::time::Instant::now() + budget;
     let mut attempt = 0u32;
     let mut last_err: Option<String> = None;
     loop {
@@ -1460,7 +1517,7 @@ async fn request_raw_chunk_with_retry(
         attempt += 1;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let attempt_timeout = remaining.min(RAW_CHUNK_REQUEST_TIMEOUT);
-        match request_raw_chunk(state, target, offset, length, attempt_timeout).await {
+        match request(attempt_timeout).await {
             Ok(chunk) => return Ok(chunk),
             Err(err) if is_raw_chunk_retryable(&err) => {
                 last_err = Some(err.clone());
@@ -1480,12 +1537,11 @@ async fn request_raw_chunk_with_retry(
                 } else {
                     Duration::ZERO
                 };
-                tracing::warn!(
-                    "raw chunk offset={} attempt={} failed: {}, retrying",
-                    offset,
-                    attempt,
-                    err
-                );
+                if let Some(offset) = offset {
+                    tracing::warn!("raw chunk offset={} attempt={} failed: {}, retrying", offset, attempt, err);
+                } else {
+                    tracing::warn!("preview stat attempt={} failed: {}, retrying", attempt, err);
+                }
                 tokio::time::sleep((base_delay + jitter).min(remaining)).await;
             }
             Err(err) => return Err(err),
@@ -1529,6 +1585,7 @@ async fn request_raw_chunk(
         }
         // Recheck under the dispatch lock on every stat, retry and stream chunk.
         if !target.matches(agent) { return Err("temp_target_changed".into()); }
+        target.check_preview(&inner, agent).await?;
         let connection_id = agent.connection_id;
         let use_binary = agent.capabilities.binary_file_chunks;
         if use_binary {
@@ -1705,6 +1762,7 @@ async fn request_raw_agent(
         }
         // Recheck under the dispatch lock on every stat, retry and stream chunk.
         if !target.matches(agent) { return Err("temp_target_changed".into()); }
+        target.check_preview(&inner, agent).await?;
         let connection_id = agent.connection_id;
         let mut pending = inner.pending_responses.write().await;
         if pending.len() >= MAX_PENDING_RESPONSES {
@@ -2326,6 +2384,7 @@ mod tests {
             session_id: "session".to_string(),
             agent_id: "agent".to_string(),
             root: "root".to_string(),
+            root_path: "/tmp".into(),
             base_path: "".to_string(),
             absolute_base_url: "http://localhost".to_string(),
             created_at: now,
@@ -2572,6 +2631,7 @@ mod tests {
             session_id: principal_id.to_string(),
             agent_id: agent_id.to_string(),
             root: "test".to_string(),
+            root_path: "/tmp".into(),
             base_path: "".to_string(),
             absolute_base_url: "http://localhost".to_string(),
             created_at: now,
@@ -2593,6 +2653,76 @@ mod tests {
             builder = builder.header("sec-fetch-mode", mode);
         }
         builder.body(axum::body::Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn preview_navigation_recovers_if_the_initial_stat_loses_its_agent() {
+        let state = AppState::new(&test_config(), true);
+        let (tx, mut rx) = mpsc::channel(4);
+        register_mock_agent(&state, "a1", tx).await;
+        let principal = active_principal_id(&state).await;
+        insert_preview_session(&state, "tok", "a1", &principal).await;
+        let navigation = tokio::spawn(preview_resource_handler(
+            State(state.clone()), Path(("tok".into(), "test.html".into())),
+            build_preview_request("GET", Some("navigate"), "/api/preview/tok/test.html"),
+        ));
+        assert!(matches!(rx.recv().await, Some(HubMessage::FsStatRequest { .. })));
+        let connection = state.inner.read().await.agents.get("a1").unwrap().connection_id;
+        assert_eq!(state.fail_pending_for_connection("a1", connection).await, 1);
+        let (tx, agent) = spawn_mock_file_agent(state.clone(), "a1", 64, 64);
+        register_mock_agent(&state, "a1", tx).await;
+        let response = tokio::time::timeout(Duration::from_secs(5), navigation).await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-filebox-preview-document"], "1");
+        assert!(state.inner.read().await.pending_responses.read().await.is_empty());
+        agent.abort();
+    }
+
+    #[tokio::test]
+    async fn a_revoked_preview_cannot_resume_after_a_disconnect() {
+        let state = AppState::new(&test_config(), true);
+        let (tx, mut rx) = mpsc::channel(4);
+        register_mock_agent(&state, "a1", tx).await;
+        let principal = active_principal_id(&state).await;
+        insert_preview_session(&state, "tok", "a1", &principal).await;
+        let navigation = tokio::spawn(preview_resource_handler(
+            State(state.clone()), Path(("tok".into(), "report.html".into())),
+            build_preview_request("GET", Some("navigate"), "/api/preview/tok/report.html"),
+        ));
+        assert!(matches!(rx.recv().await, Some(HubMessage::FsStatRequest { .. })));
+        remove_preview_session(&state, "tok").await;
+        let connection = state.inner.read().await.agents.get("a1").unwrap().connection_id;
+        assert_eq!(state.fail_pending_for_connection("a1", connection).await, 1);
+        let (tx, mut replacement) = mpsc::channel(4);
+        register_mock_agent(&state, "a1", tx).await;
+        let response = tokio::time::timeout(Duration::from_secs(5), navigation).await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(replacement.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn retained_preview_cannot_follow_a_remapped_or_disabled_root() {
+        let state = AppState::new(&test_config(), true);
+        let (tx, mut rx) = mpsc::channel(4);
+        register_mock_agent(&state, "a1", tx).await;
+        let principal = active_principal_id(&state).await;
+        insert_preview_session(&state, "tok", "a1", &principal).await;
+        for (path, enabled) in [("/replacement", true), ("/tmp", false)] {
+            {
+                let mut inner = state.inner.write().await;
+                let root = &mut inner.agents.get_mut("a1").unwrap().roots[0];
+                root.path = path.into();
+                root.enabled = enabled;
+            }
+            for file in ["report.html", "figure.png"] {
+                let response = preview_resource_handler(
+                    State(state.clone()), Path(("tok".into(), file.into())),
+                    build_preview_request("GET", Some("navigate"), &format!("/api/preview/tok/{file}")),
+                ).await;
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+                assert!(rx.try_recv().is_err());
+            }
+        }
     }
 
     #[tokio::test]
@@ -2664,6 +2794,7 @@ mod tests {
                     session_id: principal,
                     agent_id: "a1".to_string(),
                     root: "test".to_string(),
+                    root_path: "/tmp".into(),
                     base_path: base_path.to_string(),
                     absolute_base_url: "https://filebox.example.com".to_string(),
                     created_at: now,
@@ -3007,7 +3138,9 @@ mod tests {
             tx,
             Arc::new(Notify::new()),
             0,
-            vec![],
+            vec![filebox_protocol::resources::RootConfig {
+                name: "test".into(), path: "/tmp".into(), enabled: true, pinned_folders: vec![],
+            }],
             0,
             vec![],
             Capabilities::default(),

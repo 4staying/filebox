@@ -194,7 +194,7 @@ export class PreviewController {
     const { panes, focusedPaneId, ratio, closed } = this.current?.layout ?? emptyWorkspace();
     return {
       reportUnavailable: this.reportUnavailable,
-      notice: this.notice, agentId: this.current?.agent.id, registrationId: this.current?.agent.registration_id,
+      notice: this.notice, agentId: this.current?.agent.id,
       panes, focusedPaneId, ratio, narrow: this.narrow, visible: !!panes.length && !this.current?.hidden,
       resources: this.resources, reading: this.reading, canReopen: !!closed.length,
       ...this.prefs, restoreAvailable: !!this.scope, ...this.commands,
@@ -337,7 +337,9 @@ export class PreviewController {
       }
     }
     const previous = this.current;
-    if (previous?.agent.id !== agent?.id || previous?.agent.registration_id !== agent?.registration_id) {
+    const reconnected = !!agent && previous?.agent.id === agent.id &&
+      previous.agent.registration_id !== agent.registration_id;
+    if (previous?.agent.id !== agent?.id) {
       this.save();
       this.notice = null;
       this.resources.clear();
@@ -357,7 +359,7 @@ export class PreviewController {
         this.commit(desk, layout);
         changed = true;
       }
-      if (this.current !== desk || rootMappings(desk.agent.roots) !== rootMappings(agent.roots)) {
+      if (reconnected || this.current !== desk || rootMappings(desk.agent.roots) !== rootMappings(agent.roots)) {
         this.bindReports(desk);
         changed = true;
       }
@@ -367,7 +369,7 @@ export class PreviewController {
     }
     this.narrow = narrow;
     this.prefs.offline = offline;
-    this.resources.setOffline(offline);
+    this.resources.setOffline(offline, reconnected);
     if (changed) this.emit();
   }
 

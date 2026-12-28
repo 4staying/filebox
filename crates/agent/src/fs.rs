@@ -735,6 +735,9 @@ pub fn read_file_range_with_metadata(
         return Err("Access denied: sensitive file".to_string());
     }
 
+    // A zero-byte preview probe checks whether the path can be opened NOW.
+    // Neither an old descriptor nor cached bytes establish current access.
+    let content_cache = content_cache.filter(|_| length != Some(0));
     // Skip canonicalize/open/stat while a recent alias is still fresh.
     if let Some(cache) = content_cache {
         if let Some((abs_path, file_len, mtime)) = cache.logical_lookup(root_name, rel_key) {
@@ -1431,6 +1434,25 @@ mod tests {
 
     fn small_cache() -> Arc<ContentCache> {
         Arc::new(ContentCache::new(1024 * 1024, 4 * 1024 * 1024))
+    }
+
+    #[test]
+    fn zero_byte_read_probes_reopen_the_file_even_with_warm_caches() {
+        for max_file_bytes in [1, 4096] {
+            let sb = Sandbox::new();
+            sb.write_file("report.html", b"report");
+            let roots = [sb.root()];
+            let cache = Arc::new(ContentCache::new(4096, max_file_bytes));
+            let read = |length| read_file_range_with_metadata(
+                &roots, "test", "report.html", 0, Some(length), Some(&cache), None,
+            );
+            assert_eq!(read(6).unwrap().data, b"report");
+            assert!(read(0).unwrap().data.is_empty());
+            // Neither cached bytes nor a previously opened descriptor can
+            // establish that the path can still be opened.
+            fs::remove_file(sb.root_path.join("report.html")).unwrap();
+            assert!(read(0).is_err());
+        }
     }
 
     #[test]

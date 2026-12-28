@@ -124,6 +124,9 @@ pub fn preview_document_csp(base_url: &str) -> String {
 /// (scroll-to-top) is left alone.
 const ANCHOR_FIXUP_SCRIPT: &str = r##"<script>
 (function () {
+  // A failed navigation can also fire iframe.onload. Only an injected
+  // document sends this rendering hint. Never send the URL or token.
+  if (window.parent !== window) window.parent.postMessage('filebox-preview-document', window.location.origin);
   document.addEventListener('click', function (e) {
     if (!e.target || typeof e.target.closest !== 'function') return;
     var a = e.target.closest('a[href^="#"]');

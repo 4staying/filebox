@@ -46,7 +46,6 @@ export interface PreviewControls extends Layout {
   resources: ResourceStore;
   reading: ReadingStore;
   agentId?: string;
-  registrationId?: string;
   notice: string | null;
   dismissNotice: () => void;
   reportUnavailable: (root: string, path: string, denied: boolean) => void;

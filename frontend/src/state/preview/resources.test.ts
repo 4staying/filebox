@@ -317,6 +317,147 @@ describe('preview resource leases', () => {
     expect(store.get('a').status).toBe('ready');
   });
 
+  it('revalidates only visible versions on replacement and ignores late reads even without an offline poll', async () => {
+    const transfer = deferred<typeof body>();
+    fetchBody.mockReturnValueOnce(transfer.promise);
+    const html = tab('report', 'left', 'html');
+    const book = tab('book', 'right', 'ipynb');
+    show(book);
+    await settle();
+    show(html, tab());
+    await settle();
+    const published = store.get('report').version;
+    expect(stat).toHaveBeenCalledTimes(3);
+    store.setOffline(false, true);
+    expect(fetchBody.mock.calls[0][4].aborted).toBe(true);
+    expect(store.active('report', 'left')).toBe(false);
+    await settle();
+    expect(store.active('report', 'left')).toBe(true);
+    expect(store.get('report')).toMatchObject({ status: 'ready', version: published });
+    expect(stat).toHaveBeenCalledTimes(5);
+    expect(stat.mock.calls.filter(args => args[4]).map(args => args[2])).toEqual(['/report.html']);
+    expect(fetchBody).toHaveBeenCalledTimes(2);
+    transfer.resolve({ ...body, data: new ArrayBuffer(99) });
+    await settle();
+    expect(store.get('a').data).toBe(data);
+    show(book);
+    expect(store.active('book', 'right')).toBe(false);
+    await settle();
+    expect(stat).toHaveBeenCalledTimes(6);
+    expect(stat.mock.calls[5][4]).toBe(true);
+    expect(store.get('book')).toMatchObject({ status: 'ready', version: 1 });
+  });
+
+  it('keeps a cancelled reconnect check cancelled until Retry and ignores its late success', async () => {
+    show(tab());
+    await settle();
+    const stale = deferred<typeof meta>();
+    stat.mockReturnValueOnce(stale.promise);
+    store.setOffline(false, true);
+    store.cancel('a', 'a');
+    expect(stat.mock.calls[1][3]?.aborted).toBe(true);
+    stale.resolve(meta);
+    store.revalidate();
+    store.setOffline(true);
+    store.setOffline(false, true);
+    await settle();
+    expect(stat).toHaveBeenCalledTimes(2);
+    expect(store.get('a', 'a')).toMatchObject({ status: 'cancelled', version: 0, data: null });
+    store.retry('a', 'a');
+    await settle();
+    expect(stat).toHaveBeenCalledTimes(3);
+    expect(fetchBody.mock.calls[1][3]).toBe(true);
+    expect(store.get('a', 'a').status).toBe('ready');
+  });
+
+  it('cancelling one copy does not abort the other copy’s permission check or defeat revocation', async () => {
+    show(tab(), tab('a', 'right'));
+    await settle();
+    const check = deferred<typeof meta>();
+    stat.mockReturnValueOnce(check.promise);
+    store.setOffline(false, true);
+    store.cancel('a', 'a');
+    expect(store.get('a', 'a').data).toBeNull();
+    expect(stat.mock.calls[1][3]?.aborted).toBe(false);
+    check.resolve({ ...meta, denied: true });
+    await settle();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('a');
+    expect(store.get('a', 'right').data).toBeNull();
+    expect(store.get('a', 'a').status).toBe('idle');
+  });
+
+  it('retires a stale check, even if it finishes with a denial after the new registration', async () => {
+    const stale = deferred<typeof meta>();
+    stat.mockReturnValueOnce(stale.promise);
+    show(tab(), tab('a', 'other'));
+    store.setOffline(true);
+    expect(stat.mock.calls[0][3]?.aborted).toBe(true);
+    store.setOffline(false, true);
+    await settle();
+    stale.resolve({ ...meta, denied: true });
+    await settle();
+    expect(revoke).not.toHaveBeenCalled();
+    expect(store.get('a')).toMatchObject({ version: 1, status: 'ready', data });
+    expect(fetchBody).toHaveBeenCalledOnce();
+    stat.mockResolvedValueOnce({ ...meta, denied: true });
+    store.setOffline(false, true);
+    await settle();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('a');
+    expect(store.get('a', 'other').data).toBeNull();
+  });
+
+  it('distinguishes an absent registration from a missing file or a path escaping its root', async () => {
+    show(tab());
+    await settle();
+    stat.mockRejectedValueOnce({ status: 404, error: 'backend_offline', retryable: false });
+    store.setOffline(false, true);
+    await settle();
+    expect(store.get('a')).toMatchObject({ version: 1, status: 'error', data });
+    stat.mockResolvedValueOnce({ ...meta, permissions: '100600' });
+    store.setOffline(false, true);
+    await settle();
+    expect(fetchBody.mock.calls[1][3]).toBe(true);
+    stat.mockRejectedValueOnce({ error: 'Path is outside root: /a.pdf' });
+    store.setOffline(false, true);
+    await settle();
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('a');
+    expect(store.get('a').data).toBeNull();
+  });
+
+  it('keeps the size gate and never reuses an unverified version or a prior confirmation', async () => {
+    const large = { ...meta, size: 4 * 1024 * 1024 };
+    stat.mockResolvedValue(large);
+    show(tab('a', 'a', 'html'));
+    await settle();
+    store.confirm('a');
+    await settle();
+    expect(store.get('a').version).toBe(1);
+    stat.mockResolvedValueOnce({ ...large, modified: null });
+    store.setOffline(false, true);
+    await settle();
+    expect(store.get('a')).toMatchObject({ status: 'confirm', version: 0 });
+    stat.mockResolvedValueOnce(null);
+    store.setOffline(false, true);
+    store.confirm('a');
+    await settle();
+    expect(store.get('a')).toMatchObject({ status: 'error', version: 0, size: null });
+  });
+
+  it('rebuilds Office outputs through their source and never checks old conversion paths', async () => {
+    const office = tab('office', 'owner', 'docx');
+    convert.mockResolvedValue([{ format: 'pdf', cache_key: 'x', label: 'Sheet', size: 16 }]);
+    show(office);
+    await settle();
+    store.mountOutput({ ...office, key: 'pdf', parent: 'office', path: '/old.pdf', threshold: 100, format: 'pdf' });
+    await settle();
+    stat.mockClear();
+    store.setOffline(false, true);
+    await settle();
+    expect(store.get('pdf').data).toBeNull();
+    expect(stat.mock.calls.map(args => args[2])).toEqual(['/office.docx']);
+    expect(convert).toHaveBeenCalledTimes(2);
+  });
+
   it('shares one Office conversion, then fetches derived output only for the appropriate views', async () => {
     const outputs = [{ format: 'pdf' as const, cache_key: 'x', label: 'Document', size: 16 }];
     convert.mockResolvedValue(outputs);

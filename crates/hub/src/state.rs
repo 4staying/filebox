@@ -62,6 +62,8 @@ pub struct PreviewSession {
     pub session_id: String,
     pub agent_id: String,
     pub root: String,
+    /// A retained sandbox must not follow a logical root to a different directory.
+    pub root_path: String,
     pub base_path: String,
     /// Absolute origin (`scheme://host`) captured at session creation. The
     /// document-mode injector uses it to build the absolute `<base>` href and

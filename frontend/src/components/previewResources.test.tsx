@@ -25,6 +25,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  host.remove();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -92,6 +93,7 @@ it('immediately shows transfers, file changes, size confirmation and offline err
 });
 
 it.each(['report.html', 'analysis.ipynb'])('clears rebuild and expiry hints independently for %s', async path => {
+  document.body.appendChild(host);
   const reading = new ReadingStore();
   const sessions = vi.spyOn(api, 'createPreviewSession').mockResolvedValue({
     base_url: '/preview/', document_url: '/preview/document', expires_in_sec: 10,
@@ -108,7 +110,12 @@ it.each(['report.html', 'analysis.ipynb'])('clears rebuild and expiry hints inde
     ));
   }
   const frame = () => host.querySelector('iframe')!;
-  const load = () => act(() => { frame().dispatchEvent(new Event('load')); });
+  const load = () => act(() => {
+    window.dispatchEvent(new MessageEvent('message', {
+      source: frame().contentWindow, origin: 'null', data: 'filebox-preview-document',
+    }));
+    frame().dispatchEvent(new Event('load'));
+  });
   const reload = () => host.querySelector<HTMLButtonElement>('[aria-label="Reload preview"]')!;
   const open = () => host.querySelector<HTMLButtonElement>('[aria-label="Open in new window"]')!;
 

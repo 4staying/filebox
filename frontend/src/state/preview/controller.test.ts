@@ -172,16 +172,18 @@ it('preserves independent layouts across A, B, A and discards remapped inactive 
   expect(c.get().canReopen).toBe(false);
 });
 
-it('drops readers on disconnect and registration changes without clearing the layout', () => {
+it('rechecks on a replacement registration but clears resources when the Agent disappears', () => {
   const { controller: c, current } = start();
   const clear = vi.spyOn(c.resources, 'clear');
+  const revalidate = vi.spyOn(c.resources, 'revalidate');
   c.open(input('notes.md'));
   const first = current();
   c.connect({ ...a, registration_id: 'r2' }, [], false, 'scope', false);
-  expect(clear).toHaveBeenCalledOnce();
+  expect(clear).not.toHaveBeenCalled();
+  expect(revalidate).toHaveBeenCalledExactlyOnceWith(true);
   expect(current()).toBe(first);
   c.disconnect();
-  expect(clear).toHaveBeenCalledTimes(2);
+  expect(clear).toHaveBeenCalledOnce();
   expect(current()).toBeUndefined();
   c.connect(a, [a], false, 'scope', false);
   expect(current()).toBe(first);
