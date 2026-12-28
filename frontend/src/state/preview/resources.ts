@@ -69,8 +69,19 @@ interface Slot {
   queued?: RequestMode;
 }
 
-function metadataMatches(a: Metadata | undefined, b: Metadata) {
-  return !!a?.modified && a.size === b.size && a.modified === b.modified && a.permissions === b.permissions;
+function sameAttributes(a: Metadata, b: Metadata) {
+  return a.size === b.size && (a.permissions ?? null) === (b.permissions ?? null);
+}
+
+function sameMetadata(a: Metadata | undefined, b: Metadata) {
+  return !!a && sameAttributes(a, b) && a.modified === b.modified;
+}
+
+// OfficeOutputProvider keys a conversion by source version and cache path.
+// Once loaded, its bytes live until the source is replaced or evicted. Only
+// the source owns change/offline notices and can regenerate the conversion.
+function loadedOfficeOutput(slot: Slot) {
+  return !!slot.source.parent && slot.snapshot.version > 0;
 }
 
 function weight(s: ResourceSnapshot) {
@@ -218,6 +229,9 @@ export class ResourceStore {
             : EMPTY);
         }
       } else if (entered) {
+        // Changing worksheets can leave the source tab active throughout.
+        const parent = slot.source.parent && this.slots.get(slot.source.parent);
+        if (parent && this.needed(parent)) this.queue(parent, 'check');
         this.queue(slot, 'check');
       }
     }
@@ -320,6 +334,7 @@ export class ResourceStore {
     for (const slot of this.slots.values()) {
       this.stop(slot);
       slot.checkedAt = 0;
+      if (loadedOfficeOutput(slot)) continue;
       if (reconnected) slot.pending = undefined;
       if (reconnected && slot.source.format === 'office') {
         // Converted outputs belong to the former Agent process.
@@ -413,6 +428,7 @@ export class ResourceStore {
   }
 
   private queue(slot: Slot, mode: RequestMode) {
+    if (mode === 'check' && loadedOfficeOutput(slot)) return;
     if (this.offline) {
       this.publish(slot, { status: 'error', error: 'The agent is offline.' });
       return;
@@ -424,8 +440,8 @@ export class ResourceStore {
     this.publish(slot, {
       // Rechecking an unconfirmed large file must never temporarily make
       // its previous size look like approval to a session-based viewer.
-      ...(!slot.snapshot.version && mode !== 'confirm' ? EMPTY : {}),
-      status: mode === 'confirm' ? 'loading' : 'checking',
+      ...(!slot.snapshot.version ? EMPTY : {}),
+      status: 'checking',
       error: null, received: 0, total: null, retrying: false, slow: false, message: '',
     });
   }
@@ -485,7 +501,6 @@ export class ResourceStore {
       if (slot.job === job) this.publish(slot, { retrying: true });
     };
     const metadata = url ? { size: 0, modified: null }
-      : mode === 'confirm' ? slot.pending
       : await retryAsync((_, attempt) => statPath(agentId, root, path, attempt, slot.snapshot.reconnecting), {
           maxAttempts: 3, maxDurationMs: 90_000, agentId, signal, onRetry: retry,
         });
@@ -495,15 +510,30 @@ export class ResourceStore {
     if ('entry_type' in metadata && metadata.entry_type === 'directory') throw { error: 'not_found' };
 
     const { size } = metadata;
-    const previous = slot.snapshot.version > 0;
+    const previous = slot.snapshot.version ? slot.metadata : undefined;
     const reconnecting = slot.snapshot.reconnecting;
-    if (!metadataMatches(slot.approved, metadata)) slot.approved = undefined;
-    const changed = !metadataMatches(slot.metadata, metadata);
+    // An ordinary path without an mtime cannot reuse an earlier approval.
+    // A converted sheet/PDF also has its version bound into the slot key.
+    const versioned = !!metadata.modified || !!slot.source.parent;
+    if (!versioned || !sameMetadata(slot.approved, metadata)) slot.approved = undefined;
+    // The file can change while the size prompt is open. Apply a click only
+    // to the metadata the reader saw, and check the CSV limit again below.
+    if (!sameMetadata(slot.pending, metadata)) slot.pending = undefined;
+    if (mode === 'confirm' && slot.pending) slot.approved = metadata;
+    const changed = !versioned || !sameMetadata(previous, metadata);
     if (previous && mode === 'check' && (!reconnecting || !changed)) {
       slot.checkedAt = Date.now();
+      if (changed && slot.pending) {
+        this.publish(slot, { status: 'confirm', size, retrying: false, slow: false });
+        return;
+      }
+      // A missing timestamp on either side leaves the comparison uncertain
+      // unless size or permissions already establish a change.
+      const uncertain = (!previous.modified || !metadata.modified) && sameAttributes(previous, metadata);
       this.publish(slot, {
         status: changed ? 'changed' : 'ready', retrying: false, slow: false, reconnecting: false,
-        message: !metadata.modified ? 'Could not verify the file version.' : '',
+        size: previous.size,
+        message: uncertain ? 'Could not verify the file version.' : '',
       });
       return;
     }
@@ -515,13 +545,12 @@ export class ResourceStore {
       this.publish(slot, { ...EMPTY, size, status: 'error', error: 'CSV is too large to preview.' });
       return;
     }
-    if (size >= threshold && !slot.approved && mode !== 'confirm') {
+    if (size >= threshold && !slot.approved) {
       slot.pending = metadata;
       slot.checkedAt = Date.now();
       this.publish(slot, { ...(reconnecting ? EMPTY : {}), status: 'confirm', size, slow: false, retrying: false });
       return;
     }
-    if (mode === 'confirm') slot.approved = metadata;
     slot.pending = undefined;
     this.publish(slot, { ...(reconnecting ? EMPTY : {}), status: 'loading', size, total: size, retrying: false });
     const force = mode !== 'check' || reconnecting;
@@ -534,10 +563,12 @@ export class ResourceStore {
       });
     } else if (format !== 'html') {
       const asText = format === 'text' || format === 'csv' || format === 'markdown';
+      // At or above the threshold only the confirmed byte count is allowed.
+      const maxBytes = size >= threshold ? size : threshold - 1;
       body = await fetchPreviewBody(url ?? fileRawUrl(agentId, root, path), agentId, asText, force, signal,
         (received, total) => {
           if (slot.job === job) this.publish(slot, { received, total, retrying: false });
-        }, retry);
+        }, retry, maxBytes);
     }
     if (slot.job !== job) return;
     if (format === 'office' && previous) this.dropOutputs(slot.source.key);

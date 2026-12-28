@@ -216,6 +216,84 @@ describe('preview resource leases', () => {
     expect(fetchBody).toHaveBeenCalledTimes(2);
   });
 
+  it('checks the current CSV size before accepting a pending confirmation', async () => {
+    stat.mockResolvedValue({ ...meta, size: 3 * 1024 * 1024 });
+    show(tab('a', 'a', 'csv'));
+    await settle();
+    expect(store.get('a').status).toBe('confirm');
+    stat.mockResolvedValue({ ...meta, size: 16 * 1024 * 1024, modified: 'M2' });
+    store.confirm('a');
+    await settle();
+    expect(store.get('a')).toMatchObject({ status: 'error', error: 'CSV is too large to preview.' });
+    expect(fetchBody).not.toHaveBeenCalled();
+  });
+
+  it('limits CSV transfers to the automatic threshold or the explicitly approved size', async () => {
+    show(tab('a', 'a', 'csv'));
+    await settle();
+    expect(fetchBody.mock.calls[0][7]).toBe(2 * 1024 * 1024 - 1);
+    const size = 3 * 1024 * 1024;
+    stat.mockResolvedValue({ ...meta, size, modified: 'M2' });
+    store.refresh('a');
+    await settle();
+    store.confirm('a');
+    await settle();
+    expect(fetchBody.mock.calls[1][7]).toBe(size);
+  });
+
+  it('keeps an updated PDF confirmation on return and asks again if that version changed', async () => {
+    show(tab());
+    await settle();
+    const large = { ...meta, size: 20 * 1024 * 1024, modified: 'M2' };
+    stat.mockResolvedValue(large);
+    store.refresh('a');
+    await settle();
+    expect(store.get('a').status).toBe('confirm');
+    store.revalidate(true);
+    await settle();
+    expect(store.get('a')).toMatchObject({ status: 'confirm', version: 1, data });
+    stat.mockResolvedValue({ ...large, modified: 'M3' });
+    store.confirm('a');
+    await settle();
+    expect(store.get('a').status).toBe('confirm');
+    expect(fetchBody).toHaveBeenCalledOnce();
+    store.confirm('a');
+    await settle();
+    expect(store.get('a')).toMatchObject({ status: 'ready', version: 2 });
+  });
+
+  it.each(['pdf', 'csv'])('verifies standalone %s files independently of Office outputs', async ext => {
+    show(tab('a', 'a', ext));
+    await settle();
+    store.revalidate(true);
+    await settle();
+    expect(store.get('a')).toMatchObject({ status: 'ready', message: '' });
+    stat.mockResolvedValue({ ...meta, modified: null });
+    store.revalidate(true);
+    await settle();
+    expect(store.get('a')).toMatchObject({ status: 'changed', message: 'Could not verify the file version.' });
+    stat.mockResolvedValue({ ...meta, modified: 'M2' });
+    store.revalidate(true);
+    await settle();
+    expect(store.get('a')).toMatchObject({ status: 'changed', message: '' });
+    expect(fetchBody).toHaveBeenCalledOnce();
+  });
+
+  it('distinguishes missing timestamps from definite changes to file size or permissions', async () => {
+    stat.mockResolvedValueOnce({ ...meta, modified: null });
+    show(tab());
+    await settle();
+    store.revalidate(true);
+    await settle();
+    expect(store.get('a')).toMatchObject({ status: 'changed', message: 'Could not verify the file version.' });
+    for (const change of [{ size: 17 }, { permissions: '100600' }]) {
+      stat.mockResolvedValueOnce({ ...meta, modified: null, ...change });
+      store.revalidate(true);
+      await settle();
+      expect(store.get('a')).toMatchObject({ status: 'changed', message: '' });
+    }
+  });
+
   it('bounds narrow loads and retains the most recent of equally used files', async () => {
     const transfer = deferred<typeof body>();
     fetchBody.mockReturnValueOnce(transfer.promise);
@@ -456,6 +534,90 @@ describe('preview resource leases', () => {
     expect(store.get('pdf').data).toBeNull();
     expect(stat.mock.calls.map(args => args[2])).toEqual(['/office.docx']);
     expect(convert).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['pdf', 'csv'] as const)('rechecks only the source of a loaded Office %s', async format => {
+    const office = tab('office', 'owner', format === 'pdf' ? 'docx' : 'xlsx');
+    const cache_key = 'a'.repeat(64);
+    const path = '/.filebox/office-cache/' + cache_key + '.' + format;
+    const output = { ...meta, path, modified: null, permissions: null };
+    let source = { ...meta, path: office.path };
+    stat.mockImplementation(async (_, __, p) => p === path ? output : source);
+    convert.mockResolvedValue([{ format, cache_key, label: 'Preview', size: output.size }]);
+    show(office);
+    await settle();
+    store.mountOutput({ ...office, key: 'output', parent: 'office', path, threshold: 100, format });
+    await settle();
+    const version = store.get('output').version;
+    expect(version).toBeGreaterThan(0);
+    show();
+    await vi.advanceTimersByTimeAsync(2001);
+    show(office);
+    await settle();
+    expect(store.get('office').status).toBe('ready');
+    expect(store.get('output')).toMatchObject({ status: 'ready', version, message: '' });
+    expect(stat.mock.calls.map(args => args[2])).toEqual([office.path, path, office.path]);
+    store.setOffline(true);
+    expect(store.get('office').status).toBe('error');
+    expect(store.get('output').status).toBe('ready');
+    source = { ...source, modified: 'M2' };
+    store.setOffline(false);
+    await settle();
+    expect(store.get('office')).toMatchObject({ status: 'changed', message: '' });
+    expect(store.get('output')).toMatchObject({ status: 'ready', version, message: '' });
+    expect(convert).toHaveBeenCalledOnce();
+    expect(fetchBody).toHaveBeenCalledOnce();
+    store.refresh('office');
+    await settle();
+    expect(convert).toHaveBeenCalledTimes(2);
+    expect(store.get('output').status).toBe('idle');
+  });
+
+  it('retains a large worksheet approval only for the same output after eviction', async () => {
+    const office = tab('office', 'owner', 'xlsx');
+    const path = '/.filebox/office-cache/' + 'b'.repeat(64) + '.csv';
+    const sheet = { ...meta, path, modified: null, size: 10 * 1024 * 1024 };
+    stat.mockImplementation(async (_, __, p) => p === path ? sheet : meta);
+    convert.mockResolvedValue([{ format: 'csv', cache_key: 'b'.repeat(64), label: 'Sheet', size: sheet.size }]);
+    fetchBody.mockResolvedValue({ data: null, text: 'x'.repeat(sheet.size), mime: 'text/csv' });
+    store.reconcile([office], true);
+    await settle();
+    const descriptor = { ...office, key: 'sheet', parent: 'office', path, threshold: 2 * 1024 * 1024, format: 'csv' as const };
+    const leave = store.mountOutput(descriptor);
+    await settle();
+    expect(store.get('sheet').status).toBe('confirm');
+    store.confirm('sheet');
+    await settle();
+    leave();
+    expect(store.get('sheet').text).toBeNull();
+    const leaveAgain = store.mountOutput(descriptor);
+    await settle();
+    expect(store.get('sheet').status).toBe('ready');
+    expect(fetchBody).toHaveBeenCalledTimes(2);
+    leaveAgain();
+    stat.mockResolvedValueOnce({ ...sheet, size: sheet.size + 1 });
+    store.mountOutput(descriptor);
+    await settle();
+    expect(store.get('sheet').status).toBe('confirm');
+    expect(fetchBody).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks source access when returning to a cached worksheet within the same tab', async () => {
+    const office = tab('office', 'owner', 'xlsx');
+    convert.mockResolvedValue([{ format: 'csv', cache_key: 'x', label: 'Sheet', size: 16 }]);
+    show(office);
+    await settle();
+    const descriptor = { ...office, key: 'sheet', parent: 'office', path: '/cache.csv', threshold: 100, format: 'csv' as const };
+    const leave = store.mountOutput(descriptor);
+    await settle();
+    leave();
+    await vi.advanceTimersByTimeAsync(2001);
+    stat.mockRejectedValueOnce({ error: 'permission_denied' });
+    store.mountOutput(descriptor);
+    await settle();
+    expect(stat.mock.calls.at(-1)?.[2]).toBe(office.path);
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('office');
+    expect(store.get('sheet').status).toBe('idle');
   });
 
   it('shares one Office conversion, then fetches derived output only for the appropriate views', async () => {

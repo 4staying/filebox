@@ -30,11 +30,14 @@ async function mockHub(page: Page, office = true) {
         return;
       case '/api/fs/list':
         return route.fulfill({ json: { items, next_cursor: null } });
-      case '/api/fs/stat':
+      case '/api/fs/stat': {
         counts.stats++;
+        const output = path?.startsWith('/.filebox/office-cache/');
         return route.fulfill({ json: {
-          stat: { ...items[0], path }, read_verified: url.searchParams.get('verify_read') === 'true',
+          stat: { ...items[0], path, ...(output ? { modified: null, permissions: null } : {}) },
+          read_verified: url.searchParams.get('verify_read') === 'true',
         } });
+      }
       case '/api/preview/sessions':
         counts.sessions++;
         return route.fulfill({ json: {
@@ -128,6 +131,7 @@ test('notebook previews use a sandbox session instead of retrieving executable s
 });
 
 test('Office views share conversion and worksheet bytes and remember distinct sheet choices', async ({ page }) => {
+  await page.clock.install();
   const counts = await mockHub(page);
   await page.getByText('book.xlsx', { exact: true }).first().click();
   await expect(page.getByRole('cell', { name: 'January' })).toBeVisible();
@@ -145,9 +149,19 @@ test('Office views share conversion and worksheet bytes and remember distinct sh
   await page.getByText('info.md', { exact: true }).first().click();
   await expect(page.getByRole('heading', { name: 'Hello' })).toBeVisible();
   await expect(page.locator('[data-preview-body][inert]')).toHaveCount(1);
+  await page.clock.fastForward(2100);
+  const before = counts.stats;
+  const checked = page.waitForResponse(res => {
+    const url = new URL(res.url());
+    return url.pathname === '/api/fs/stat' && url.searchParams.get('path') === '/book.xlsx';
+  });
   await page.getByRole('tab', { name: /book.xlsx/ }).last().click();
+  await checked;
   await expect(page.getByRole('cell', { name: 'February' })).toHaveCount(1);
   expect(await second.getByLabel('Worksheet').evaluate((node, previous) => node === previous, worksheet)).toBe(true);
+  await expect(page.getByText('Could not verify the file version.')).toHaveCount(0);
+  expect(counts.stats).toBe(before + 1);
+  expect(counts.raw).toBe(3);
   expect(counts.conversions).toBe(1);
 });
 

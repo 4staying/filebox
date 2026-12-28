@@ -25,6 +25,27 @@ it('decodes only the full retried response and bypasses HTTP cache on refresh', 
   expect(retry).toHaveBeenCalledTimes(1);
 });
 
+it.each(['9', undefined])('stops an oversized download without retrying (Content-Length %s)', async length => {
+  const cancel = vi.fn();
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(8));
+      controller.enqueue(new Uint8Array(1));
+    },
+    cancel,
+  });
+  const raw = vi.fn().mockResolvedValue(new Response(stream, {
+    headers: length ? { 'content-length': length } : {},
+  }));
+  vi.stubGlobal('fetch', raw);
+  const progress = vi.fn();
+  await expect(fetchPreviewBody('/file', 'a', true, false, new AbortController().signal, progress, vi.fn(), 8))
+    .rejects.toMatchObject({ error: 'preview_size_changed', retryable: false });
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(raw).toHaveBeenCalledOnce();
+  expect(progress.mock.calls.map(([n]) => n)).toEqual(length ? [] : [0, 8]);
+});
+
 it('cancels a queued Office conversion without starting LibreOffice', async () => {
   const convert = vi.spyOn(api, 'officeConvert');
   const job = new AbortController();
