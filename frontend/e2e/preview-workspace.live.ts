@@ -11,6 +11,8 @@ test('production viewers share a read, restore within one login and revalidate o
   const folder = resolve(cwd, 'fixtures');
   await mkdir(folder, { recursive: true });
   const source = resolve(folder, 'notes.md');
+  const report = resolve(folder, 'report.html');
+  await writeFile(report, '<input aria-label="Note"><div style="height:4000px"></div>');
   const document = '# First version\n\n' + 'A paragraph of test data.\n\n'.repeat(160);
   await writeFile(source, document);
   const soffice = process.env.FILEBOX_TEST_SOFFICE;
@@ -102,6 +104,27 @@ test('production viewers share a read, restore within one login and revalidate o
     await page.getByTitle('Refresh preview').first().click();
     await expect(headings).toHaveCount(0);
     await expect(page.getByText('The file is no longer available.')).toHaveCount(2);
+    // Keep the actual opaque sandbox (including state which the parent
+    // cannot read) across a new registration with the same Agent and root.
+    await page.getByText('report.html', { exact: true }).first().click();
+    const frame = page.locator('iframe[title="HTML Preview"]');
+    const note = frame.contentFrame().getByLabel('Note');
+    await note.fill('Still reading');
+    await note.evaluate(el => el.ownerDocument.defaultView!.scrollTo(0, 600));
+    const original = await frame.elementHandle();
+    await stop(agent);
+    await expect(page.getByTitle(/^isolated-test \(Offline/)).toBeVisible({ timeout: 12000 });
+    await expect(note).toHaveValue('Still reading');
+    const check = page.waitForResponse(res => {
+      const url = new URL(res.url());
+      return url.pathname === '/api/fs/stat' && url.searchParams.get('path') === '/report.html';
+    });
+    agent = startAgent();
+    await expect(online).toBeVisible({ timeout: 12000 });
+    expect((await check).ok()).toBe(true);
+    await expect(note).toHaveValue('Still reading');
+    expect(await frame.evaluate((el, before) => el === before, original)).toBe(true);
+    expect(await note.evaluate(el => el.ownerDocument.defaultView!.scrollY)).toBe(600);
     if (soffice) {
       let conversions = 0;
       let sheetReads = 0;

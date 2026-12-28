@@ -24,7 +24,7 @@ type Reader = FileRef & {
   // Standalone raw hooks already know their URL and completed their gate.
   url?: string;
 };
-type Metadata = Pick<FileStat, 'size' | 'modified'>;
+type Metadata = Pick<FileStat, 'size' | 'modified' | 'permissions'>;
 type RequestMode = 'check' | 'refresh' | 'confirm';
 
 export interface ResourceSnapshot {
@@ -36,6 +36,7 @@ export interface ResourceSnapshot {
   total: number | null;
   slow: boolean;
   retrying: boolean;
+  reconnecting: boolean;
   message: string;
   data: ArrayBuffer | null;
   mime: string;
@@ -45,7 +46,7 @@ export interface ResourceSnapshot {
 
 const EMPTY: ResourceSnapshot = {
   status: 'idle', version: 0, size: null, error: null, received: 0, total: null,
-  slow: false, retrying: false, message: '', data: null, mime: '', text: null, outputs: null,
+  slow: false, retrying: false, reconnecting: false, message: '', data: null, mime: '', text: null, outputs: null,
 };
 const CANCELLED: ResourceSnapshot = { ...EMPTY, status: 'cancelled', error: 'Cancelled' };
 
@@ -69,7 +70,7 @@ interface Slot {
 }
 
 function metadataMatches(a: Metadata | undefined, b: Metadata) {
-  return !!a?.modified && a.size === b.size && a.modified === b.modified;
+  return !!a?.modified && a.size === b.size && a.modified === b.modified && a.permissions === b.permissions;
 }
 
 function weight(s: ResourceSnapshot) {
@@ -82,11 +83,13 @@ function isDenied(error: unknown) {
   const status = (error as { status?: number })?.status;
   return status === 401 || status === 403 || isAccessDenied(error) || [
     'unauthorized', 'session_expired', 'path_denied', 'denied_sensitive_path',
-    'root_unavailable', 'invalid_root_name',
+    'root_unavailable', 'invalid_root_name', 'Path is outside root',
   ].includes(extractErrorCode(error));
 }
 
 function isMissing(error: unknown) {
+  // A Hub without a registration yet can also return HTTP 404.
+  if (extractErrorCode(error) === 'backend_offline') return false;
   return (error as { status?: number })?.status === 404 ||
     ['not_found', 'file_unavailable', 'file_not_found', 'path_not_found', 'office_source_unavailable'].includes(extractErrorCode(error));
 }
@@ -118,7 +121,7 @@ export class ResourceStore {
 
   active(key: string, owner: string) {
     const slot = this.slots.get(key);
-    return !this.offline && !!slot?.readers.has(owner) && !slot.cancelled.has(owner);
+    return !this.offline && !!slot?.readers.has(owner) && !slot.cancelled.has(owner) && !slot.snapshot.reconnecting;
   }
 
   subscribe(key: string, listener: () => void) {
@@ -307,15 +310,32 @@ export class ResourceStore {
     }
   }
 
-  setOffline(offline: boolean) {
-    if (this.offline === offline) return;
+  setOffline(offline: boolean, reconnected = false) {
+    if (this.offline === offline && !reconnected) return;
     this.offline = offline;
-    if (!offline) return this.revalidate(true);
+    // A replacement socket can arrive without an intervening offline poll.
+    // Retire its predecessor's jobs even in that case. Parked tabs wait for
+    // their next lease, just like an ordinary return from the background.
+    if (!offline && !reconnected) return this.revalidate(true);
     for (const slot of this.slots.values()) {
       this.stop(slot);
       slot.checkedAt = 0;
-      if (this.needed(slot)) this.publish(slot, { status: 'error', error: 'The agent is offline.', slow: false, retrying: false });
+      if (reconnected) slot.pending = undefined;
+      if (reconnected && slot.source.format === 'office') {
+        // Converted outputs belong to the former Agent process.
+        this.dropOutputs(slot.source.key);
+        this.publish(slot, EMPTY);
+      }
+      if (offline && this.needed(slot)) {
+        this.publish(slot, {
+          status: 'error', error: 'The agent is offline.', slow: false, retrying: false,
+          reconnecting: !!slot.snapshot.version,
+        });
+      } else if (reconnected && slot.snapshot.version) {
+        this.publish(slot, { reconnecting: true });
+      }
     }
+    if (!offline) this.revalidate(true);
   }
 
   revalidate(force = false) {
@@ -347,8 +367,14 @@ export class ResourceStore {
   cancel(key: string, owner: string) {
     const slot = this.slots.get(key);
     if (!slot?.readers.has(owner)) return;
-    slot.cancelled.set(owner, slot.snapshot.version
-      ? { ...slot.snapshot, status: 'ready', retrying: false, slow: false } : CANCELLED);
+    // A version can refer to a completed stat with its iframe still pending.
+    // Keep Retry reachable when its reconnect check is cancelled.
+    slot.cancelled.set(owner, !slot.snapshot.version ? CANCELLED : {
+      ...slot.snapshot, retrying: false, slow: false,
+      ...(slot.snapshot.reconnecting
+        ? { status: 'cancelled', error: 'Refresh cancelled.' }
+        : { status: 'ready' }),
+    });
     if (!this.needed(slot)) {
       this.stop(slot);
       this.publish(slot, slot.snapshot.version
@@ -470,17 +496,20 @@ export class ResourceStore {
 
     const { size } = metadata;
     const previous = slot.snapshot.version > 0;
+    const reconnecting = slot.snapshot.reconnecting;
     if (!metadataMatches(slot.approved, metadata)) slot.approved = undefined;
-    if (previous && mode === 'check') {
-      const changed = !metadataMatches(slot.metadata, metadata);
+    const changed = !metadataMatches(slot.metadata, metadata);
+    if (previous && mode === 'check' && (!reconnecting || !changed)) {
       slot.checkedAt = Date.now();
       this.publish(slot, {
-        status: changed ? 'changed' : 'ready', retrying: false, slow: false,
+        status: changed ? 'changed' : 'ready', retrying: false, slow: false, reconnecting: false,
         message: !metadata.modified ? 'Could not verify the file version.' : '',
       });
       return;
     }
 
+    // A different or unverifiable file on a new registration must pass
+    // the original size gate before a new body or sandbox can be opened.
     // This format has a hard parser cap in addition to the shared warning.
     if (format === 'csv' && size > 15 * MiB) {
       this.publish(slot, { ...EMPTY, size, status: 'error', error: 'CSV is too large to preview.' });
@@ -489,13 +518,13 @@ export class ResourceStore {
     if (size >= threshold && !slot.approved && mode !== 'confirm') {
       slot.pending = metadata;
       slot.checkedAt = Date.now();
-      this.publish(slot, { status: 'confirm', size, slow: false, retrying: false });
+      this.publish(slot, { ...(reconnecting ? EMPTY : {}), status: 'confirm', size, slow: false, retrying: false });
       return;
     }
     if (mode === 'confirm') slot.approved = metadata;
     slot.pending = undefined;
-    this.publish(slot, { status: 'loading', size, total: size, retrying: false });
-    const force = mode !== 'check';
+    this.publish(slot, { ...(reconnecting ? EMPTY : {}), status: 'loading', size, total: size, retrying: false });
+    const force = mode !== 'check' || reconnecting;
     let body: Partial<ResourceSnapshot> = {};
     if (format === 'office') {
       body.outputs = await convertOfficePreview(agentId, root, path, force, signal, (reqId, message) => {

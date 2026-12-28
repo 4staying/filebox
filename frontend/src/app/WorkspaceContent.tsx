@@ -48,8 +48,7 @@ export function WorkspaceContent({
   const { selectedAgent: agent, view, sameViewTick, selectAgent } = location;
   const { tabs: previewTabs, showMobilePreview, openFile } = preview;
   const { selectedRoot, currentPath, applyNav, switchRoot, revealFolder, explorerLocate } = browser;
-  const hasWorkspace = previewTabs.panes.length > 0 && !!agent && previewTabs.agentId === agent.id
-    && previewTabs.registrationId === agent.registration_id;
+  const hasWorkspace = previewTabs.panes.length > 0 && !!agent && previewTabs.agentId === agent.id;
   const workspaceOpen = hasWorkspace && previewTabs.visible;
   const { onEntriesChange, onCollectionBrowse } = usePreviewKeys(view, previewTabs, pickerOpen, search.open, search.close);
   const [splitRatio, setSplitRatio] = useState<number>(() => {
@@ -178,7 +177,7 @@ export function WorkspaceContent({
   const workspace = previewAgent && hasWorkspace
     ? (
       <PreviewWorkspace
-        key={JSON.stringify([previewAgent.id, previewTabs.registrationId])}
+        key={previewAgent.id}
         agent={previewAgent}
         mobile={isMobile}
         previewTabs={previewTabs}

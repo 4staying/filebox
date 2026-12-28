@@ -18,6 +18,7 @@ fn test_preview(session_id: &str, created_at: std::time::Instant) -> PreviewSess
         session_id: session_id.to_string(),
         agent_id: "agent".to_string(),
         root: "root".to_string(),
+        root_path: "/tmp".into(),
         base_path: "".to_string(),
         absolute_base_url: "http://localhost".to_string(),
         created_at,
@@ -1264,6 +1265,49 @@ async fn preview_session_create_requires_agent_stat_success() {
     assert!(preview_sessions.read().await.is_empty());
 
     agent_handle.abort();
+}
+
+#[tokio::test]
+async fn preview_disconnect_or_replacement_during_probes_is_retryable_and_issues_no_token() {
+    for phase in ["stat", "read", "replacement"] {
+        let state = AppState::new(&test_config(), true);
+        let (tx, mut rx) = mpsc::channel(4);
+        register_preview_agent(&state, tx).await;
+        let connection = state.inner.read().await.agents.get("agent").unwrap().connection_id;
+        let request = tokio::spawn(preview_session_create_handler(
+            State(state.clone()), test_session(), HeaderMap::new(),
+            Json(PreviewSessionCreateRequest {
+                agent_id: "agent".into(), root: "root".into(), path: "report.html".into(),
+            }),
+        ));
+        let Some(HubMessage::FsStatRequest { req_id, path, .. }) = rx.recv().await else {
+            panic!("expected stat");
+        };
+        if phase == "stat" {
+            assert_eq!(state.fail_pending_for_connection("agent", connection).await, 1);
+        } else {
+            send_agent_value(&state, &req_id, serde_json::json!({ "stat": html_file_stat(&path) })).await;
+            let Some(HubMessage::FileReadRequest { req_id, length: Some(0), .. }) = rx.recv().await else {
+                panic!("expected read probe");
+            };
+            if phase == "read" {
+                assert_eq!(state.fail_pending_for_connection("agent", connection).await, 1);
+            } else {
+                // A successful response can already be queued when the
+                // replacement registers, before the handler resumes.
+                let (replacement, _rx) = mpsc::channel(4);
+                register_preview_agent(&state, replacement).await;
+                send_agent_value(&state, &req_id, serde_json::json!({ "done": true })).await;
+            }
+        }
+        let response = request.await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, crate::state::agent_disconnect_pending_error());
+        assert!(state.inner.read().await.preview_sessions.read().await.is_empty());
+        assert!(rx.try_recv().is_err());
+    }
 }
 
 #[tokio::test]

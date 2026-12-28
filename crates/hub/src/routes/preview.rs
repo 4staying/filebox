@@ -60,7 +60,7 @@ pub(super) async fn preview_session_create_handler(
     let base_path = preview_base_path(&file_path);
     let absolute_base_url = preview_doc::absolute_origin_from_request(&headers);
 
-    let preview_sessions = {
+    let (connection_id, root_path) = {
         let inner = state.inner.read().await;
         let Some(agent) = inner.agents.get(&req.agent_id) else {
             return (
@@ -84,7 +84,7 @@ pub(super) async fn preview_session_create_handler(
             )
                 .into_response();
         }
-        if !agent.roots.iter().any(|r| r.name == req.root && r.enabled) {
+        let Some(root) = agent.roots.iter().find(|r| r.name == req.root && r.enabled) else {
             return (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({
@@ -94,8 +94,8 @@ pub(super) async fn preview_session_create_handler(
                 })),
             )
                 .into_response();
-        }
-        inner.preview_sessions.clone()
+        };
+        (agent.connection_id, root.path.clone())
     };
 
     let stat = match request_preview_stat(
@@ -133,6 +133,16 @@ pub(super) async fn preview_session_create_handler(
         return resp;
     }
 
+    // Do not combine successful probes from different registrations, or
+    // issue a token after their root was replaced while a probe was in flight.
+    let inner = state.inner.read().await;
+    if !inner.agents.get(&req.agent_id).is_some_and(|agent| {
+        agent.connection_id == connection_id && agent.status != AgentStatus::Offline
+            && agent.roots.iter().any(|r| r.enabled && r.name == req.root && r.path == root_path)
+    }) {
+        return preview_disconnected_response();
+    }
+    let preview_sessions = &inner.preview_sessions;
     let now = std::time::Instant::now();
     {
         let mut previews = preview_sessions.write().await;
@@ -141,6 +151,7 @@ pub(super) async fn preview_session_create_handler(
             preview.session_id == session.principal_id
                 && preview.agent_id == req.agent_id
                 && preview.root == req.root
+                && preview.root_path == root_path
                 && preview.base_path == base_path
         }) {
             let token = token.clone();
@@ -165,6 +176,7 @@ pub(super) async fn preview_session_create_handler(
         session_id: session.principal_id.clone(),
         agent_id: req.agent_id.clone(),
         root: req.root.clone(),
+        root_path,
         base_path: base_path.clone(),
         absolute_base_url,
         created_at: now,
@@ -203,9 +215,7 @@ pub(super) async fn request_preview_stat(
         path: path.to_string(),
     };
     let value = request_agent_once(state, session_id, agent_id, req_id, msg).await?;
-    if let Some(err) = value["error"].as_str() {
-        return Err(preview_invalid_response(err));
-    }
+    check_preview_response(&value)?;
     let Some(stat_value) = value.get("stat").filter(|v| !v.is_null()) else {
         return Err(preview_invalid_response("Preview path not found"));
     };
@@ -230,10 +240,21 @@ pub(super) async fn request_preview_read_probe(
         binary: false,
     };
     let value = request_agent_once(state, session_id, agent_id, req_id, msg).await?;
-    if let Some(err) = value["error"].as_str() {
-        return Err(preview_invalid_response(err));
+    check_preview_response(&value)
+}
+
+// Both probes can lose their connection after dispatch. Preserve the Hub's
+// retryable disconnect result without treating path or read denials as transient.
+fn check_preview_response(value: &serde_json::Value) -> Result<(), Response> {
+    match value["error"].as_str() {
+        Some("backend_offline") => Err(preview_disconnected_response()),
+        Some(err) => Err(preview_invalid_response(err)),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+fn preview_disconnected_response() -> Response {
+    (StatusCode::SERVICE_UNAVAILABLE, Json(crate::state::agent_disconnect_pending_error())).into_response()
 }
 
 pub(super) fn preview_invalid_response(message: &str) -> Response {

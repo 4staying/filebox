@@ -61,6 +61,7 @@ export function useFileGate(opts: {
   const error = version || size !== null ? null : snapshot.error;
   return {
     size, error, retrying, version, cancel, retry, forceLoad, reportError, slow, active,
+    reconnecting: snapshot.reconnecting,
     sizeUnknown: size === null && error === null,
     isLarge: size !== null && size >= threshold,
     bypassed: version > 0 || snapshot.status !== 'confirm',

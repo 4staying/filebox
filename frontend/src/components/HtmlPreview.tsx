@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { createPreviewSession } from '../api/client';
-import { retryAsync } from '../api/retry';
+import { isRetryableError, retryAsync } from '../api/retry';
 import { c } from '../theme';
 import { IconOpenExternal, IconRefresh } from './icons';
 import { useReading } from '../state/preview/reading';
@@ -81,15 +81,16 @@ export function HtmlPreview({ agentId, root, path }: Props) {
 
   return (
     <SandboxSession key={gate.version} agentId={agentId} root={root} path={path}
-      active={gate.active} reportError={gate.reportError} />
+      active={gate.active} reconnecting={gate.reconnecting} reportError={gate.reportError} />
   );
 }
 
 // Sandboxes are private to one tab. Keep the frame alive when parked, but
 // never mint a session for an inactive view. Expiry is handled on demand,
 // not by periodically reloading a document the user is reading.
-function SandboxSession({ agentId, root, path, active, reportError }: Props & {
+function SandboxSession({ agentId, root, path, active, reconnecting, reportError }: Props & {
   active: boolean;
+  reconnecting: boolean;
   reportError: (error: unknown) => void;
 }) {
   const reading = useReading('html');
@@ -103,6 +104,16 @@ function SandboxSession({ agentId, root, path, active, reportError }: Props & {
   const previewCancelRef = useRef<AbortController | null>(null);
   const wrapperUrlRef = useRef<string | null>(null);
   const wrapperRevokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // A stat can be ready while the tab's private navigation is still in
+  // progress. Keep completed documents, but detach unfinished ones before
+  // their old load event can mark the replacement ready.
+  if (reconnecting && iframeLoading && (session || previewError)) {
+    setSession(null);
+    setPreviewError(null);
+    setExpired(false);
+    setSlow(false);
+  }
 
   useEffect(() => {
     if (!active || session || previewError) return;
@@ -124,6 +135,7 @@ function SandboxSession({ agentId, root, path, active, reportError }: Props & {
       } catch (error) {
         if (job.signal.aborted) return;
         reportError(error);
+        if (!isRetryableError(error)) setIframeLoading(false);
         setPreviewError((error as { message?: string })?.message || 'Failed to prepare secure preview.');
       }
     });
@@ -179,6 +191,7 @@ function SandboxSession({ agentId, root, path, active, reportError }: Props & {
 
   function cancel() {
     previewCancelRef.current?.abort();
+    setIframeLoading(false);
     setSession(null);
     setPreviewError('Cancelled');
   }
@@ -197,6 +210,7 @@ function SandboxSession({ agentId, root, path, active, reportError }: Props & {
     );
   }
 
+  if (!documentUrl && reconnecting) return null;
   if (!documentUrl) return (
     <LoadingOverlay
       message={slow ? 'Still preparing secure preview. The agent may be slow or reconnecting…' : 'Preparing secure preview…'}
