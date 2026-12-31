@@ -101,3 +101,83 @@ describe('createFileboxSessionTransport', () => {
     await expect(transport.send({ type: 'list_sessions' })).rejects.toThrow('Agent offline.');
   });
 });
+
+describe('Sessions network isolation', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('bounds inflight requests, reserves capacity for non-images and removes queued cancellations', async () => {
+    const finish: Array<(r: Response) => void> = [];
+    const spy = vi.fn(() => new Promise<Response>(resolve => finish.push(resolve)));
+    vi.stubGlobal('fetch', spy);
+    const t = createFileboxSessionTransport('a');
+    const image = {
+      type: 'get_session_image', providerId: 'codex', sourcePath: 'a',
+      image: { source: { kind: 'local_file', path: '1.png' }, mediaType: 'image/png', size: 1 },
+    } as const;
+    const first = t.send(image);
+    const second = t.send(image);
+    const list = t.send({ type: 'list_sessions' });
+    const queuedSearch = t.send({ type: 'search_session_content', requestId: 'q', query: 'test' });
+    await t.send({ type: 'cancel_session_content_search', requestId: 'q' });
+    await expect(queuedSearch).rejects.toMatchObject({ name: 'AbortError' });
+    const controller = new AbortController();
+    const pending = t.send({ type: 'get_settings' }, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(spy).toHaveBeenCalledTimes(2);
+    finish[1](jsonResponse({ type: 'sessions', sessions: [] }));
+    await expect(list).resolves.toMatchObject({ type: 'sessions' });
+    expect(spy).toHaveBeenCalledTimes(2);
+    finish[0](jsonResponse({ type: 'image', data: 'AA==' }));
+    await first;
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(3));
+    finish[2](jsonResponse({ type: 'image', data: 'AQ==' }));
+    await second;
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects a non-advancing page without looping or publishing partial data', async () => {
+    const spy = vi.fn(async () => jsonResponse({
+      type: 'transcript_page',
+      page: { total: 5, nextCursor: 0, done: false, chunks: [{ type: 'header', total: 5 }] },
+    }));
+    vi.stubGlobal('fetch', spy);
+    const t = createFileboxSessionTransport('a');
+    const onChunk = vi.fn();
+    await expect(t.streamMessages!({ providerId: 'codex', sourcePath: 'a' }, onChunk)).rejects.toThrow('advancing');
+    expect(onChunk).not.toHaveBeenCalled();
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('never overlaps slow status polls and aborts the active one on unmount', async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    const spy = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+      signal = init.signal!;
+      signal.addEventListener('abort', () => reject(signal?.reason));
+    }));
+    vi.stubGlobal('fetch', spy);
+    const stop = createFileboxSessionTransport('a').subscribeIndexStatus!(vi.fn());
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(spy).toHaveBeenCalledTimes(1);
+    stop();
+    expect(signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+it('retries a lost Sessions socket once for reads only, without replaying settings writes', async () => {
+  const lost = () => jsonResponse({ error: 'session_unavailable', message: 'Disconnected' }, 503);
+  const spy = vi.fn()
+    .mockResolvedValueOnce(lost())
+    .mockResolvedValueOnce(jsonResponse({ type: 'sessions', sessions: [] }))
+    .mockResolvedValueOnce(lost());
+  vi.stubGlobal('fetch', spy);
+  const t = createFileboxSessionTransport('a');
+  await expect(t.send({ type: 'list_sessions' })).resolves.toMatchObject({ type: 'sessions' });
+  await expect(t.send({ type: 'update_settings', settings: { sessionContentSearchEnabled: false } }))
+    .rejects.toThrow('Disconnected');
+  expect(spy).toHaveBeenCalledTimes(3);
+});

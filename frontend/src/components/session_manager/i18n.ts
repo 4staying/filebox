@@ -1,8 +1,6 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), translations from src/i18n/locales/en.json (sessionManager/common/usage).
 // English-only runtime translation helper replacing react-i18next.
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // react-i18next dependency removed; all UI strings resolved from static English strings only.
 export interface TranslateOptions {
   defaultValue?: string;
@@ -1167,4 +1165,4 @@ export function translate(key: string, options?: TranslateOptions): string {
 export function useTranslation() {
   return { t: translate, i18n: { language: "en", resolvedLanguage: "en" } };
 }
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

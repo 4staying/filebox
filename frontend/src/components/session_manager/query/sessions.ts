@@ -1,34 +1,21 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/lib/query/sessions.ts
 import { useEffect, useMemo, useState } from "react";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import {
   useInfiniteQuery,
   useQuery,
   useQueryClient,
 } from "../queryRuntime";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-import { sessionsApi } from "../api/sessions";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
+import { useSessionTransport } from "../api/transport";
+import { sessionsApi, useSessionsApi } from "../api/sessions";
 import type {
   ContentRef,
   ImageRef,
   SessionMessage,
   TranscriptChunk,
 } from "../types";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { buildTurnIndex, buildTurns } from "../reader/turns";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 /**
  * 会话阅读页的数据层：
@@ -107,8 +94,14 @@ export const TRANSCRIPT_DONE_GRACE_MS = 3000;
 const loadTranscriptOnce = async (
   providerId: string,
   sourcePath: string,
+  // <FILEBOX_SPECIFIC_CODE>
+  signal?: AbortSignal,
+  api = sessionsApi,
+  // </FILEBOX_SPECIFIC_CODE>
 ): Promise<TranscriptState> => {
-  const messages = await sessionsApi.getMessages(providerId, sourcePath);
+  // <FILEBOX_SPECIFIC_CODE>
+  const messages = await api.getMessages(providerId, sourcePath, signal);
+  // </FILEBOX_SPECIFIC_CODE>
   return {
     header: {
       type: "header",
@@ -130,6 +123,10 @@ export const loadTranscript = async (
   providerId: string,
   sourcePath: string,
   onProgress?: (state: TranscriptState) => void,
+  // <FILEBOX_SPECIFIC_CODE>
+  signal?: AbortSignal,
+  api = sessionsApi,
+  // </FILEBOX_SPECIFIC_CODE>
 ): Promise<TranscriptState> => {
   let state = EMPTY_TRANSCRIPT;
   let received = false;
@@ -140,7 +137,9 @@ export const loadTranscript = async (
   });
 
   try {
-    await sessionsApi.streamMessages(providerId, sourcePath, (chunk) => {
+    // <FILEBOX_SPECIFIC_CODE>
+    await api.streamMessages(providerId, sourcePath, (chunk) => {
+    // </FILEBOX_SPECIFIC_CODE>
       received = true;
       try {
         state = applyTranscriptChunk(state, chunk);
@@ -151,9 +150,14 @@ export const loadTranscript = async (
       }
       onProgress?.(state);
       if (state.done) settle();
-    });
+    // <FILEBOX_SPECIFIC_CODE>
+    }, signal);
+    // </FILEBOX_SPECIFIC_CODE>
   } catch (error) {
-    if (!received) return loadTranscriptOnce(providerId, sourcePath);
+    // <FILEBOX_SPECIFIC_CODE>
+    // A cancelled or failed paged request must never initiate a bulk read.
+    if (!received && !signal?.aborted && !api.pagedOnly) return loadTranscriptOnce(providerId, sourcePath, signal, api);
+    // </FILEBOX_SPECIFIC_CODE>
     throw error;
   }
 
@@ -189,16 +193,23 @@ export const useSessionTranscript = (
   providerId?: string,
   sourcePath?: string,
 ): SessionTranscriptResult => {
+  // <FILEBOX_SPECIFIC_CODE>
+  const api = useSessionsApi();
+  // </FILEBOX_SPECIFIC_CODE>
   const queryClient = useQueryClient();
   const queryKey = sessionKeys.transcript(providerId, sourcePath);
   const query = useQuery<TranscriptState>({
     queryKey,
-    queryFn: async () => {
+    // <FILEBOX_SPECIFIC_CODE>
+    queryFn: async ({ signal }) => {
+    // </FILEBOX_SPECIFIC_CODE>
       const previous = queryClient.getQueryData<TranscriptState>(queryKey);
       const live = !previous?.done;
       return loadTranscript(providerId!, sourcePath!, (state) => {
-        if (live) queryClient.setQueryData(queryKey, state);
-      });
+        // <FILEBOX_SPECIFIC_CODE>
+        if (live && !signal.aborted) queryClient.setQueryData(queryKey, state);
+      }, signal, api);
+        // </FILEBOX_SPECIFIC_CODE>
     },
     enabled: Boolean(providerId && sourcePath),
     staleTime: 30 * 1000,
@@ -246,13 +257,18 @@ export const useBlockContent = (
   ref: ContentRef | undefined,
   options: { enabled?: boolean } = {},
 ): BlockContentResult => {
+  // <FILEBOX_SPECIFIC_CODE>
+  const api = useSessionsApi();
+  // </FILEBOX_SPECIFIC_CODE>
   const query = useInfiniteQuery({
     queryKey: sessionKeys.blockContent(providerId, sourcePath, ref),
-    queryFn: ({ pageParam }) =>
-      sessionsApi.getBlockContent(providerId!, sourcePath!, ref!, {
+    // <FILEBOX_SPECIFIC_CODE>
+    queryFn: ({ pageParam, signal }) =>
+      api.getBlockContent(providerId!, sourcePath!, ref!, {
         offset: pageParam,
         limit: BLOCK_PAGE_CHARS,
-      }),
+      }, signal),
+    // </FILEBOX_SPECIFIC_CODE>
     initialPageParam: 0,
     getNextPageParam: (last, pages) => {
       const loaded = pages.reduce((sum, page) => sum + page.text.length, 0);
@@ -295,6 +311,16 @@ interface CachedImage {
 
 const imageCache = new Map<string, CachedImage>();
 const imageLoads = new Map<string, Promise<string>>();
+// <FILEBOX_SPECIFIC_CODE>
+const imageControllers = new Map<string, AbortController>();
+// Two agents may expose the same literal CLI path and image offset.
+const imageScopes = new WeakMap<object, number>();
+let nextImageScope = 0;
+function imageScope(transport: object) {
+  if (!imageScopes.has(transport)) imageScopes.set(transport, ++nextImageScope);
+  return imageScopes.get(transport);
+}
+// </FILEBOX_SPECIFIC_CODE>
 /** 每张图还在等加载结果、尚未占用的等待方个数；有等待方的图不淘汰 */
 const imageWaiters = new Map<string, number>();
 /** 每次 clearSessionImageCache 递增，防止在途请求完成后把过期 Blob URL 回写进缓存 */
@@ -327,14 +353,23 @@ const loadImageUrl = (
   providerId: string,
   sourcePath: string,
   image: ImageRef,
+  // <FILEBOX_SPECIFIC_CODE>
+  api: typeof sessionsApi,
+  // </FILEBOX_SPECIFIC_CODE>
 ) => {
   let pending = imageLoads.get(key);
   if (!pending) {
     const gen = imageCacheGeneration;
-    const req = sessionsApi
-      .getImage(providerId, sourcePath, image)
+    // <FILEBOX_SPECIFIC_CODE>
+    const controller = new AbortController();
+    imageControllers.set(key, controller);
+    const req = api
+      .getImage(providerId, sourcePath, image, controller.signal)
+    // </FILEBOX_SPECIFIC_CODE>
       .then((bytes) => {
-        if (gen !== imageCacheGeneration) return "";
+        // <FILEBOX_SPECIFIC_CODE>
+        if (controller.signal.aborted || gen !== imageCacheGeneration) return "";
+        // </FILEBOX_SPECIFIC_CODE>
         const existing = imageCache.get(key);
         if (existing) return existing.url;
         const url = URL.createObjectURL(
@@ -347,6 +382,9 @@ const loadImageUrl = (
       .finally(() => {
         if (imageLoads.get(key) === req) {
           imageLoads.delete(key);
+          // <FILEBOX_SPECIFIC_CODE>
+          imageControllers.delete(key);
+          // </FILEBOX_SPECIFIC_CODE>
         }
       });
     pending = req;
@@ -376,6 +414,10 @@ export const clearSessionImageCache = () => {
   imageCache.forEach((entry) => URL.revokeObjectURL(entry.url));
   imageCache.clear();
   imageLoads.clear();
+  // <FILEBOX_SPECIFIC_CODE>
+  imageControllers.forEach((controller) => controller.abort());
+  imageControllers.clear();
+  // </FILEBOX_SPECIFIC_CODE>
   imageWaiters.clear();
 };
 
@@ -397,7 +439,11 @@ export const useSessionImage = (
 ): SessionImageResult => {
   const enabled =
     Boolean(providerId && sourcePath && image) && options.enabled !== false;
-  const key = image ? `${providerId}|${sourcePath}|${stableKey(image)}` : "";
+  // <FILEBOX_SPECIFIC_CODE>
+  const api = useSessionsApi();
+  const scope = imageScope(useSessionTransport());
+  const key = image ? JSON.stringify([scope, providerId, sourcePath, stableKey(image)]) : "";
+  // </FILEBOX_SPECIFIC_CODE>
   const [state, setState] = useState<SessionImageResult>({
     url: null,
     isLoading: false,
@@ -408,6 +454,13 @@ export const useSessionImage = (
     if (!enabled) return;
     let cancelled = false;
     let acquired = false;
+    // <FILEBOX_SPECIFIC_CODE>
+    let waiting = false;
+    const finishWaiting = () => {
+      if (waiting) stopWaiting(key);
+      waiting = false;
+    };
+    // </FILEBOX_SPECIFIC_CODE>
     const take = () => {
       const url = acquireImage(key);
       acquired = Boolean(url);
@@ -418,26 +471,45 @@ export const useSessionImage = (
     } else {
       setState({ url: null, isLoading: true, error: null });
       startWaiting(key);
-      loadImageUrl(key, providerId!, sourcePath!, image!).then(
+      // <FILEBOX_SPECIFIC_CODE>
+      waiting = true;
+      loadImageUrl(key, providerId!, sourcePath!, image!, api).then(
+      // </FILEBOX_SPECIFIC_CODE>
         () => {
-          stopWaiting(key);
+          // <FILEBOX_SPECIFIC_CODE>
+          finishWaiting();
+          // </FILEBOX_SPECIFIC_CODE>
           // 已卸载就不占用；不再等它了，补一次淘汰以免超出上限
           if (cancelled) evictImages();
           else take();
         },
         (error: unknown) => {
-          stopWaiting(key);
+          // <FILEBOX_SPECIFIC_CODE>
+          finishWaiting();
+          // </FILEBOX_SPECIFIC_CODE>
           if (!cancelled) setState({ url: null, isLoading: false, error });
         },
       );
     }
     return () => {
       cancelled = true;
+      // <FILEBOX_SPECIFIC_CODE>
+      if (waiting) {
+        finishWaiting();
+        if (!imageWaiters.has(key)) {
+          imageControllers.get(key)?.abort();
+          imageControllers.delete(key);
+          imageLoads.delete(key);
+        }
+      }
+      // </FILEBOX_SPECIFIC_CODE>
       if (acquired) releaseImage(key);
     };
     // image 内容已体现在 key 里
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, key]);
+  // <FILEBOX_SPECIFIC_CODE>
+  }, [enabled, key, api]);
+  // </FILEBOX_SPECIFIC_CODE>
 
   return enabled ? state : { url: null, isLoading: false, error: null };
 };

@@ -1,7 +1,5 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); Filebox-specific sanity tests.
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { describe, expect, it } from 'vitest';
 import { translate } from './i18n';
 import { groupSessionsByProject } from './utils';
@@ -38,4 +36,4 @@ describe('session_manager filebox port sanity', () => {
     expect(state.header?.total).toBe(1);
   });
 });
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

@@ -1,5 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); Step Code directory and config.toml sessionDir compatibility.
 // Filebox custom module; replacements/deletions are enclosed in <FILEBOX_SPECIFIC_CODE> ... </FILEBOX_SPECIFIC_CODE>.
+// <FILEBOX_SPECIFIC_CODE>
 use std::path::PathBuf;
 use crate::error::AppError;
 
@@ -28,4 +29,4 @@ pub fn read_stepcode_session_dir() -> Result<Option<String>, AppError> {
         .map_err(|e| AppError::Config(format!("Invalid Step Code config {}: {e}", path.display())))?;
     Ok(doc.get("sessionDir").and_then(|v| v.as_str()).map(str::to_string))
 }
-
+// </FILEBOX_SPECIFIC_CODE>

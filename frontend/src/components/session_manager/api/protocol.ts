@@ -1,8 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); Protocol TypeScript mirror of crates/protocol/src/session_manager.rs.
 // Filebox custom module (no Tauri, no third-party client).
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import type {
   ContentRef,
   ImageRef,
@@ -83,4 +81,4 @@ export type SessionManagerResponse =
   | { type: "pi_session_discovery"; discovery: PiSessionDiscovery }
   | { type: "ack" }
   | { type: "error"; message: string };
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

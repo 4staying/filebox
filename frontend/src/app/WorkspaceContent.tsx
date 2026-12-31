@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useUploadQueue } from '../hooks/useUploadQueue';
 import type { AgentInfo } from '../api/client';
 import { AgentSettings } from '../components/AgentSettings';
@@ -9,6 +9,7 @@ import { HubActivity } from '../components/HubActivity';
 import { LoginAudit } from '../components/LoginAudit';
 import { NoAgentSelected } from '../components/NoAgentSelected';
 import { PortsView } from '../components/PortsView';
+import { PreviewErrorBoundary } from '../components/PreviewErrorBoundary';
 import { PreviewWorkspace } from '../components/PreviewWorkspace';
 import { MIN_PREVIEW_WIDTH } from '../components/previewLayout';
 import { SystemStats } from '../components/SystemStats';
@@ -354,9 +355,13 @@ export function WorkspaceContent({
           inert={view !== 'sessions' || undefined}
           aria-hidden={view !== 'sessions' || undefined}
         >
-          <Suspense fallback={<div style={{ padding: 16, fontSize: 12, color: c.textSecondary }}>Loading sessions…</div>}>
-            <LazySessionManagerView key={agent.id} agent={agent} />
-          </Suspense>
+          <PreviewErrorBoundary key={agent.id} label="Sessions">
+            <Activity mode={view === 'sessions' ? 'visible' : 'hidden'}>
+              <Suspense fallback={<div style={{ padding: 16, fontSize: 12, color: c.textSecondary }}>Loading sessions…</div>}>
+                <LazySessionManagerView agent={agent} />
+              </Suspense>
+            </Activity>
+          </PreviewErrorBoundary>
         </div>
       )}
       {/* </FILEBOX_SPECIFIC_CODE> */}

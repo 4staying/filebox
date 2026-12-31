@@ -3,10 +3,9 @@
 // Duplicate CSSProperties type import removed; merged in react import below.
 // </FILEBOX_SPECIFIC_CODE>
 /* <FILEBOX_SPECIFIC_CODE> */import { c, font, radius, shadow } from "../../../theme";/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
+// <FILEBOX_SPECIFIC_CODE>
 import { mergeStyles } from "../styleUtils";
 // </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
 import {
   useCallback,
   useDeferredValue,
@@ -18,69 +17,29 @@ import {
   type ReactNode,
 } from "react";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useTranslation } from "../i18n";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useVirtualizer } from "../virtualizer";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { ArrowDown } from "../icons";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { Button } from "../ui/button";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import {
   clearSessionImageCache,
   type SessionTranscriptResult,
 } from "../query/sessions";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { toast } from "../compat/toast";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-import { sessionsApi } from "../compat/api";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
+import { useSessionsApi } from "../compat/api";
 import { useMoneyFormat } from "../compat/useMoneyFormat";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted unused import from ../compat/utils (no remaining references).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
 // </FILEBOX_SPECIFIC_CODE>
 import type { SessionMessage, SessionMeta, TurnIndex } from "../types";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { extractErrorMessage } from "../compat/errors";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 import { getBaseName } from "../utils";
 import { getAgentReaderStyle } from "./agentStyles";
 import { ReaderContext, type ReaderContextValue } from "./context";
@@ -205,26 +164,20 @@ export interface SessionReaderProps {
   initialFind?: { query: string; messageIndex?: number };
   /** 一键恢复用的终端名；不是 macOS 时为 null（只能复制命令） */
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: launchTerminal
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   hasPrev: boolean;
   hasNext: boolean;
   onPrev: () => void;
   onNext: () => void;
   onBack: () => void;
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: onLaunch
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   onCopy: (text: string, message: string) => void;
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: onOpenTerminalSettings
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   onReload: () => void;
   onDelete: () => void;
 }
@@ -240,29 +193,26 @@ export function SessionReader({
   listQuery,
   initialFind,
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: launchTerminal
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   hasPrev,
   hasNext,
   onPrev,
   onNext,
   onBack,
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: onLaunch
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   onCopy,
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: onOpenTerminalSettings
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   onReload,
   onDelete,
 }: SessionReaderProps) {
+  // <FILEBOX_SPECIFIC_CODE>
+  const sessionsApi = useSessionsApi();
+  // </FILEBOX_SPECIFIC_CODE>
   const { t } = useTranslation();
   const rt = useReaderT();
   const { moneyCompact } = useMoneyFormat();
@@ -372,6 +322,7 @@ export function SessionReader({
   const highlightQuery = deferredFind || listQuery;
 
   const virtualizer = useVirtualizer({
+    /* <FILEBOX_SPECIFIC_CODE> */ rows: rows, /* </FILEBOX_SPECIFIC_CODE> */
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) =>
@@ -565,7 +516,9 @@ export function SessionReader({
     } catch (error) {
       toast.error(rt("exportFailed", { error: extractErrorMessage(error) }));
     }
-  }, [exportOptions, rt, session.sessionId, title, turns]);
+  // <FILEBOX_SPECIFIC_CODE>
+  }, [exportOptions, rt, session.sessionId, title, turns, sessionsApi]);
+  // </FILEBOX_SPECIFIC_CODE>
 
   const openFind = () => {
     setFindOpen(true);
@@ -615,10 +568,8 @@ export function SessionReader({
   );
 
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted noResumeReason external-resume hint computation.
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
   const loadingFirst =
     !failed &&

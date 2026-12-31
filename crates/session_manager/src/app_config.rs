@@ -1,5 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); minimal AppType compatible with crate::app_config::AppType.
 // Filebox custom module; replacements/deletions are enclosed in <FILEBOX_SPECIFIC_CODE> ... </FILEBOX_SPECIFIC_CODE>.
+// <FILEBOX_SPECIFIC_CODE>
 use std::str::FromStr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppType {
@@ -30,3 +31,4 @@ impl FromStr for AppType {
         ALL.iter().copied().find(|a| a.as_str() == s).ok_or_else(|| format!("Unknown session provider: {s}"))
     }
 }
+// </FILEBOX_SPECIFIC_CODE>

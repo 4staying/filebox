@@ -1,8 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); Dialog primitives.
 // Filebox custom UI primitive using theme.ts inline styles (no Radix, no Tailwind).
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { createContext, useContext, useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { c, radius, shadow } from "../../../theme";
@@ -110,4 +108,4 @@ export function DialogClose({ children, asChild }: { children?: ReactNode; asChi
     </button>
   );
 }
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

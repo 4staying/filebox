@@ -8,6 +8,25 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// One JSON request per turn on an exclusive /ws/agent-data socket. Replies
+/// use tunnel::Data (zstd allowed) followed by Eof, or one short text error.
+/// No port, TCP destination, or forwarding stream is involved.
+pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
+pub const MAX_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_LANES: usize = 2;
+pub const TICKET_PREFIX: &str = "sm_";
+
+/// Hub-only transport hint. File and web data can still be waiting in TCP queues
+/// after the Agent's last successful write. Keep the original JSON shape
+/// so either peer may be upgraded first.
+#[derive(Serialize, Deserialize)]
+pub struct SessionTurn {
+    #[serde(default, rename = "foregroundBusy", skip_serializing_if = "std::ops::Not::not")]
+    pub foreground_busy: bool,
+    #[serde(flatten)]
+    pub request: SessionManagerRequest,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMeta {
@@ -226,6 +245,26 @@ pub enum SessionManagerResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_pressure_hint_is_optional_and_compatible_in_both_directions() {
+        for request in [
+            SessionManagerRequest::GetSettings,
+            SessionManagerRequest::ReadSessionTranscriptPage {
+                provider_id: "codex".into(), source_path: "demo".into(),
+                cursor: Some(37), max_bytes: Some(65536),
+            },
+        ] {
+            let plain = serde_json::to_string(&request).unwrap();
+            let turn = serde_json::from_str::<SessionTurn>(&plain).unwrap();
+            assert!(!turn.foreground_busy);
+            assert_eq!(turn.request, request);
+            assert_eq!(serde_json::to_string(&turn).unwrap(), plain);
+            let hinted = serde_json::to_string(&SessionTurn { foreground_busy: true, ..turn }).unwrap();
+            assert!(serde_json::from_str::<SessionTurn>(&hinted).unwrap().foreground_busy);
+            assert_eq!(serde_json::from_str::<SessionManagerRequest>(&hinted).unwrap(), request);
+        }
+    }
 
     #[test]
     fn wire_fields_and_tags_match_camel_case_frontend_contract() {

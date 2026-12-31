@@ -73,7 +73,8 @@ pub fn create_router(state: AppState) -> Router {
         // <FILEBOX_SPECIFIC_CODE>
         .route(
             "/api/agents/{agent_id}/session-manager",
-            post(crate::session_proxy::session_manager_handler),
+            post(crate::session_proxy::session_manager_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(filebox_protocol::session_manager::MAX_REQUEST_BYTES)),
         )
         // </FILEBOX_SPECIFIC_CODE>
         .route(

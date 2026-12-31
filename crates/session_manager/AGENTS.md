@@ -33,7 +33,7 @@
      - 索引进度通过 on_status 回调或 session_index_status() 查询获取，不再广播桌面事件。
   3. **安全与载荷契约**：ContentRef 与 ImageRef 是不透明 JSON 引用，前端不解析、原样回传，后端必须经过 content::validate_source 与 resolve_content_ref 做归属校验——**绝不能绕过 validate_source 按前端传来的偏移直接读文件**。turns / messages 用 JSON 值承载以保留上游自定义 Serialize（有 blocks 时省略冗余 content，显著降低大载荷）。
 - 依赖取舍：为减少外部依赖并避免离线缓存缺失，copilot.rs 的 workspace.yaml 用扁平 YAML 标量解析替代 serde_yaml；新增 crate 依赖前先确认缓存与必要性，严禁引入任何 tauri* crate。
-- 网络边界：本轮**有意不修改** AgentMessage / Hub WSS 枚举和 Hub 路由，保持现有网络面零变化。后续接入时，会话文件在 Agent 机器上，**扫描与读取必须在 Agent 侧执行**，Hub 只做鉴权后的转发代理，不能把会话扫描放到 Hub 本机路径上跑。
+- 网络边界：会话文件在 Agent 机器上，**扫描与读取必须在 Agent 侧执行**，Hub 只做鉴权后的转发代理，不能把会话扫描放到 Hub 本机路径上跑。Sessions 按需使用独立的出站 WebSocket，主通道只传建连票据及建连失败通知，避免会话传输占用文件预览和端口转发的队列。
 
 ## 4. 只读与远程安全红线（遵循 filebox 架构）
 - **会话文件删除硬禁用**：公开 delete_session / delete_sessions 在标记内直接返回拒绝；config.rs 的 write_json_file / atomic_write* 返回错误；protocol 枚举中没有 delete 或 launch 变体。provider 内残留的删除辅助函数仅为上游 diff 保留源码（crate 根 allow(dead_code)），公开入口不可达——**不要为了消除 dead code 去清理它们，更不能接回协议或路由**。

@@ -1,5 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); config path compatibility backed by filebox storage and native tool envs.
 // Filebox custom module; replacements/deletions are enclosed in <FILEBOX_SPECIFIC_CODE> ... </FILEBOX_SPECIFIC_CODE>.
+// <FILEBOX_SPECIFIC_CODE>
 use std::path::{Path, PathBuf};
 use serde::Serialize;
 use crate::{app_config::AppType, error::AppError};
@@ -70,3 +71,4 @@ pub fn atomic_write(_path: &Path, _data: &[u8]) -> Result<(), AppError> {
 pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), AppError> {
     atomic_write(path, data)
 }
+// </FILEBOX_SPECIFIC_CODE>

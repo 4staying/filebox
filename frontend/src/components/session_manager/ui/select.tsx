@@ -1,8 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); Select primitives.
 // Filebox custom UI primitive using theme.ts inline styles (no Radix, no Tailwind).
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { createContext, useContext, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { c, radius, shadow } from "../../../theme";
 import { ChevronDown } from "../icons";
@@ -150,4 +148,4 @@ export function SelectItem({ value, children }: { value: string; children: React
     </button>
   );
 }
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

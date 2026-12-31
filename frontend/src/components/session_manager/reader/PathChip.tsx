@@ -1,50 +1,24 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/components/sessions/reader/PathChip.tsx
 /* <FILEBOX_SPECIFIC_CODE> */import type { CSSProperties } from "react";/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
+// <FILEBOX_SPECIFIC_CODE>
 import { c, font, radius } from "../../../theme";
-// </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
 import { mergeStyles } from "../styleUtils";
-// </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted @tauri-apps/api/core invoke import (desktop reveal_session_path removed).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { FileText } from "../icons";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 import { memo, useCallback, type ReactNode } from "react";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useTranslation } from "../i18n";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 // <FILEBOX_SPECIFIC_CODE> Removed unused HoverTip import after Finder button removal. </FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { copyText } from "../compat/clipboard";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { toast } from "../compat/toast";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted unused import from ../compat/utils (no remaining references).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 import { highlightText } from "../utils";
 
 const MAX_DISPLAY_LENGTH = 48;
@@ -130,10 +104,8 @@ export const PathChip = memo(function PathChip({
   }, [localPath, t]);
 
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted handleReveal (Tauri reveal_session_path / Finder bridge); remote browsers only copy paths here.
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
 
   const copyLabel = t("sessionManager.reader.path.copy", {
     defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Copy path" /* </FILEBOX_SPECIFIC_CODE> */,

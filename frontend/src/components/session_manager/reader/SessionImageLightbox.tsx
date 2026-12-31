@@ -1,28 +1,16 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/components/sessions/reader/SessionImageLightbox.tsx
 /* <FILEBOX_SPECIFIC_CODE> */import type { CSSProperties } from "react";/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
+// <FILEBOX_SPECIFIC_CODE>
 import { c, radius } from "../../../theme";
-// </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
 import { mergeStyles } from "../styleUtils";
 // </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
 import { memo, useState } from "react";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { Copy, Maximize2, Minimize2, X } from "../icons";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useTranslation } from "../i18n";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import {
   Dialog,
   DialogClose,
@@ -30,26 +18,12 @@ import {
   DialogDescription,
   DialogTitle,
 } from "../ui/dialog";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { HoverTip } from "../ui/hover-tip";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { toast } from "../compat/toast";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted unused import from ../compat/utils (no remaining references).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 import { useReaderT } from "./i18n";
 
 const toolButton =

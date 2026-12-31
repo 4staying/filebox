@@ -4,38 +4,20 @@
 /* <FILEBOX_SPECIFIC_CODE> */import { mergeStyles, hiddenStyle } from "./styleUtils";/* </FILEBOX_SPECIFIC_CODE> */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useTranslation } from "./i18n";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import {
   defaultRangeExtractor,
   observeElementRect,
   useVirtualizer,
   type Range,
 } from "./virtualizer";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { toast } from "./compat/toast";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import {
   useIsMutating,
   useMutation,
   useQuery,
   useQueryClient,
 } from "./queryRuntime";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import {
   Check,
   ChevronDown,
@@ -44,77 +26,27 @@ import {
   Loader2,
   MoreHorizontal,
 } from "./icons";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useSessionSearch } from "./hooks/useSessionSearch";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import {
   getContentHitKey,
   useSessionContentSearch,
 } from "./hooks/useSessionContentSearch";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useSettings } from "./compat/useSettings";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import {
   piKeys,
   useDeleteSessionMutation,
   useSessionsQuery,
   useSettingsQuery,
 } from "./compat/query";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-import { sessionsApi, type AppId } from "./compat/api";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
+import { useSessionsApi, type AppId } from "./compat/api";
 // </FILEBOX_SPECIFIC_CODE>
 import type { SessionMeta } from "./types";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { isAppManaged, resolveVisibleApps } from "./compat/appConfig";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { Button } from "./ui/button";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { HelpTip } from "./ui/help-tip";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { Notice } from "./ui/notice";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { SegmentedControl } from "./ui/segmented-control";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -122,49 +54,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { HoverTip } from "./ui/hover-tip";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { AppPageHeader } from "./compat/AppPageHeader";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { AppGlyph, APP_DISPLAY_NAME } from "./compat/AppGlyph";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { extractErrorMessage } from "./compat/errors";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { copyText as copyToClipboard } from "./compat/clipboard";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted unused import from ./compat/platform (no remaining references).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
 // </FILEBOX_SPECIFIC_CODE>
 import { SearchField } from "./ui/search-field";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import {
   Select,
   SelectContent,
@@ -172,27 +70,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "./ui/select";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted unused import from ./compat/utils (no remaining references).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
 // </FILEBOX_SPECIFIC_CODE>
 import { getSessionRowHeight, SessionItem } from "./SessionItem";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 import { SessionReader } from "./reader/SessionReader";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { sessionKeys, useSessionTranscript } from "./query/sessions";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 import { SessionDeleteDialog, SessionSourcesDialog } from "./SessionDialogs";
 import {
   canDeleteSession,
@@ -287,31 +173,34 @@ interface SessionManagerPageProps {
   fromApp?: AppId;
   /** 打开设置里的「首选终端」 */
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: onOpenTerminalSettings
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
 }
 
 export function SessionManagerPage({
   appId,
   fromApp,
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: onOpenTerminalSettings
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
 }: SessionManagerPageProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { data, dataUpdatedAt, isSuccess, isLoading, refetch } =
+  // <FILEBOX_SPECIFIC_CODE>
+  const sessionsApi = useSessionsApi();
+  // </FILEBOX_SPECIFIC_CODE>
+  // <FILEBOX_SPECIFIC_CODE>
+  const { data, dataUpdatedAt, isSuccess, isLoading, error: listError, refetch } =
     useSessionsQuery();
+  // </FILEBOX_SPECIFIC_CODE>
   const sessions = useMemo(() => data ?? [], [data]);
   const { data: settings } = useSettingsQuery();
-  const { updateSettings, autoSaveSettings } = useSettings({
+  // <FILEBOX_SPECIFIC_CODE>
+  const { autoSaveSettings } = useSettings({
     loadDirectories: false,
     loadMetadata: false,
   });
+  // </FILEBOX_SPECIFIC_CODE>
   const contentSearchEnabled = settings?.sessionContentSearchEnabled ?? false;
 
   const [appFilter, setAppFilter] = useState<AppFilter>(() =>
@@ -377,7 +266,7 @@ export function SessionManagerPage({
 
   const piSessionDiscovery = useQuery({
     queryKey: piKeys.sessionDiscovery,
-    queryFn: /* <FILEBOX_SPECIFIC_CODE> */ () => sessionsApi.getPiSessionDiscovery() /* </FILEBOX_SPECIFIC_CODE> */,
+    queryFn: /* <FILEBOX_SPECIFIC_CODE> */ ({ signal }) => sessionsApi.getPiSessionDiscovery(signal) /* </FILEBOX_SPECIFIC_CODE> */,
     enabled: appFilter === "pi",
     staleTime: 30 * 1000,
   });
@@ -486,7 +375,7 @@ export function SessionManagerPage({
     mutationKey: CONTENT_SEARCH_TOGGLE_KEY,
     mutationFn: async (enabled: boolean) => {
       const updates = { sessionContentSearchEnabled: enabled };
-      updateSettings(updates);
+      // <FILEBOX_SPECIFIC_CODE> Publish only the persisted setting. </FILEBOX_SPECIFIC_CODE>
       const saved = await autoSaveSettings(updates);
       if (saved && !enabled) await sessionsApi.clearContentIndex();
     },
@@ -581,10 +470,8 @@ export function SessionManagerPage({
   }, [archiveScopedSessions]);
 
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted terminalName memo (preferredTerminal label lookup for one-click resume buttons).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
   const copyText = useCallback(
     async (text: string, message: string) => {
@@ -606,10 +493,8 @@ export function SessionManagerPage({
   );
 
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted handleLaunch (sessionsApi.launchTerminal, launch toasts, openTerminalSettings fallback).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
   const openReader = (session: SessionMeta, messageIndex?: number) => {
     const key = getSessionKey(session);
@@ -814,7 +699,13 @@ export function SessionManagerPage({
   };
 
   const refreshList = async () => {
-    await refetch();
+    // <FILEBOX_SPECIFIC_CODE>
+    const result = await refetch();
+    if (result.error) {
+      toast.error(extractErrorMessage(result.error));
+      return;
+    }
+    // </FILEBOX_SPECIFIC_CODE>
     toast.success(
       t("sessionManager.listRefreshed", { defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Session list refreshed" /* </FILEBOX_SPECIFIC_CODE> */ }),
     );
@@ -896,7 +787,7 @@ export function SessionManagerPage({
         onToggleChecked={(checked) => toggleSelected(session, checked)}
         onStartSelect={() => enterSelection(session)}
         /* <FILEBOX_SPECIFIC_CODE> */ /* Deleted JSX prop onLaunch= (external resume) */ /* </FILEBOX_SPECIFIC_CODE> */
-        /* <FILEBOX_SPECIFIC_CODE> */ /* Modified onCopyResume below */ /* </FILEBOX_SPECIFIC_CODE> */
+        /* <FILEBOX_SPECIFIC_CODE> */ /* Modified onCopyResume below */
         onCopyResume={() =>
           session.resumeCommand &&
           handleCopy(
@@ -904,7 +795,7 @@ export function SessionManagerPage({
             t("sessionManager.resumeCommandCopied", { defaultValue: "Resume command copied" }),
           )
         }
-        /* <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE> */
+        /* </FILEBOX_SPECIFIC_CODE> */
         onCopyId={() =>
           handleCopy(
             session.sessionId,
@@ -986,9 +877,16 @@ export function SessionManagerPage({
   const activeStickyRef = useRef<number | null>(null);
   const rangeExtractor = useCallback(
     (range: Range) => {
-      const active = [...stickyIndexes]
-        .reverse()
-        .find((index) => range.startIndex >= index);
+      // <FILEBOX_SPECIFIC_CODE>
+      let lo = 0;
+      let hi = stickyIndexes.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (stickyIndexes[mid] <= range.startIndex) lo = mid + 1;
+        else hi = mid;
+      }
+      const active = stickyIndexes[lo - 1];
+      // </FILEBOX_SPECIFIC_CODE>
       activeStickyRef.current = active ?? null;
       const next = new Set(defaultRangeExtractor(range));
       if (active !== undefined) next.add(active);
@@ -998,6 +896,7 @@ export function SessionManagerPage({
   );
   const listScrollRef = useRef<HTMLDivElement>(null);
   const listVirtualizer = useVirtualizer({
+    /* <FILEBOX_SPECIFIC_CODE> */ rows: listRows, /* </FILEBOX_SPECIFIC_CODE> */
     count: listRows.length,
     getScrollElement: () => listScrollRef.current,
     estimateSize: (index) => {
@@ -1121,6 +1020,12 @@ export function SessionManagerPage({
 
   // ─── 空状态 ────────────────────────────────────────────────────────────
   const renderEmpty = () => {
+    // <FILEBOX_SPECIFIC_CODE>
+    if (listError) {
+      return <EmptyState title="Couldn’t load sessions" hint={extractErrorMessage(listError)}
+        action="Retry" onAction={refreshList} />;
+    }
+    // </FILEBOX_SPECIFIC_CODE>
     if (trimmedQuery) {
       // 正文索引查不出来时，空结果不代表「正文里没有这个词」
       if (contentSearchEnabled && contentSearchError) {

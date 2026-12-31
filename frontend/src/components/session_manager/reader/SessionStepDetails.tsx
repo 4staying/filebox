@@ -1,39 +1,21 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/components/sessions/reader/SessionStepDetails.tsx
 /* <FILEBOX_SPECIFIC_CODE> */import type { CSSProperties } from "react";/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
+// <FILEBOX_SPECIFIC_CODE>
 import { c, font, radius } from "../../../theme";
-// </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
 import { mergeStyles } from "../styleUtils";
 // </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
 import { memo, useMemo, useState, type ReactNode } from "react";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { ChevronRight } from "../icons";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useBlockContent } from "../query/sessions";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted unused import from ../compat/utils (no remaining references).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
 // </FILEBOX_SPECIFIC_CODE>
 import type { ContentRef, ToolCallBlock, ToolStatus } from "../types";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 import { highlightText } from "../utils";
 import type { AgentReaderStyle } from "./agentStyles";
 import { useReaderContext } from "./context";
@@ -50,11 +32,7 @@ const linkButton =
 
 /** 状态色：Gemini 的框线、Pi 的竖条用 */
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 export const STATUS_BORDER: Record<ToolStatus, CSSProperties> = {
   success: { borderColor: c.success },
   error: { borderColor: c.danger },
@@ -62,16 +40,12 @@ export const STATUS_BORDER: Record<ToolStatus, CSSProperties> = {
   pending: { borderColor: c.border },
   unknown: { borderColor: c.border },
 };
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 /** 同上，只给起始边（Gemini 的框线左侧加粗着色）；Tailwind 需要完整类名字面量 */
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 const STATUS_BORDER_START: Record<ToolStatus, CSSProperties> = {
   success: { borderInlineStartColor: c.success },
   error: { borderInlineStartColor: c.danger },
@@ -79,8 +53,8 @@ const STATUS_BORDER_START: Record<ToolStatus, CSSProperties> = {
   pending: { borderInlineStartColor: c.border },
   unknown: { borderInlineStartColor: c.border },
 };
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 // ─── 可按需取全文的文本块 ─────────────────────────────────────────────────
 
@@ -103,15 +77,13 @@ export interface BlockTextProps {
 }
 
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 const VARIANT_CLASS: Record<string, CSSProperties> = {
   output: { whiteSpace: "pre", borderRadius: "8px", background: c.bgSubtle, padding: "8px 12px", fontFamily: font.mono, fontSize: "12px" },
   params: { whiteSpace: "pre", borderRadius: "8px", background: c.bgSubtle, padding: "8px 12px", fontFamily: font.mono, fontSize: "12px" },
   thinking: { whiteSpace: "pre-wrap", overflowWrap: "break-word", fontSize: "12px", fontStyle: "italic" },
   plain: { whiteSpace: "pre-wrap", overflowWrap: "break-word", fontSize: "12px" },
 };
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 /**
  * 输出 / 参数 / 思考的文本块：默认显示前 N 行，「显示全部」时预览已完整就直接展开，

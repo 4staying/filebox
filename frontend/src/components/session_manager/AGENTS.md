@@ -38,13 +38,13 @@
 
 ## 4. 去 Tauri：SessionManagerTransport 接口与可插拔设计
 - 所有 @tauri-apps/*、invoke、Channel、listen 调用已移除（代码残留为 0），桌面专属行为的取舍如下：
-  - **Channel 流式读取** → SessionManagerTransport.streamMessages 回调（或默认缓冲 chunks 按顺序回放给 onChunk）。上游 query/sessions.ts 的分块合流逻辑（header → messages(start) → done，1 个 chunk 都没收到前的错误回退）保持不变。
-  - **索引进度事件 listen('session-index-status')** → sessionsApi.subscribeIndexStatus 订阅。默认 HTTP transport 每 1s 轮询一次 getIndexStatus，且 hooks/useSessionContentSearch.ts 只在正文搜索开关开启时才订阅（关闭开关时 0 后台轮询，避免给 Hub/Agent 造成无意义压力）；自定义 transport 可覆盖该方法改为 WSS/SSE 推送。
+  - **Channel 流式读取** → SessionManagerTransport.streamMessages 回调（或默认缓冲 chunks 按顺序回放给 onChunk）。上游 query/sessions.ts 的分块合流逻辑（header → messages(start) → done）保持不变。兼容接口允许首块前失败时回退，Filebox 分页读取失败时仅提示重试，避免自动传输整份会话。
+  - **索引进度事件 listen('session-index-status')** → sessionsApi.subscribeIndexStatus 订阅。默认 HTTP transport 每 1s 轮询一次 getIndexStatus，Filebox 宿主在索引空闲时放宽到 5s，失败时退避，且 hooks/useSessionContentSearch.ts 只在正文搜索开关开启时才订阅（关闭开关时 0 后台轮询，避免给 Hub/Agent 造成无意义压力）；自定义 transport 可覆盖该方法改为 WSS/SSE 推送。
   - **正文搜索取消**：不仅前端 AbortController 中止请求，同时发 cancel_session_content_search（带 requestId）通知后端停止 SQLite 搜索任务，因为远端 Agent 的 CPU 扫描不会自动随浏览器断开而终止。
   - **图片加载**：getImage 在默认 JSON 接口下返回 base64 并解码为 ArrayBuffer，继续复用上游 query/sessions.ts 里的 LRU（上限 32 张、引用计数、generation 防竞态）生成 Blob URL，保留原有性能特性。
-  - **导出 Markdown**：后端只返回净化后的文件名与 Markdown 文本（不在 Agent 写文件），前端用 Blob + <a download> 触发浏览器下载。
+  - **导出 Markdown**：独立服务接口只返回净化后的文件名与 Markdown 文本。Filebox 宿主在浏览器本地完成净化和下载，避免重复下载或将正文发回 Agent。
   - **Finder 显示（reveal）**：远端桌面 Finder 定位对远端 Agent 机器无意义且涉及本机路径，已删除按钮与 invoke；PathChip 保留点击复制路径。Markdown 外链 open_external 改为浏览器 window.open(..., 'noopener,noreferrer') 且仅限 http/https/mailto。
-- 注入方式：组件不直接依赖 fetch URL，统一通过 sessionsApi → getSessionTransport()；在宿主页面挂载时用 SessionManagerTransportProvider（或 setSessionManagerTransport）注入自定义 transport（例如后续接 filebox 现有 Agent WSS 通道或带 CSRF 头的 fetch）。接入后仍遵循根规则的安全模型：浏览器只连 Hub、Hub 鉴权转发给 Agent，Agent 只做本机只读扫描。
+- 注入方式：组件通过 useSessionsApi() 获取 SessionManagerTransportProvider 注入的 transport，查询缓存和未完成请求按 Agent 注册隔离。宿主实现放在 frontend/src/app/sessionTransport.ts。浏览器只连 Hub，Hub 鉴权后通过独立的 Sessions 连接转发，Agent 只做本机只读扫描。
 
 ## 5. 移除「在 xxx App 恢复」功能的精确范围与取舍
 - 按用户原话「前端 drop 掉在 xxx app 恢复的按钮和功能」，删除的是**在外部 App / 终端中启动恢复会话**的动作：

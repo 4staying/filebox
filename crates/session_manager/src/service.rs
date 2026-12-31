@@ -16,7 +16,7 @@ use std::path::Path;
 
 use base64::Engine;
 use filebox_protocol::session_manager::{
-    PiSessionDiscovery as ProtoPiDiscovery, SessionBlockContent, SessionContentHit, SessionContentSearchResult,
+    MAX_TRANSFER_BYTES, PiSessionDiscovery as ProtoPiDiscovery, SessionBlockContent, SessionContentHit, SessionContentSearchResult,
     SessionContentSnippet, SessionIndexStatus, SessionManagerRequest, SessionManagerResponse, SessionManagerSettings,
     SessionManagerSettingsUpdate, SessionMarkdownExportResult, SessionMeta, SessionTextRange, SessionTranscriptChunk,
 };
@@ -73,6 +73,9 @@ impl SessionManagerService {
 
     pub fn get_session_messages(&self, provider_id: &str, source_path: &str) -> Result<Vec<Value>, String> {
         let loaded = session_manager::load_transcript(provider_id, source_path)?;
+        if loaded.transcript.approx_bytes > MAX_TRANSFER_BYTES {
+            return Err("Transcript exceeds 16 MiB. Use paged transcript reading.".into());
+        }
         loaded
             .transcript
             .messages
@@ -186,14 +189,14 @@ impl SessionManagerService {
         search::cancel_search(request_id);
     }
 
-    pub fn sync_session_index<F>(&self, enable: Option<bool>, on_status: F) -> SessionIndexStatus
+    pub fn sync_session_index<F>(&self, enable: Option<bool>, on_status: F) -> Result<SessionIndexStatus, String>
     where
         F: Fn(SessionIndexStatus) + Send + 'static,
     {
         if let Some(enabled) = enable {
-            let _ = crate::settings::set_session_content_search_enabled(enabled);
+            crate::settings::set_session_content_search_enabled(enabled).map_err(|e| e.to_string())?;
         }
-        convert_status(search::start_sync(move |st| on_status(convert_status(st))))
+        Ok(convert_status(search::start_sync(move |st| on_status(convert_status(st)))))
     }
 
     pub fn session_index_status(&self) -> SessionIndexStatus {
@@ -211,12 +214,9 @@ impl SessionManagerService {
     }
 
     pub fn update_settings(&self, update: SessionManagerSettingsUpdate) -> Result<SessionManagerSettings, String> {
-        let storage = crate::storage::global_storage();
-        let mut stored = storage.load_settings();
         if let Some(enabled) = update.session_content_search_enabled {
-            stored.session_content_search_enabled = enabled;
+            crate::settings::set_session_content_search_enabled(enabled).map_err(|e| e.to_string())?;
         }
-        storage.save_settings(&stored).map_err(|e| e.to_string())?;
         Ok(self.get_settings())
     }
 
@@ -230,7 +230,6 @@ impl SessionManagerService {
         }
     }
 
-    /// Returns a safe filename and Markdown content for browser-side download; never writes to disk.
     /// Bounded page of transcript chunks for progressive HTTP/WSS reading.
     /// Each page targets ~1 MiB (clamped 64 KiB..=1.5 MiB) and at least one message always
     /// advances the cursor so a single large message never causes an infinite loop.
@@ -246,6 +245,7 @@ impl SessionManagerService {
         build_transcript_page(&loaded.transcript, cursor.unwrap_or(0), max_bytes.unwrap_or(1024 * 1024), loaded.cached, loaded.parse_ms, cancel)
     }
 
+    /// Returns a safe filename and Markdown content for browser-side download.
     pub fn export_session_markdown(&self, default_name: &str, content: &str) -> SessionMarkdownExportResult {
         let base = Path::new(default_name)
             .file_name()
@@ -303,7 +303,10 @@ impl SessionManagerService {
                 self.cancel_session_content_search(&request_id);
                 Resp::Ack
             }
-            Req::SyncSessionIndex { enable } => Resp::IndexStatus { status: self.sync_session_index(enable, |_| {}) },
+            Req::SyncSessionIndex { enable } => match self.sync_session_index(enable, |_| {}) {
+                Ok(status) => Resp::IndexStatus { status },
+                Err(message) => Resp::Error { message },
+            },
             Req::GetSessionIndexStatus => Resp::IndexStatus { status: self.session_index_status() },
             Req::ClearSessionIndex => match self.clear_session_index() {
                 Ok(_) => Resp::Ack,
@@ -353,6 +356,9 @@ fn build_transcript_page(
         let approx = transcript.message_bytes.get(i).copied().unwrap_or(256);
         if count > 0 && (acc_bytes.saturating_add(approx) > budget || count >= 400) {
             break;
+        }
+        if approx > MAX_TRANSFER_BYTES {
+            return Err("Single message exceeds the 16 MiB session transfer limit".into());
         }
         msgs.push(serde_json::to_value(&transcript.messages[i]).map_err(|e| e.to_string())?);
         acc_bytes = acc_bytes.saturating_add(approx);
@@ -406,6 +412,13 @@ mod page_tests {
         let page2 = build_transcript_page(&t, tiny_budget_page1.next_cursor, 64 * 1024, true, 1, None).unwrap();
         assert!(page2.next_cursor > tiny_budget_page1.next_cursor || page2.done);
         assert!(!page2.chunks.iter().any(|c| matches!(c, SessionTranscriptChunk::Header { .. })));
+    }
+
+    #[test]
+    fn refuses_an_oversize_message_before_copying_it_into_json() {
+        let mut t = synthetic(1);
+        t.message_bytes[0] = MAX_TRANSFER_BYTES + 1;
+        assert!(build_transcript_page(&t, 0, 65536, true, 0, None).unwrap_err().contains("exceeds"));
     }
 
     #[test]

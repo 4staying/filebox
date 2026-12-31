@@ -1,24 +1,11 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/components/sessions/utils.ts
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
+import { c, radius } from "../../theme";
 import { type ReactNode, createElement } from "react";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import type { AppId } from "./compat/api";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { isWindows } from "./compat/platform";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import type { SessionMeta, SessionTextRange } from "./types";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 export const UNKNOWN_PROJECT_DIR_KEY = "__unknown_project_dir__";
 
@@ -446,7 +433,9 @@ export const highlightTextRanges = (
         "mark",
         {
           key: start,
-          className: "rounded-sm bg-warning-soft px-0.5 text-inherit",
+          // <FILEBOX_SPECIFIC_CODE>
+          style: { background: c.warningBg, color: "inherit", borderRadius: radius.sm, paddingInline: 2 },
+          // </FILEBOX_SPECIFIC_CODE>
         },
         text.slice(start, end),
       ),

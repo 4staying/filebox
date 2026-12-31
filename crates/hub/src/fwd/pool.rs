@@ -11,6 +11,7 @@ pub(super) struct Connection {
     pub reset_code: Arc<AtomicU8>,
     pub received_any_data: Arc<AtomicBool>,
     pub from_pool: bool,
+    pub(super) affinity: Option<mux::Affinity>,
 }
 impl Connection {
     pub(super) fn reset_code(&self) -> u8 {
@@ -71,6 +72,11 @@ impl TunnelStore {
 pub(super) async fn connect(state: &AppState, agent: &str, port: u16, pooled: bool) -> Result<Connection, StatusCode> {
     if pooled {
         while let Some(mut connection) = state.tunnels.take_idle(&(agent.into(), port)) {
+            if connection.affinity.as_ref().is_some_and(mux::Affinity::has_spare) {
+                // A burst can fill one lane before the others finish opening.
+                // Route this next request via the already connected spare.
+                break;
+            }
             if connection.sender.ready().await.is_ok() && !connection.cancel.is_cancelled() {
                 connection.from_pool = true;
                 return Ok(connection);
@@ -97,7 +103,7 @@ pub(super) async fn connect(state: &AppState, agent: &str, port: u16, pooled: bo
         let result = tokio::select! { _ = driver_cancel.cancelled() => return, result = driver.with_upgrades() => result };
         if result.is_err() { driver_cancel.cancel(); }
     });
-    Ok(Connection { sender, cancel, reset_code, received_any_data, from_pool: false })
+    Ok(Connection { sender, cancel, reset_code, received_any_data, from_pool: false, affinity: opened.affinity })
 }
 
 #[cfg(test)]

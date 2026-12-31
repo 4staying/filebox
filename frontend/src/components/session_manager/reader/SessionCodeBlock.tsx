@@ -1,41 +1,26 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/components/sessions/reader/SessionCodeBlock.tsx
 /* <FILEBOX_SPECIFIC_CODE> */import type { CSSProperties } from "react";/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
+// <FILEBOX_SPECIFIC_CODE>
 import { c, font, radius } from "../../../theme";
-// </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
 import { mergeStyles } from "../styleUtils";
 // </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
 import { memo, useCallback, type ReactNode } from "react";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useTranslation } from "../i18n";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { copyText } from "../compat/clipboard";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { toast } from "../compat/toast";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE> Removed unused cn import after inline style conversion. </FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 import { highlightText } from "../utils";
 
 /** 行内 `code` 与代码块共用的边框与底色，保证两处观感一致 */
 export const SESSION_CODE_SURFACE = /* <FILEBOX_SPECIFIC_CODE> */({"borderWidth": 1, "borderStyle": 'solid', "borderColor": c.border, "background": c.bgSubtle}) as CSSProperties/* </FILEBOX_SPECIFIC_CODE> */;
 
 /** 行内代码样式（Markdown 正文与纯文本提问共用） */
+// <FILEBOX_SPECIFIC_CODE>
 export const SESSION_INLINE_CODE_CLASS: CSSProperties = {
   borderWidth: 1,
   borderStyle: "solid",
@@ -51,6 +36,7 @@ export const SESSION_INLINE_CODE_CLASS: CSSProperties = {
   color: c.text,
 };
 
+// </FILEBOX_SPECIFIC_CODE>
 export interface SessionCodeBlockProps {
   /** 代码原文（不含围栏） */
   code: string;

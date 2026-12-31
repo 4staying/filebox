@@ -1,13 +1,14 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); Transport interface, HTTP JSON implementation and React provider.
 // Filebox custom module (no Tauri, no third-party client).
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-import { createContext, createElement, useContext, useEffect } from "react";
+import { createContext, createElement, useContext, useMemo } from "react";
+import { LocalQueryClient, QueryContext } from "../queryRuntime";
 import type { SessionIndexStatus, TranscriptChunk } from "../types";
 import type { SessionManagerRequest, SessionManagerResponse } from "./protocol";
 
 export interface SessionManagerTransport {
+  handlesDownload?: boolean;
+  pagedOnly?: boolean;
   send(request: SessionManagerRequest, signal?: AbortSignal): Promise<SessionManagerResponse>;
   streamMessages?(
     params: { providerId: string; sourcePath: string },
@@ -48,21 +49,21 @@ export function getSessionTransport(): SessionManagerTransport {
   return activeTransport;
 }
 
-const TransportContext = createContext<SessionManagerTransport>(activeTransport);
+const TransportContext = createContext<SessionManagerTransport | null>(null);
 
 export function SessionManagerTransportProvider({ transport, children }: {
   transport: SessionManagerTransport;
   children: React.ReactNode;
 }) {
-  activeTransport = transport;
-  useEffect(() => {
-    activeTransport = transport;
-  }, [transport]);
-  return createElement(TransportContext.Provider, { value: transport }, children);
+  // Scope query state and request routing to this Agent, even when a
+  // previous tree still has a pending mutation or abort callback.
+  const client = useMemo(() => new LocalQueryClient(), [transport]);
+  return createElement(TransportContext.Provider, { value: transport },
+    createElement(QueryContext.Provider, { value: client }, children));
 }
 
 export function useSessionTransport(): SessionManagerTransport {
-  return useContext(TransportContext);
+  return useContext(TransportContext) ?? getSessionTransport();
 }
 
 export function decodeBase64ToArrayBuffer(base64: string): ArrayBuffer {
@@ -71,4 +72,4 @@ export function decodeBase64ToArrayBuffer(base64: string): ArrayBuffer {
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes.buffer;
 }
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

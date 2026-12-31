@@ -279,6 +279,7 @@ pub async fn run_lane(
     compression: bool,
     policy: ForwardPolicy,
     admission: Arc<Semaphore>,
+    bandwidth: Arc<crate::connection::SessionBandwidth>,
 ) -> Result<(), Error> {
     let mut request = url.into_client_request()?;
     request.headers_mut().insert("x-filebox-ticket", ticket.parse()?);
@@ -359,6 +360,7 @@ pub async fn run_lane(
                 }
             }
 
+            if batch_bytes >= 1024 { bandwidth.foreground(batch_bytes); }
             tokio::time::timeout(WRITE_FLUSH_TIMEOUT, sink.flush()).await??;
         }
     };

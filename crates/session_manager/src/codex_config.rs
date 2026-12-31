@@ -1,5 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); Codex config directory compatibility.
 // Filebox custom module; replacements/deletions are enclosed in <FILEBOX_SPECIFIC_CODE> ... </FILEBOX_SPECIFIC_CODE>.
+// <FILEBOX_SPECIFIC_CODE>
 use std::path::PathBuf;
 use crate::error::AppError;
 pub fn get_codex_config_dir() -> PathBuf {
@@ -15,4 +16,4 @@ pub fn read_codex_config_text() -> Result<String, AppError> {
         Err(e) => Err(AppError::Io(e)),
     }
 }
-
+// </FILEBOX_SPECIFIC_CODE>

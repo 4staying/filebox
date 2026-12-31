@@ -1,5 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); Qoder edition and directory compatibility.
 // Filebox custom module; replacements/deletions are enclosed in <FILEBOX_SPECIFIC_CODE> ... </FILEBOX_SPECIFIC_CODE>.
+// <FILEBOX_SPECIFIC_CODE>
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,4 +28,4 @@ pub fn cli_executable(edition: QoderEdition) -> &'static str {
         QoderEdition::Global => "qodercli",
     }
 }
-
+// </FILEBOX_SPECIFIC_CODE>

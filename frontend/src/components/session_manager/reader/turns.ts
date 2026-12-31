@@ -1,7 +1,5 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/components/sessions/reader/turns.ts
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import type {
   EventBlock,
   ImageRef,
@@ -13,7 +11,7 @@ import type {
   ToolStatus,
   TurnIndex,
 } from "../types";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 import { countMatches } from "../utils";
 import { AGENT_READER_STYLES, type AgentReaderStyle } from "./agentStyles";
 import {

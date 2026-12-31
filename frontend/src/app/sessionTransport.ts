@@ -33,24 +33,120 @@ function abortError(): DOMException {
 export function createFileboxSessionTransport(agentId: string): SessionManagerTransport {
   const endpoint = '/api/agents/' + encodeURIComponent(agentId) + '/session-manager';
 
-  const send = async (req: SessionManagerRequest, signal?: AbortSignal): Promise<SessionManagerResponse> => {
+  // HTTP/1.1 shares a small per-origin connection budget with file
+  // previews and forwarded apps. Keep one of our two slots free of images.
+  type Waiting = { image: boolean; searchId?: string; abort: () => void; start: () => void };
+  const queue = new Set<Waiting>();
+  let active = 0;
+  let imageActive = false;
+  function drain() {
+    for (const item of queue) {
+      if (active >= 2) break;
+      if (item.image && imageActive) continue;
+      item.start();
+    }
+  }
+
+  const send = (req: SessionManagerRequest, signal?: AbortSignal): Promise<SessionManagerResponse> => {
+    if (signal?.aborted) return Promise.reject(abortError());
+    if (req.type === 'export_session_markdown') return perform(req, signal);
+    if (req.type === 'cancel_session_content_search') {
+      // A search cancelled while still queued never reached the Agent.
+      for (const item of queue) {
+        if (item.searchId === req.requestId) {
+          item.abort();
+          return Promise.resolve({ type: 'ack' });
+        }
+      }
+    }
+    const image = req.type === 'get_session_image';
+    if (queue.size >= 32) return Promise.reject(new Error('Session queue is full. Please retry.'));
+    return new Promise((resolve, reject) => {
+      const remove = () => {
+        queue.delete(item);
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+      };
+      const abort = () => { remove(); reject(abortError()); };
+      const timer = setTimeout(() => {
+        remove();
+        reject(new Error('Session queue is busy. Please retry.'));
+      }, 30_000);
+      const searchId = req.type === 'search_session_content' ? req.requestId : undefined;
+      const item = { image, searchId, abort, start() {
+        remove();
+        active++;
+        if (image) imageActive = true;
+        void perform(req, signal).then(resolve, reject).finally(() => {
+          active--;
+          if (image) imageActive = false;
+          drain();
+        });
+      } };
+      signal?.addEventListener('abort', abort, { once: true });
+      queue.add(item);
+      drain();
+    });
+  };
+
+  const perform = async (req: SessionManagerRequest, signal?: AbortSignal, retry = true): Promise<SessionManagerResponse> => {
     // Markdown export never needs a server write or a >1 MiB Hub body; do it in the browser.
-    if (req.type === 'export_session_markdown' as string) {
-      const r = req as unknown as { defaultName: string; content: string };
-      const fileName = sanitizeFileName(r.defaultName);
-      downloadText(fileName, r.content);
-      return { type: 'markdown_export', result: { fileName, content: r.content } };
+    if (signal?.aborted) throw abortError();
+    if (req.type === 'export_session_markdown') {
+      const fileName = sanitizeFileName(req.defaultName);
+      downloadText(fileName, req.content);
+      return { type: 'markdown_export', result: { fileName, content: req.content } };
     }
 
-    const init: RequestInit = {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(req),
-      signal,
-    };
-    const response = await fetch(endpoint, withCsrf(init));
-    const body = (await response.json().catch(() => null)) as LooseResponse | null;
+    // A hung browser-to-Hub connection should surface a retryable failure.
+    // Once bytes arrive, only a lack of progress counts as a stall.
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    let timer = setTimeout(abort, 135_000);
+    let response: Response;
+    let body: LooseResponse | null;
+    try {
+      response = await fetch(endpoint, withCsrf({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(req),
+        signal: controller.signal,
+      }));
+      const reader = response.body?.getReader();
+      const decoder = new TextDecoder();
+      let json = '';
+      let size = 0;
+      while (reader) {
+        clearTimeout(timer);
+        timer = setTimeout(abort, 45_000);
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        size += chunk.value.length;
+        if (size > 16 * 1024 * 1024) {
+          await reader.cancel();
+          throw new Error('Session response exceeds 16 MiB.');
+        }
+        json += decoder.decode(chunk.value, { stream: true });
+      }
+      try { body = JSON.parse(json + decoder.decode()); } catch { body = null; }
+    } catch (error) {
+      if (signal?.aborted) throw abortError();
+      if (controller.signal.aborted) throw new Error('Session request stalled. Please retry.');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+    }
     if (!response.ok) {
+      // An idle lane can disappear between handoff and first response.
+      // Only replay safe reads once. Never retry mutations, saturation or
+      // a timed-out scan that may still be running on the Agent.
+      if (retry && response.status === 503 && body?.error === 'session_unavailable' &&
+          (req.type === 'read_session_transcript_page' || req.type === 'get_session_block_content' ||
+           req.type === 'get_session_image' || req.type === 'get_settings' || req.type === 'list_sessions')) {
+        return perform(req, signal, false);
+      }
       const detail = body && typeof body.message === 'string' && body.message
         ? body.message
         : body
@@ -71,6 +167,7 @@ export function createFileboxSessionTransport(agentId: string): SessionManagerTr
     signal,
   ) => {
     let cursor = 0;
+    let total: number | undefined;
     for (;;) {
       if (signal?.aborted) throw abortError();
       const res = await send(
@@ -84,14 +181,27 @@ export function createFileboxSessionTransport(agentId: string): SessionManagerTr
         signal,
       );
       if (res.type === 'transcript_page') {
-        for (const chunk of res.page.chunks) {
+        const page = res.page;
+        total ??= page.total;
+        let next = cursor;
+        let header = cursor !== 0;
+        let done = false;
+        for (const chunk of page.chunks) {
+          if (done) throw new Error('Unexpected transcript data after completion.');
+          if (chunk.type === 'header' && !header && chunk.total === total) header = true;
+          else if (chunk.type === 'messages' && header && chunk.start === next) next += chunk.messages.length;
+          else if (chunk.type === 'done' && header) done = true;
+          else throw new Error('Invalid transcript sequence. Please reload.');
+        }
+        if (!Number.isSafeInteger(total) || total !== page.total || next !== page.nextCursor ||
+            next > total || done !== (next === total) || page.done !== done || (!done && next <= cursor)) {
+          throw new Error('Transcript changed or stopped advancing. Please reload.');
+        }
+        for (const chunk of page.chunks) {
           if (signal?.aborted) throw abortError();
           onChunk(chunk);
         }
         if (res.page.done) return;
-        if (res.page.nextCursor <= cursor) {
-          throw new Error('Transcript pagination stopped advancing.');
-        }
         cursor = res.page.nextCursor;
         continue;
       }
@@ -100,29 +210,34 @@ export function createFileboxSessionTransport(agentId: string): SessionManagerTr
   };
 
   const subscribeIndexStatus: SessionManagerTransport['subscribeIndexStatus'] = (listener) => {
-    let disposed = false;
+    const controller = new AbortController();
     let lastKey = '';
+    let timer: ReturnType<typeof setTimeout>;
+    let delay = 1000;
     const poll = async () => {
       try {
-        const res = await send({ type: 'get_session_index_status' });
-        if (disposed || res.type !== 'index_status') return;
+        if (document.hidden) return;
+        const res = await send({ type: 'get_session_index_status' }, controller.signal);
+        if (controller.signal.aborted || res.type !== 'index_status') return;
         const st = res.status;
         const key = (st.running ? '1' : '0') + ':' + st.processed + ':' + st.total;
+        delay = st.running ? 1000 : 5000;
         if (key !== lastKey) {
           lastKey = key;
           listener(st);
         }
       } catch {
-        // Keep polling quietly on transient network errors; UI shows last status.
+        delay = Math.min(delay * 2, 30_000);
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(poll, delay);
       }
     };
     void poll();
-    const timer = window.setInterval(() => { void poll(); }, 1000);
     return () => {
-      disposed = true;
-      window.clearInterval(timer);
+      controller.abort();
+      clearTimeout(timer);
     };
   };
 
-  return { send, streamMessages, subscribeIndexStatus };
+  return { send, streamMessages, subscribeIndexStatus, handlesDownload: true, pagedOnly: true };
 }

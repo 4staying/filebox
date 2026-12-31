@@ -5,6 +5,8 @@
 本目录的目录级开发规则、设计取舍与本地豁免（含保留上游 middot 分隔符）见同目录 [AGENTS.md](AGENTS.md)，后续修改或同步本模块前必读。
 
 ## 来源与版本
+- 上游版权和 MIT 许可见 [NOTICE](../../../../NOTICE) 和随前端分发的 [NOTICE-adapted.txt](../../../../frontend/public/NOTICE-adapted.txt)。同步时一并核对版权、版本和提交号。
+- 在仓库根目录执行 `python3 scripts/check_session_upstream.py` 可从 `_reference` 的固定提交核对文件头、标记配对以及未标记代码行的顺序。行内替换和删除仍需按文件映射人工复核。
 - 上游仓库：https://github.com/farion1231/cc-switch（main 分支）
 - 上游版本：**v4.0.67**
 - 上游 commit：**60e977cdca622636e9b0a7400de2b8a85625a070**
@@ -39,10 +41,12 @@
 - 所有 @tauri-apps/* import、invoke、Channel、listen 均已移除（代码残留为 0）。桌面专属能力处理如下：
   - reveal_session_path / Finder 定位按钮与 invoke 已删除（远端浏览器里定位服务器本机 Finder 无意义），路径仍可点击复制。
   - open_external 改为浏览器 window.open(url, '_blank', 'noopener,noreferrer')（仅允许 http/https/mailto）。
-  - 保存对话框导出改为后端返回文件名和内容，前端用 Blob + <a download> 触发浏览器下载，服务端不写文件。
+  - 宿主在浏览器中净化文件名，用 Blob 和下载链接导出 Markdown，正文无需再传回 Hub 或 Agent。
 - 自定义接口层在 api/protocol.ts（与 crates/protocol/src/session_manager.rs 对齐的 camelCase 字段、snake_case tag 类型）与 api/transport.ts（SessionManagerTransport 接口）。
 - 默认实现 createHttpSessionTransport('/api/session-manager') 通过 POST JSON（请求为 SessionManagerRequest，响应为 SessionManagerResponse）通信；索引进度 subscribeIndexStatus 默认每秒轮询一次状态且仅在开启正文搜索时订阅。
-- 挂载到实际应用时可用 SessionManagerTransportProvider 传入自定义 transport（例如走现有 Hub WSS 或带鉴权的 HTTPS 路由），也支持用 setSessionManagerTransport 全局替换。宿主已在 frontend/src/app/sessionTransport.ts 注入走 POST /api/agents/{agent_id}/session-manager（带 X-CSRF-Token、分页渐进读取与本地导出）的实现。
+- Filebox 的 `SessionManagerTransportProvider` 在 `frontend/src/app/SessionManagerView.tsx` 为每次 Agent 注册注入独立的 transport 和查询缓存。组件使用 `useSessionsApi()` 获取当前作用域，`setSessionManagerTransport` 仅用于没有 Provider 的独立调用。
+- 宿主 `frontend/src/app/sessionTransport.ts` 访问 `POST /api/agents/{agent_id}/session-manager`，携带 X-CSRF-Token，按页读取并校验游标，导出在浏览器本地完成。每个视图最多同时发出两个请求，图片最多占一个。索引运行时每秒检查一次，空闲时每五秒检查一次，失败后退避。前一次返回后才安排下一次，隐藏页面跳过轮询。离开 Sessions 视图会清理查询和订阅，保留页面选择及筛选条件。
+- 本地虚拟列表使用缓存的行位置和二分查找。传入的 `rows` 必须按不可变数组更新，内容导致估算高度变化时调用 `measure()`。
 
 ## 去除「在 xxx app 恢复」的按钮和功能
 按要求删除了在前端启动外部 App/终端恢复会话的全部入口与逻辑：

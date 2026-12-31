@@ -21,8 +21,8 @@ pub(super) struct AgentRuntime {
     // <FILEBOX_SPECIFIC_CODE>
     pub(super) session_mgr_service: session_manager::SessionManagerService,
     pub(super) session_mgr_workers: Arc<Semaphore>,
-    pub(super) session_mgr_search_ids: Arc<Mutex<HashMap<String, String>>>,
-    pub(super) session_mgr_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    pub(super) session_mgr_scans: Arc<Semaphore>,
+    pub(super) session_mgr_lanes: Arc<Semaphore>,
     // </FILEBOX_SPECIFIC_CODE>
     pub(super) upload_workers: Arc<Semaphore>,
 }
@@ -90,9 +90,6 @@ impl AgentRuntime {
             Arc::new(Mutex::new(HashMap::new()));
         // <FILEBOX_SPECIFIC_CODE>
         let session_mgr_service = session_manager::SessionManagerService::with_data_dir(config.data_dir.clone());
-        let session_mgr_workers = Arc::new(Semaphore::new(6));
-        let session_mgr_search_ids = Arc::new(Mutex::new(HashMap::new()));
-        let session_mgr_flags = Arc::new(Mutex::new(HashMap::new()));
         // </FILEBOX_SPECIFIC_CODE>
 
         Self {
@@ -103,7 +100,11 @@ impl AgentRuntime {
             office_runtime, temp_store, fs_workers, dir_list_workers, search_inflight,
             search_cancels,
             // <FILEBOX_SPECIFIC_CODE>
-            session_mgr_service, session_mgr_workers, session_mgr_search_ids, session_mgr_flags,
+            session_mgr_service,
+            session_mgr_workers: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_LANES)),
+            session_mgr_scans: Arc::new(Semaphore::new(1)),
+            // One spare while a cancelled socket is winding down.
+            session_mgr_lanes: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_LANES + 1)),
             // </FILEBOX_SPECIFIC_CODE>
             upload_workers: Arc::new(Semaphore::new(4)),
         }
@@ -126,9 +127,10 @@ impl AgentRuntime {
             search_inflight: Arc::new(AtomicUsize::new(0)), search_cancels: Arc::new(Mutex::new(HashMap::new())),
             // <FILEBOX_SPECIFIC_CODE>
             session_mgr_service: session_manager::SessionManagerService::new(),
-            session_mgr_workers: Arc::new(Semaphore::new(4)),
-            session_mgr_search_ids: Arc::new(Mutex::new(HashMap::new())),
-            session_mgr_flags: Arc::new(Mutex::new(HashMap::new())),
+            session_mgr_workers: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_LANES)),
+            session_mgr_scans: Arc::new(Semaphore::new(1)),
+            // One spare while a cancelled socket is winding down.
+            session_mgr_lanes: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_LANES + 1)),
             // </FILEBOX_SPECIFIC_CODE>
             upload_workers: Arc::new(Semaphore::new(4)),
         }

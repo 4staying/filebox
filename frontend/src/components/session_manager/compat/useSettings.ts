@@ -1,11 +1,9 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); settings hook backed by filebox session_manager settings storage.
 // Filebox custom compatibility module (browser + theme tokens, no Tauri/Radix/Tailwind/cc-switch settings).
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useCallback } from "react";
 import { useQuery, useQueryClient } from "../queryRuntime";
-import { sessionsApi } from "../api/sessions";
+import { useSessionsApi } from "../api/sessions";
 
 export interface SessionSettingsShape {
   sessionContentSearchEnabled: boolean;
@@ -14,29 +12,25 @@ export interface SessionSettingsShape {
 const SETTINGS_KEY = ["sessionManagerSettings"] as const;
 
 export function useSettingsQuery() {
+  const sessionsApi = useSessionsApi();
   return useQuery<SessionSettingsShape>({
     queryKey: SETTINGS_KEY,
-    queryFn: () => sessionsApi.getSettings(),
+    queryFn: ({ signal }) => sessionsApi.getSettings(signal),
     staleTime: 30_000,
   });
 }
 
 export function useSettings(_options?: { loadDirectories?: boolean; loadMetadata?: boolean }) {
   const queryClient = useQueryClient();
-  const updateSettings = useCallback((updates: Partial<SessionSettingsShape>) => {
-    queryClient.setQueryData<SessionSettingsShape>(SETTINGS_KEY, (prev) => ({
-      sessionContentSearchEnabled: updates.sessionContentSearchEnabled ?? prev?.sessionContentSearchEnabled ?? false,
-    }));
-  }, [queryClient]);
-
+  const sessionsApi = useSessionsApi();
   const autoSaveSettings = useCallback(async (updates: Partial<SessionSettingsShape>): Promise<boolean> => {
-    await sessionsApi.updateSettings({
-      sessionContentSearchEnabled: updates.sessionContentSearchEnabled,
-    });
-    void queryClient.invalidateQueries({ queryKey: SETTINGS_KEY });
+    const saved = await sessionsApi.updateSettings(updates);
+    // A slower GET issued before this save must not roll back the toggle.
+    queryClient.getOrCreate(SETTINGS_KEY).controller?.abort();
+    queryClient.setQueryData(SETTINGS_KEY, saved);
     return true;
-  }, [queryClient]);
+  }, [queryClient, sessionsApi]);
 
-  return { updateSettings, autoSaveSettings };
+  return { autoSaveSettings };
 }
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

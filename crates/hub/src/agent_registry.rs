@@ -36,6 +36,7 @@ pub struct AgentConnection {
     /// not a newer reconnect for the same agent_id.
     pub connection_id: u64,
     pub sender: AgentSender,
+    pub session_pool: Arc<crate::session_proxy::SessionPool>,
     /// One-shot signal used to tell this connection's read loop to exit
     /// when a newer connection for the same agent_id replaces it. Without
     /// this, the old read loop would block on `ws_stream.next()` for the
@@ -283,6 +284,7 @@ impl AgentRegistry {
             name,
             connection_id: NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed),
             sender,
+            session_pool: Arc::new(crate::session_proxy::SessionPool::new()),
             abort_notify,
             status: AgentStatus::Online,
             last_seen: now,
@@ -306,7 +308,9 @@ impl AgentRegistry {
             config_error_from_forwards: false,
         };
 
-        self.agents.insert(agent_id, agent);
+        if let Some(previous) = self.agents.insert(agent_id, agent) {
+            previous.session_pool.close();
+        }
     }
 
     /// If there's a live entry for `agent_id`, signal its read loop to exit.
@@ -335,6 +339,7 @@ impl AgentRegistry {
             if agent.sender.same_channel(caller_sender) {
                 if let Some(agent) = self.agents.get_mut(agent_id) {
                     agent.status = AgentStatus::Offline;
+                    agent.session_pool.close();
                 }
             }
         }
@@ -369,6 +374,7 @@ impl AgentRegistry {
 
             if elapsed > Duration::from_secs(90) {
                 agent.status = AgentStatus::Offline;
+                agent.session_pool.close();
             } else if elapsed > Duration::from_secs(45) {
                 agent.status = AgentStatus::Slow;
             }

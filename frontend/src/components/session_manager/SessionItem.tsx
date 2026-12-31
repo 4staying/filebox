@@ -1,33 +1,16 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/components/sessions/SessionItem.tsx
 /* <FILEBOX_SPECIFIC_CODE> */import type { CSSProperties } from "react";/* </FILEBOX_SPECIFIC_CODE> */
 /* <FILEBOX_SPECIFIC_CODE> */import { c, font, radius, shadow } from "../../theme";/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
+// <FILEBOX_SPECIFIC_CODE>
 import { mergeStyles } from "./styleUtils";
 // </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
 import { useId, useState } from "react";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { Copy, Folder, MoreHorizontal } from "./icons";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
 // </FILEBOX_SPECIFIC_CODE>
 import { useTranslation } from "./i18n";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { Checkbox } from "./ui/checkbox";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -35,31 +18,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { HoverTip } from "./ui/hover-tip";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { AppGlyph } from "./compat/AppGlyph";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted unused import from ./compat/utils (no remaining references).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
 // </FILEBOX_SPECIFIC_CODE>
 import type { SessionContentHit, SessionMeta } from "./types";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 import {
   canDeleteSession,
   nativeDeleteHintKey,
@@ -117,20 +82,16 @@ interface SessionItemProps {
   onOpenAt?: (messageIndex: number) => void;
   /** 一键恢复用的终端名；为空表示这个平台不能一键恢复 */
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: launchTerminal
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   bordered: boolean;
   openButtonId: string;
   onOpen: () => void;
   onToggleChecked: (checked: boolean) => void;
   onStartSelect: () => void;
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: onLaunch
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   onCopyResume: () => void;
   onCopyId: () => void;
   onCopySource: () => void;
@@ -147,20 +108,16 @@ export function SessionItem({
   contentHit,
   onOpenAt,
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: launchTerminal
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   bordered,
   openButtonId,
   onOpen,
   onToggleChecked,
   onStartSelect,
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: onLaunch
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   onCopyResume,
   onCopyId,
   onCopySource,
@@ -171,6 +128,14 @@ export function SessionItem({
   const whyId = useId();
   const checkboxId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
+  // <FILEBOX_SPECIFIC_CODE>
+  // Restore upstream group-hover and focus-within without global CSS.
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const [touch] = useState(() => typeof window !== "undefined" && window.matchMedia?.("(hover: none)").matches);
+  const active = menuOpen || hover || focus;
+  const showActions = touch || active;
+  // </FILEBOX_SPECIFIC_CODE>
 
   const title = formatSessionTitle(session);
   const untitled = !session.title && !session.projectDir;
@@ -210,7 +175,15 @@ export function SessionItem({
 
   const row = (
     <div
-      /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"position": 'relative', "display": 'flex', "height": 56, "alignItems": 'center', "gap": 10, "background": c.surface, "paddingInlineEnd": 12, "paddingInlineStart": 16}), ...((bordered ? {"borderTopWidth": 1, "borderTopStyle": 'solid', "borderColor": c.border} : {})), ...((menuOpen ? {"background": c.bgSubtle} : {}))})}/* </FILEBOX_SPECIFIC_CODE> */
+      /* <FILEBOX_SPECIFIC_CODE> */
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setFocus(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocus(false);
+      }}
+      /* </FILEBOX_SPECIFIC_CODE> */
+      /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"position": 'relative', "display": 'flex', "height": 56, "alignItems": 'center', "gap": 10, "background": c.surface, "paddingInlineEnd": 12, "paddingInlineStart": 16}), ...((bordered ? {"borderTopWidth": 1, "borderTopStyle": 'solid', "borderColor": c.border} : {})), ...((active ? {"background": c.bgSubtle} : {}))})}/* </FILEBOX_SPECIFIC_CODE> */
     >
       {selectionMode ? (
         <>
@@ -254,7 +227,7 @@ export function SessionItem({
               title,
             })}
             onCheckedChange={onStartSelect}
-            /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"position": 'relative', "zIndex": "1"})}/* </FILEBOX_SPECIFIC_CODE> */
+            /* <FILEBOX_SPECIFIC_CODE> */style={{ position: "relative", zIndex: 1, opacity: showActions ? 1 : 0 }}/* </FILEBOX_SPECIFIC_CODE> */
           />
         </>
       )}
@@ -331,15 +304,15 @@ export function SessionItem({
 
       <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"position": 'relative', "width": "92px", "flexShrink": 0, "alignSelf": 'stretch'})}/* </FILEBOX_SPECIFIC_CODE> */>
         <span
-          /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"pointerEvents": 'none', "position": 'absolute', "insetInlineEnd": 0, "whiteSpace": 'nowrap', "fontSize": 12, "fontVariantNumeric": 'tabular-nums', "color": c.textSecondary}), ...((hasMeta ? {"top": "9px"} : {"top": "18px"})), ...((!selectionMode ? {} : {})), ...((!selectionMode && menuOpen ? {"visibility": 'hidden'} : {}))})}/* </FILEBOX_SPECIFIC_CODE> */
+          /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"pointerEvents": 'none', "position": 'absolute', "insetInlineEnd": 0, "whiteSpace": 'nowrap', "fontSize": 12, "fontVariantNumeric": 'tabular-nums', "color": c.textSecondary}), ...((hasMeta ? {"top": "9px"} : {"top": "18px"})), ...(!selectionMode && showActions ? { visibility: "hidden" } : {})})}/* </FILEBOX_SPECIFIC_CODE> */
         >
           {lastActive ? formatRelativeTime(lastActive, t) : ""}
         </span>
         {!selectionMode && (
           <div
-            /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"position": 'absolute', "insetInlineEnd": 2, "top": 14, "zIndex": "1", "display": 'flex', "gap": 2}), ...((menuOpen ? {} : {}))})}/* </FILEBOX_SPECIFIC_CODE> */
+            /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"position": 'absolute', "insetInlineEnd": 2, "top": 14, "zIndex": "1", "display": 'flex', "gap": 2}), opacity: showActions ? 1 : 0})}/* </FILEBOX_SPECIFIC_CODE> */
           >
-            {/* <FILEBOX_SPECIFIC SPECIFIC_CODE> Deleted launchTerminal conditional button block */}
+            {/* <FILEBOX_SPECIFIC_CODE> Deleted launchTerminal conditional button block </FILEBOX_SPECIFIC_CODE> */}
             {hasCommand && (
               <HoverTip
                 content={t("sessionManager.copyResumeCommand", {

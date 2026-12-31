@@ -655,3 +655,7 @@ Env vars (verified):
 | `FILEBOX_UPDATE_BASE_URL` | `--update` mirror base URL |
 | `FILEBOX_ALLOW_INSECURE_UPDATE` | Allow `http://` update source |
 | `FILEBOX_ALLOW_DOWNGRADE` | Allow updater downgrade |
+
+## Shared-link pressure tests
+
+The [Sessions WAN benchmark](../scripts/session-wan/README.md) runs isolated Hub and Agent processes behind a local TCP simulator. It measures file ranges and forwarded web traffic with jitter, packet loss and shared bandwidth limits.

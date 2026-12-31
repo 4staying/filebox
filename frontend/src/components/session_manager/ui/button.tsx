@@ -1,8 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); Button primitive.
 // Filebox custom UI primitive using theme.ts inline styles (no Radix, no Tailwind).
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useState, type ButtonHTMLAttributes, type CSSProperties } from "react";
 import { c, radius, shadow } from "../../../theme";
 
@@ -63,4 +61,4 @@ export function Button({
     </button>
   );
 }
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

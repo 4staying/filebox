@@ -5,6 +5,8 @@
 本目录的目录级开发规则、设计取舍与 sync 纪律见同目录 [AGENTS.md](AGENTS.md)，后续修改或同步本模块前必读。
 
 ## 来源与版本
+- 上游版权和 MIT 许可见 [NOTICE](../../NOTICE) 和随前端分发的 [NOTICE-adapted.txt](../../frontend/public/NOTICE-adapted.txt)。同步时一并核对版权、版本和提交号。
+- 在仓库根目录执行 `python3 scripts/check_session_upstream.py` 可从 `_reference` 的固定提交核对文件头、标记配对以及未标记代码行的顺序。行内替换和删除仍需按文件映射人工复核。
 - 上游仓库：https://github.com/farion1231/cc-switch（main 分支）
 - 上游版本：**v4.0.67**
 - 上游 commit：**60e977cdca622636e9b0a7400de2b8a85625a070**
@@ -34,7 +36,9 @@
 - 自定义接口在 crates/protocol/src/session_manager.rs（强类型 camelCase 字段、snake_case tag）。SessionManagerService 提供传输无关同步方法与异步封装、回调式流式输出 stream_session_messages（替代 Tauri Channel）、索引进度回调（替代 Tauri 事件）以及 handle_request 单信封分发。
 - ContentRef / ImageRef 按上游契约作为不透明 JSON 原样回传；turns / messages 保留上游自定义 Serialize。图片提供 get_session_image 返回原始 Vec<u8>（JSON 信封中则为 base64）。
 - 为减少外部依赖（并避免工作区外下载），copilot.rs 的 workspace.yaml 读取改为扁平字符串解析，去掉了 serde_yaml。
-- **本轮没有改动 Hub 路由或 Agent WSS 消息枚举**，因此网络面与现有功能完全不变。后续接入时，本模块应在 Agent 本机运行（会话文件在 Agent 上），通过自定义 protocol 类型经 WSS/HTTP 转发给前端。
+- Agent 端入口为 `crates/agent/src/connection/session_manager.rs`，Hub 端入口为 `crates/hub/src/session_proxy.rs`。浏览器只访问带鉴权和 CSRF 校验的 `POST /api/agents/{agent_id}/session-manager`。Agent 在本机扫描和解析，Hub 按块转发，正文通过 `read_session_transcript_page` 分页。
+- Sessions 使用独立的出站 WebSocket。主连接只交换一次性票据和建连失败通知，文件读取队列、端口转发隧道、主连接的取消机制都不参与会话内容传输。每次 Agent 注册最多有两个并行会话请求，Agent 同时最多执行两个请求工作任务，其中列表扫描最多一个。已进入原生阻塞调用的任务在实际返回前仍占用名额。
+- Hub 和 Agent 的能力字段 `session_manager_data` 表示双方使用独立连接，浏览器看到的字段仍为 `session_manager`。滚动升级时，两端都更新后才开放 Sessions。网络要求和故障处理见 [Hub 与 Agent 安全模型](../../docs/hub-agent-security-model.md)。
 
 ## 只读安全边界（遵循根 AGENTS.md 硬规则）
 - **会话文件删除被禁用**：公开 delete_session / delete_sessions 直接返回错误；config::write_json_file / atomic_write* 返回拒绝错误；protocol 无删除会话、启动终端请求。provider 内同名删除辅助函数仅为上游同步 diff 保留源码，但公开入口已截断不可达。

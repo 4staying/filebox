@@ -1,8 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); SegmentedControl primitive.
 // Filebox custom UI primitive using theme.ts inline styles (no Radix, no Tailwind).
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import type { CSSProperties, ReactNode } from "react";
 import { c, radius, shadow } from "../../../theme";
 
@@ -58,4 +56,4 @@ export function SegmentedControl<T extends string>({ items, value, onValueChange
     </div>
   );
 }
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

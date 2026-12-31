@@ -1,8 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); lightweight inline-style toast notifications replacing cc-switch toast store.
 // Filebox custom compatibility module (browser + theme tokens, no Tauri/Radix/Tailwind/cc-switch settings).
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { c, radius, shadow } from "../../../theme";
 
 function show(message: unknown, tone: "success" | "error" | "info", options?: { description?: string }) {
@@ -39,4 +37,4 @@ export const toast = {
   info: (message: unknown, options?: { description?: string }) => show(message, "info", options),
   warning: (message: unknown, options?: { description?: string }) => show(message, "info", options),
 };
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

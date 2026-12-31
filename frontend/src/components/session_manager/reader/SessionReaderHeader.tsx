@@ -1,47 +1,21 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/components/sessions/reader/SessionReaderHeader.tsx
 /* <FILEBOX_SPECIFIC_CODE> */import type { CSSProperties } from "react";/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
+// <FILEBOX_SPECIFIC_CODE>
 import { c, radius, shadow } from "../../../theme";
-// </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
 import { mergeStyles } from "../styleUtils";
 // </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
 import { memo, type ReactNode, type RefObject } from "react";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useTranslation } from "../i18n";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { ArrowDown, ArrowLeft, ArrowUp, ChevronLeft, ChevronRight, Copy, MoreHorizontal, Search, SlidersHorizontal, X, PanelRight, Download } from "../icons";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { AppGlyph } from "../compat/AppGlyph";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { AppPageHeader } from "../compat/AppPageHeader";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { Button } from "../ui/button";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -50,53 +24,17 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { HoverTip } from "../ui/hover-tip";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { SegmentedControl } from "../ui/segmented-control";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted unused import from ../ui/input (no remaining references).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
 // </FILEBOX_SPECIFIC_CODE>
 import { useSessionUsageSummary } from "../compat/usage";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { DRAG_REGION_ATTR } from "../compat/platform";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted unused import from ../compat/utils (no remaining references).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
 // </FILEBOX_SPECIFIC_CODE>
 import type { SessionMeta, TurnIndex } from "../types";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import {
   fmtInt,
   formatTokensCompact,
@@ -104,26 +42,16 @@ import {
   getResolvedLang,
   parseFiniteNumber,
 } from "../compat/format";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted unused import from ../SessionItem (no remaining references).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { canDeleteSession, nativeDeleteHintKey, formatClock, formatShortDateTime, isSessionAppId } from "../utils";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 import { useReaderT } from "./i18n";
 import { PathChip } from "./PathChip";
 import { formatDuration } from "./toolSummary";
 import type { ReaderFilter } from "./turns";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useMoneyFormat } from "../compat/useMoneyFormat";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 export const readerIconButton =
   /* <FILEBOX_SPECIFIC_CODE> */({"display": 'inline-flex', "height": 28, "width": 28, "flexShrink": 0, "alignItems": 'center', "justifyContent": 'center', "borderRadius": radius.sm, "color": c.textSecondary}) as CSSProperties/* </FILEBOX_SPECIFIC_CODE> */;
@@ -135,10 +63,8 @@ export interface SessionReaderHeaderProps {
   title: string;
   appName: string;
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: launchTerminal
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   hasPrev: boolean;
   hasNext: boolean;
   canCopyMarkdown: boolean;
@@ -148,18 +74,14 @@ export interface SessionReaderHeaderProps {
   onNext: () => void;
   onBack: () => void;
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: onLaunch
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   onCopy: (text: string, message: string) => void;
   onCopyMarkdown: () => void;
   onExportMarkdown: () => void;
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: onOpenTerminalSettings
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   onReload: () => void;
   onDelete: () => void;
 }
@@ -169,10 +91,8 @@ export const SessionReaderHeader = memo(function SessionReaderHeader({
   title,
   appName,
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: launchTerminal
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   hasPrev,
   hasNext,
   canCopyMarkdown,
@@ -182,18 +102,14 @@ export const SessionReaderHeader = memo(function SessionReaderHeader({
   onNext,
   onBack,
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: onLaunch
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   onCopy,
   onCopyMarkdown,
   onExportMarkdown,
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: onOpenTerminalSettings
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   onReload,
   onDelete,
 }: SessionReaderHeaderProps) {
@@ -207,8 +123,6 @@ export const SessionReaderHeader = memo(function SessionReaderHeader({
   const deleteHintKey = nativeDeleteHintKey(session);
 
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted all launch-in-app/terminal resume UI: launchLabel, split Play Resume button, terminal dropdown,
 // onLaunch menu item, change-terminal item, codex resume note, and launchTerminal icon fallback.
 // Retained below: clipboard-only Copy resume command button.
@@ -222,7 +136,7 @@ const resume: ReactNode = command ? (
     {t("sessionManager.copyResumeCommand", { defaultValue: "Copy resume command" })}
   </Button>
 ) : null;
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
   const moreMenu = (
     <DropdownMenu>
@@ -437,10 +351,8 @@ export interface SessionReaderToolbarProps {
   model?: string;
   progress: { loaded: number; total: number | null } | null;
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: noResumeReason
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   filter: ReaderFilter;
   onFilterChange: (filter: ReaderFilter) => void;
   expandAll: boolean;
@@ -450,8 +362,10 @@ export interface SessionReaderToolbarProps {
   outlineOpen: boolean;
   onToggleOutline: () => void;
   find: FindState;
+  // <FILEBOX_SPECIFIC_CODE>
   findInputRef: RefObject<HTMLInputElement | null>;
   findButtonRef: RefObject<HTMLButtonElement | null>;
+  // </FILEBOX_SPECIFIC_CODE>
   onOpenFind: () => void;
   onCloseFind: () => void;
   onFindQueryChange: (query: string) => void;
@@ -478,7 +392,9 @@ function SessionUsageSummary({ session }: { session: SessionMeta }) {
 
   const locale = getLocaleFromLanguage(getResolvedLang(i18n));
   const cost = parseFiniteNumber(data.totalCost);
+  // <FILEBOX_SPECIFIC_CODE>
   const tokens = (value: number | null | undefined) => formatTokensCompact(value, locale);
+  // </FILEBOX_SPECIFIC_CODE>
   return (
     <span
       /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'inline-flex', "flexWrap": 'wrap', "alignItems": 'center', "columnGap": 6, "rowGap": 4})}/* </FILEBOX_SPECIFIC_CODE> */
@@ -508,10 +424,8 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
   model,
   progress,
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted external-resume prop/param: noResumeReason
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  // </FILEBOX_SPECIFIC_CODE>
   filter,
   onFilterChange,
   expandAll,

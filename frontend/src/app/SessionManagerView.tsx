@@ -1,12 +1,14 @@
 // Filebox host wrapper for the ported session_manager UI.
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import type { AgentInfo } from '../api/client';
 import { c, font } from '../theme';
 import { SessionManagerPage, SessionManagerTransportProvider } from '../components/session_manager';
 import { createFileboxSessionTransport } from './sessionTransport';
 
-export function SessionManagerView({ agent }: { agent: AgentInfo }) {
-  const transport = useMemo(() => createFileboxSessionTransport(agent.id), [agent.id]);
+export const SessionManagerView = memo(function SessionManagerView({ agent }: { agent: AgentInfo }) {
+  // On reconnect retire the old request/cache scope, keeping the reader
+  // selection and filters for the same Agent. WorkspaceContent keys Agent changes.
+  const transport = useMemo(() => createFileboxSessionTransport(agent.id), [agent.id, agent.registration_id]);
 
   if (!agent.capabilities?.session_manager) {
     return (
@@ -34,4 +36,6 @@ export function SessionManagerView({ agent }: { agent: AgentInfo }) {
       </div>
     </SessionManagerTransportProvider>
   );
-}
+}, (prev, next) => prev.agent.id === next.agent.id &&
+  prev.agent.capabilities?.session_manager === next.agent.capabilities?.session_manager &&
+  prev.agent.registration_id === next.agent.registration_id);

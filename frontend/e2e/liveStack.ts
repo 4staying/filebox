@@ -37,13 +37,15 @@ export async function liveStack(cwd: string, soffice?: string) {
   });
   let log = '';
   hub.stderr.on('data', chunk => { log += String(chunk); });
-  const startAgent = () => spawn(executable('agent'), [], {
+  const startAgent = (options: { hubAddress?: string; trustedPort?: number } = {}) => spawn(executable('agent'), [], {
     cwd, stdio: 'ignore',
     env: {
-      ...env, FILEBOX_AGENT_HUB: 'ws://' + address, FILEBOX_ALLOW_INSECURE_HUB: '1',
+      ...env, FILEBOX_AGENT_HUB: 'ws://' + (options.hubAddress ?? address), FILEBOX_ALLOW_INSECURE_HUB: '1',
       FILEBOX_AGENT_CONFIG: resolve(cwd, 'unused.toml'), FILEBOX_AGENT_DATA_DIR: resolve(cwd, 'data'),
       FILEBOX_AGENT_SOFFICE: soffice,
-      FILEBOX_AGENT_PORT_FORWARD: 'off', FILEBOX_AGENT_NAME: 'isolated-test', FILEBOX_AGENT_TOKEN: 'dev-token',
+      FILEBOX_AGENT_PORT_FORWARD: options.trustedPort ? 'on' : 'off',
+      FILEBOX_AGENT_TRUSTED_PORTS: options.trustedPort?.toString(),
+      FILEBOX_AGENT_NAME: 'isolated-test', FILEBOX_AGENT_TOKEN: 'dev-token',
     },
   });
   return { hub, origin, startAgent, address, log: () => log };

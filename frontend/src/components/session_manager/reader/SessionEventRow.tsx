@@ -1,42 +1,21 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/components/sessions/reader/SessionEventRow.tsx
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
+// <FILEBOX_SPECIFIC_CODE>
 // Deleted unused import from react (no remaining references).
-// </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
 import { c, radius } from "../../../theme";
-// </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
 import { mergeStyles } from "../styleUtils";
 // </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
 import { memo, useState, type ReactNode } from "react";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { ChevronRight, ExternalLink } from "../icons";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { toast } from "../compat/toast";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted unused import from ../compat/utils (no remaining references).
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
 // </FILEBOX_SPECIFIC_CODE>
 import type { EventBlock, SessionMessage } from "../types";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 import { highlightText } from "../utils";
 import { useReaderContext } from "./context";
 import { READER_DEFAULTS, useReaderT } from "./i18n";
@@ -295,7 +274,9 @@ export const SessionInjectedRow = memo(function SessionInjectedRow({
   const text = messageText(message);
   // 超长注入文本只下发了预览：字数标「+」，展开后可按引用取全文
   const partial = texts.some((block) => block.full);
+  // <FILEBOX_SPECIFIC_CODE>
   const chars = `${text.length.toLocaleString("en-US")}${partial ? "+" : ""}`;
+  // </FILEBOX_SPECIFIC_CODE>
   return (
     <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "paddingLeft": 6, "paddingRight": 6, "paddingTop": 4, "paddingBottom": 4})}/* </FILEBOX_SPECIFIC_CODE> */>
       <button

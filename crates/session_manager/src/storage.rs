@@ -46,7 +46,14 @@ impl SessionManagerStorage {
     pub fn root_dir(&self) -> &Path { &self.root_dir }
 
     pub fn ensure_root_dir(&self) -> Result<&Path, AppError> {
-        fs::create_dir_all(&self.root_dir).map_err(AppError::Io)?;
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&self.root_dir)?;
         Ok(&self.root_dir)
     }
 
@@ -54,10 +61,18 @@ impl SessionManagerStorage {
     pub fn settings_path(&self) -> PathBuf { self.root_dir.join("settings.json") }
 
     pub fn load_settings(&self) -> PersistedSessionSettings {
-        fs::read(self.settings_path())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        self.try_load_settings().unwrap_or_default()
+    }
+
+    // Discovery may fall back to defaults, but a failed read must never
+    // authorize replacing the user's existing provider directory settings.
+    pub fn try_load_settings(&self) -> Result<PersistedSessionSettings, AppError> {
+        match fs::read(self.settings_path()) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| AppError::Config(format!("Invalid session settings: {e}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn save_settings(&self, settings: &PersistedSessionSettings) -> Result<(), AppError> {
@@ -66,11 +81,11 @@ impl SessionManagerStorage {
             .map_err(|e| AppError::Message(format!("Failed to serialize settings: {e}")))?;
         let mut tmp = tempfile::NamedTempFile::new_in(&self.root_dir).map_err(AppError::Io)?;
         tmp.write_all(&bytes).map_err(AppError::Io)?;
-        let _ = tmp.as_file().sync_all();
+        tmp.as_file().sync_all()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o600));
+            fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o600))?;
         }
         tmp.persist(self.settings_path()).map_err(|e| AppError::Io(e.error))?;
         Ok(())

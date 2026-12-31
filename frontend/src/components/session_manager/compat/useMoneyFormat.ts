@@ -1,8 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); USD money formatting hook replacing cc-switch currency settings hook.
 // Filebox custom compatibility module (browser + theme tokens, no Tauri/Radix/Tailwind/cc-switch settings).
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 function parseUsd(usd: unknown): number | null {
   const n = typeof usd === "number" ? usd : typeof usd === "string" ? Number(usd) : NaN;
   return Number.isFinite(n) ? n : null;
@@ -37,4 +35,4 @@ export function useMoneyFormat() {
     },
   };
 }
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

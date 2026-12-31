@@ -1,14 +1,10 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); Checkbox primitive.
 // Filebox custom UI primitive using theme.ts inline styles (no Radix, no Tailwind).
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import type { ButtonHTMLAttributes, CSSProperties } from "react";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { c } from "../../../theme";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 import { Check } from "../icons";
 
 export function Checkbox({
@@ -58,4 +54,4 @@ export function Checkbox({
     </button>
   );
 }
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

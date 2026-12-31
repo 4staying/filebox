@@ -510,10 +510,14 @@ impl ChunkPipeline {
     }
 
     fn fill(&mut self) {
+        self.fill_with(RAW_STREAM_CHUNK_BYTES);
+    }
+
+    fn fill_with(&mut self, chunk_bytes: u64) {
         while self.inflight.len() < self.window && self.next_queued_offset < self.end_offset {
             let offset = self.next_queued_offset;
             let remaining = self.end_offset - offset;
-            let len = remaining.min(RAW_STREAM_CHUNK_BYTES);
+            let len = remaining.min(chunk_bytes);
             self.next_queued_offset = offset.saturating_add(len);
             let handle = spawn_raw_chunk_prefetch(
                 self.state.clone(),
@@ -1049,9 +1053,14 @@ async fn serve_raw_file(
                 initial_pipeline_offset,
                 end_offset,
             );
-            // Kick off the sliding window immediately while delivering chunk 0
-            // (or before awaiting the first range chunk) so the pipe fills right away.
-            pipeline.fill();
+            // A large range has no prefetched first chunk. Its four initial
+            // replies may arrive in any order, so bound the bytes ahead of
+            // the first visible one. Subsequent fills use full-size chunks.
+            if is_partial && body_len > RAW_STREAM_CHUNK_BYTES {
+                pipeline.fill_with(64 * 1024);
+            } else {
+                pipeline.fill();
+            }
             while sent < body_len {
                 // The no-stat flow's first chunk was already fetched (and
                 // preview-budgeted) before the response started; it enters
@@ -3276,6 +3285,32 @@ mod tests {
         assert_eq!(bytes.len(), 10);
 
         agent_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn large_range_bounds_first_window_then_resumes_full_size_reads() {
+        use http_body_util::BodyExt;
+        let state = AppState::new(&test_config(), true);
+        let chunk = RAW_STREAM_CHUNK_BYTES;
+        let (tx, agent) = spawn_mock_file_agent(state.clone(), "a1", 4 * chunk, chunk);
+        register_mock_agent(&state, "a1", tx).await;
+        let response = file_raw_handler(
+            State(state), test_session(),
+            Query(FileRawParams {
+                temp_target_id: None, agent_id: "a1".into(), root: "test".into(), path: "r.bin".into(),
+            }),
+            build_raw_request(Some("bytes=123-1573050")),
+        ).await;
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        let mut body = response.into_body();
+        let mut sizes = Vec::new();
+        while let Some(frame) = body.frame().await {
+            sizes.push(frame.unwrap().into_data().unwrap().len() as u64);
+        }
+        assert_eq!(sizes[..RAW_STREAM_PIPELINE_INITIAL], [64 * 1024; RAW_STREAM_PIPELINE_INITIAL]);
+        assert_eq!(sizes[RAW_STREAM_PIPELINE_INITIAL], chunk);
+        assert_eq!(sizes.iter().sum::<u64>(), 1573050 - 123 + 1);
+        agent.abort();
     }
 
     #[tokio::test]

@@ -1,9 +1,7 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); lightweight React query/mutation runtime replacing TanStack Query.
 // Filebox custom module replacing a cc-switch-only dependency (no Tauri/Radix/TanStack/lucide).
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useCallback, useEffect, useRef, useState } from "react";
 
 type Key = readonly unknown[];
 
@@ -14,6 +12,7 @@ interface Entry<T = unknown> {
   updatedAt: number;
   fetching: boolean;
   promise?: Promise<T>;
+  refreshPending?: boolean;
   queryFn?: (ctx: { signal: AbortSignal }) => Promise<T>;
   controller?: AbortController;
   listeners: Set<() => void>;
@@ -38,7 +37,7 @@ function partialMatch(stored: unknown, filter: unknown): boolean {
   return Object.is(stored, filter);
 }
 
-class LocalQueryClient {
+export class LocalQueryClient {
   private entries = new Map<string, Entry>();
   private mutationCounts = new Map<string, number>();
   private mutationListeners = new Set<() => void>();
@@ -51,6 +50,33 @@ class LocalQueryClient {
       this.entries.set(hash, entry);
     }
     return entry;
+  }
+
+  // Keep only completed, recently viewed transcripts. Search keys are
+  // short-lived and must never be replayed on every index progress event.
+  release(entry: Entry) {
+    if (entry.listeners.size) return;
+    entry.controller?.abort();
+    entry.controller = undefined;
+    entry.promise = undefined;
+    entry.queryFn = undefined;
+    entry.refreshPending = false;
+    entry.fetching = false;
+    const kind = entry.key[0];
+    if (kind === "sessionContentSearch") {
+      this.entries.delete(hashKey(entry.key));
+    } else if (kind === "sessionTranscript") {
+      const unused = [...this.entries.values()]
+        .filter((e) => e.key[0] === kind && !e.listeners.size)
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      let bytes = 0;
+      for (const [index, item] of unused.entries()) {
+        const data = item.data as { done?: boolean; payloadBytes?: number } | undefined;
+        if (!data?.done || index >= 4 || (bytes += data.payloadBytes ?? 0) > 32 * 1024 * 1024) {
+          this.entries.delete(hashKey(item.key));
+        }
+      }
+    }
   }
 
   notify(entry: Entry) {
@@ -73,30 +99,41 @@ class LocalQueryClient {
 
   run<T>(entry: Entry<T>, fn: (ctx: { signal: AbortSignal }) => Promise<T>, force = false): Promise<T> {
     entry.queryFn = fn;
-    if (entry.promise && "use" === "use" && !force) return entry.promise;
+    if (entry.promise && !force) return entry.promise;
     entry.controller?.abort();
+    entry.refreshPending = false;
     const controller = new AbortController();
     entry.controller = controller;
     entry.fetching = true;
     this.notify(entry);
     const promise = Promise.resolve()
-      .then(() => fn({ signal: controller.signal }))
+      .then(() => {
+        controller.signal.throwIfAborted();
+        return fn({ signal: controller.signal });
+      })
       .then(
         (data) => {
+          controller.signal.throwIfAborted();
           entry.data = data;
           entry.error = undefined;
           entry.updatedAt = Date.now();
           return data;
         },
         (error) => {
-          entry.error = error;
+          if (!controller.signal.aborted) entry.error = error;
           throw error;
         }
       )
       .finally(() => {
-        if (entry.promise === promise) entry.promise = undefined;
+        if (entry.controller !== controller) return;
+        entry.controller = undefined;
+        entry.promise = undefined;
         entry.fetching = false;
-        this.notify(entry);
+        if (entry.refreshPending && entry.queryFn && entry.listeners.size) {
+          void this.run(entry, entry.queryFn).catch(() => undefined);
+        } else {
+          this.notify(entry);
+        }
       });
     entry.promise = promise;
     return promise;
@@ -106,8 +143,12 @@ class LocalQueryClient {
     const tasks: Promise<unknown>[] = [];
     for (const entry of this.entries.values()) {
       if (!filters?.queryKey || partialMatch(entry.key, filters.queryKey)) {
-        if (entry.queryFn) {
-          tasks.push(this.run(entry, entry.queryFn, true).catch(() => undefined));
+        entry.updatedAt = 0;
+        if (entry.queryFn && entry.listeners.size) {
+          // Coalesce progress ticks during a slow search. Cancelling and
+          // restarting every second can starve it on a high-latency link.
+          if (entry.promise) entry.refreshPending = true;
+          tasks.push(this.run(entry, entry.queryFn).catch(() => undefined));
         } else {
           this.notify(entry);
         }
@@ -119,6 +160,7 @@ class LocalQueryClient {
   removeQueries(filters?: { queryKey?: Key }): void {
     for (const [hash, entry] of Array.from(this.entries.entries())) {
       if (!filters?.queryKey || partialMatch(entry.key, filters.queryKey)) {
+        entry.controller?.abort();
         this.entries.delete(hash);
         for (const fn of entry.listeners) fn();
       }
@@ -158,16 +200,17 @@ class LocalQueryClient {
   }
 }
 
-const defaultClient = new LocalQueryClient();
+export const QueryContext = createContext(new LocalQueryClient());
 
 export function useQueryClient(): LocalQueryClient {
-  return defaultClient;
+  return useContext(QueryContext);
 }
 
 export function useIsMutating(filters?: { mutationKey?: Key }): number {
   const [, bump] = useState(0);
-  useEffect(() => defaultClient.subscribeMutations(() => bump((n) => n + 1)), []);
-  return defaultClient.isMutating(filters);
+  const client = useQueryClient();
+  useEffect(() => client.subscribeMutations(() => bump((n) => n + 1)), [client]);
+  return client.isMutating(filters);
 }
 
 export interface UseQueryOptions<T> {
@@ -188,27 +231,37 @@ export function useQuery<T = unknown>(options: UseQueryOptions<T>) {
   const [, bump] = useState(0);
 
   useEffect(() => {
-    const entry = client.getOrCreate<T>(options.queryKey);
+    const entry = client.getOrCreate<T>(optsRef.current.queryKey);
     const listener = () => bump((n) => n + 1);
-    entry.listeners.add(listener);
-    return () => { entry.listeners.delete(listener); };
-  }, [client, hash]);
-
-  useEffect(() => {
-    if (!enabled) return;
-    const entry = client.getOrCreate<T>(options.queryKey);
-    const isStale = Date.now() - entry.updatedAt >= staleTime;
-    if (entry.data === undefined || isStale) {
-      void client.run(entry, optsRef.current.queryFn).catch(() => undefined);
+    if (enabled) {
+      entry.listeners.add(listener);
+      const isStale = !entry.updatedAt || Date.now() - entry.updatedAt >= staleTime;
+      if (entry.data === undefined || isStale) {
+        void client.run(entry, optsRef.current.queryFn).catch(() => undefined);
+      }
     }
+    return () => {
+      entry.listeners.delete(listener);
+      client.release(entry);
+    };
   }, [client, hash, enabled, staleTime]);
 
   const entry = client.getOrCreate<T>(options.queryKey);
-  const refetch = useCallback(() => client.run(entry, optsRef.current.queryFn, true), [client, hash]);
+  // Match the upstream query observer: refetch resolves with an error
+  // result, including when called fire-and-forget by a Retry button.
+  const refetch = useCallback(async () => {
+    const current = client.getOrCreate<T>(optsRef.current.queryKey);
+    try {
+      const data = await client.run(current, optsRef.current.queryFn, true);
+      return { data, error: null };
+    } catch (error) {
+      return { data: current.data, error };
+    }
+  }, [client, hash]);
   return {
     data: entry.data,
     error: entry.error,
-    isLoading: enabled && entry.data === undefined && entry.fetching,
+    isLoading: enabled && entry.data === undefined && (entry.fetching || entry.error === undefined),
     isFetching: entry.fetching,
     isError: entry.error !== undefined,
     isSuccess: entry.error === undefined && entry.data !== undefined,
@@ -219,7 +272,7 @@ export function useQuery<T = unknown>(options: UseQueryOptions<T>) {
 
 export interface UseInfiniteQueryOptions<TPage, TParam> {
   queryKey: Key;
-  queryFn: (ctx: { pageParam: TParam }) => Promise<TPage>;
+  queryFn: (ctx: { pageParam: TParam; signal: AbortSignal }) => Promise<TPage>;
   initialPageParam: TParam;
   getNextPageParam: (lastPage: TPage, allPages: TPage[]) => TParam | undefined;
   enabled?: boolean;
@@ -227,7 +280,7 @@ export interface UseInfiniteQueryOptions<TPage, TParam> {
 }
 
 export function useInfiniteQuery<TPage = unknown, TParam = unknown>(options: UseInfiniteQueryOptions<TPage, TParam>) {
-  const [pages, setPages] = useState<TPage[]>([]);
+  const [result, setResult] = useState<{ key: string; pages: TPage[] }>({ key: "", pages: [] });
   const [loading, setLoading] = useState(false);
   const [fetchingNext, setFetchingNext] = useState(false);
   const [error, setError] = useState<unknown>(undefined);
@@ -235,44 +288,48 @@ export function useInfiniteQuery<TPage = unknown, TParam = unknown>(options: Use
   optsRef.current = options;
   const hash = hashKey(options.queryKey);
   const enabled = options.enabled !== false;
+  const pages = enabled && result.key === hash ? result.pages : [];
+  const active = useRef<AbortController | null>(null);
 
-  const loadFirst = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (pageParam: TParam, append: boolean) => {
+    if (append && active.current) return;
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    setLoading(!append);
+    setFetchingNext(append);
     setError(undefined);
     try {
-      const first = await optsRef.current.queryFn({ pageParam: optsRef.current.initialPageParam });
-      setPages([first]);
+      const page = await optsRef.current.queryFn({ pageParam, signal: controller.signal });
+      if (!controller.signal.aborted) {
+        setResult((prev) => ({ key: hash, pages: append ? [...prev.pages, page] : [page] }));
+      }
     } catch (err) {
-      setError(err);
+      if (!controller.signal.aborted) setError(err);
     } finally {
-      setLoading(false);
+      if (active.current === controller) {
+        active.current = null;
+        setLoading(false);
+        setFetchingNext(false);
+      }
     }
   }, [hash]);
 
+  const loadFirst = useCallback(() => load(optsRef.current.initialPageParam, false), [load]);
   useEffect(() => {
-    if (!enabled) { setPages([]); return; }
-    void loadFirst();
+    if (enabled) void loadFirst();
+    return () => {
+      active.current?.abort();
+      active.current = null;
+    };
   }, [enabled, loadFirst]);
 
   const last = pages[pages.length - 1];
   const nextParam = last !== undefined ? options.getNextPageParam(last, pages) : undefined;
   const hasNextPage = enabled && nextParam !== undefined && pages.length > 0;
-
   const fetchNextPage = useCallback(async () => {
-    if (fetchingNext || !pages.length) return;
-    const lastPage = pages[pages.length - 1];
-    const param = optsRef.current.getNextPageParam(lastPage, pages);
-    if (param === undefined) return;
-    setFetchingNext(true);
-    try {
-      const page = await optsRef.current.queryFn({ pageParam: param });
-      setPages((prev) => [...prev, page]);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setFetchingNext(false);
-    }
-  }, [fetchingNext, pages]);
+    if (hasNextPage && nextParam !== undefined) await load(nextParam, true);
+  }, [hasNextPage, nextParam, load]);
 
   return {
     data: pages.length ? { pages, pageParams: [] as TParam[] } : undefined,
@@ -293,6 +350,7 @@ export interface UseMutationOptions<TData, TVariables> {
 }
 
 export function useMutation<TData = unknown, TVariables = void>(options: UseMutationOptions<TData, TVariables>) {
+  const client = useQueryClient();
   const [isPending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(undefined);
   const [data, setData] = useState<TData | undefined>(undefined);
@@ -304,7 +362,7 @@ export function useMutation<TData = unknown, TVariables = void>(options: UseMuta
   const mutateAsync = useCallback(async (variables: TVariables): Promise<TData> => {
     setPending(true);
     setError(undefined);
-    if (hash) defaultClient.beginMutation(options.mutationKey);
+    if (hash) client.beginMutation(options.mutationKey);
     try {
       const result = await optsRef.current.mutationFn(variables);
       setData(result);
@@ -316,9 +374,9 @@ export function useMutation<TData = unknown, TVariables = void>(options: UseMuta
       throw err;
     } finally {
       setPending(false);
-      if (hash) defaultClient.endMutation(options.mutationKey);
+      if (hash) client.endMutation(options.mutationKey);
     }
-  }, [hash]);
+  }, [hash, client]);
 
   const mutate = useCallback((variables: TVariables) => {
     varsRef.current = variables;
@@ -327,4 +385,4 @@ export function useMutation<TData = unknown, TVariables = void>(options: UseMuta
 
   return { mutate, mutateAsync, isPending, isError: error !== undefined, error, data };
 }
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

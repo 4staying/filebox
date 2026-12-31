@@ -1,30 +1,28 @@
-// <FILEBOX_SPECIFIC_CODE>
-// Hub-side relay for the read-only session manager. The browser talks to the
-// Hub over HTTPS; the Hub correlates one request/response pair with the Agent
-// over WSS, bounds waiting per request kind, and cancels the Agent worker on
-// timeout or browser disconnect.
-// </FILEBOX_SPECIFIC_CODE>
+//! Filebox host adapter for farion1231/cc-switch v4.0.67 (60e977cdca622636e9b0a7400de2b8a85625a070).
+//! A registration owns a bounded Sessions pool, independent of file reads,
+//! port-forward lanes, main-socket liveness and pending response cleanup.
+use std::{collections::HashMap, sync::{Arc, Mutex}, time::Duration};
 
-use crate::agent_requests::{cleanup_pending, PendingResponseCleanup};
-use std::time::Duration;
-
-use axum::extract::{Extension, Path, State};
-use axum::http::StatusCode;
+use axum::body::{Body, Bytes};
+use axum::extract::{Extension, Path, State, WebSocketUpgrade, ws::{Message, WebSocket}};
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use filebox_protocol::message::HubMessage;
-use filebox_protocol::session_manager::SessionManagerRequest;
+use filebox_protocol::session_manager::{SessionManagerRequest, SessionTurn, MAX_LANES, MAX_REQUEST_BYTES, MAX_TRANSFER_BYTES, TICKET_PREFIX};
+use filebox_protocol::tunnel::{self, Frame};
+use tokio::sync::{oneshot, Semaphore};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::state::{
-    AppState, AuthenticatedSession, PendingResponse, MAX_PENDING_RESPONSES,
-};
+use crate::agent_registry::AgentSender;
+use crate::state::{AppState, AuthenticatedSession};
 
 const MAX_PROVIDER_ID_LEN: usize = 64;
 const MAX_SOURCE_PATH_LEN: usize = 8192;
 const MAX_QUERY_LEN: usize = 512;
 const MAX_PROVIDER_IDS: usize = 32;
-const MAX_REQUEST_ID_LEN: usize = 256;
+const MAX_REQUEST_ID_LEN: usize = 64;
 
 const TIMEOUT_LIST_SESSIONS: Duration = Duration::from_secs(90);
 const TIMEOUT_SEARCH: Duration = Duration::from_secs(60);
@@ -158,7 +156,7 @@ fn validate_query(value: &str) -> Result<(), &'static str> {
     if trimmed.is_empty() {
         return Err("query is required");
     }
-    if trimmed.len() > MAX_QUERY_LEN {
+    if value.len() > MAX_QUERY_LEN {
         return Err("query exceeds 512 characters");
     }
     Ok(())
@@ -171,150 +169,207 @@ fn validate_request_id(value: &str) -> Result<(), &'static str> {
     if value.contains('\0') {
         return Err("request_id must not contain NUL");
     }
-    if value.len() > MAX_REQUEST_ID_LEN {
-        return Err("request_id exceeds 256 characters");
+    if value.len() > MAX_REQUEST_ID_LEN || !value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return Err("Invalid search request_id");
     }
     Ok(())
 }
 
-/// Relay one browser session-manager request to the Agent and return the
-/// domain response as HTTP 200 JSON (the frontend handles `type: "error"`).
+// Each socket serves one request at a time. A browser abort simply drops
+// that socket. A socket returns to the pool only after a complete reply.
+type Handoff = oneshot::Sender<oneshot::Sender<WebSocket>>;
+pub(crate) struct SessionPool {
+    tickets: Mutex<HashMap<String, oneshot::Sender<WebSocket>>>,
+    idle: Mutex<Vec<Handoff>>,
+    admission: Semaphore,
+    lanes: Arc<Semaphore>,
+    closed: CancellationToken,
+}
+
+struct Ticket<'a>(&'a SessionPool, String);
+impl Drop for Ticket<'_> {
+    fn drop(&mut self) { self.0.fail(&self.1); }
+}
+
+impl SessionPool {
+    pub(crate) fn new() -> Self {
+        Self {
+            tickets: Mutex::new(HashMap::new()),
+            idle: Mutex::new(Vec::new()),
+            admission: Semaphore::new(8),
+            lanes: Arc::new(Semaphore::new(MAX_LANES)),
+            closed: CancellationToken::new(),
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        self.closed.cancel();
+        self.tickets.lock().unwrap().clear();
+        self.idle.lock().unwrap().clear();
+    }
+
+    pub(crate) fn fail(&self, ticket: &str) {
+        self.tickets.lock().unwrap().remove(ticket);
+    }
+
+    // Called only after matching the Agent against the current registration.
+    pub(crate) fn upgrade(&self, ticket: &str, ws: WebSocketUpgrade) -> Response {
+        let Some(tx) = self.tickets.lock().unwrap().remove(ticket) else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        ws.max_message_size(tunnel::MAX_WS_MESSAGE)
+            .max_frame_size(tunnel::MAX_WS_MESSAGE)
+            .on_upgrade(move |socket| async move { let _ = tx.send(socket); })
+    }
+
+    fn park(&self, mut socket: WebSocket) {
+        let (tx, rx) = oneshot::channel::<oneshot::Sender<WebSocket>>();
+        let closed = self.closed.clone();
+        {
+            let mut idle = self.idle.lock().unwrap();
+            idle.retain(|sender| !sender.is_closed());
+            idle.push(tx);
+        }
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = closed.cancelled() => {}
+                _ = socket.recv() => {} // EOF or unsolicited frame
+                Ok(reply) = rx => { let _ = reply.send(socket); }
+                _ = tokio::time::sleep(Duration::from_secs(45)) => {}
+            }
+        });
+    }
+
+    async fn socket(&self, sender: &AgentSender) -> Result<WebSocket, Response> {
+        loop {
+            let idle = self.idle.lock().unwrap().pop();
+            let Some(idle) = idle else { break; };
+            let (tx, rx) = oneshot::channel();
+            if idle.send(tx).is_ok() {
+                if let Ok(socket) = rx.await { return Ok(socket); }
+            }
+        }
+        let ticket = Ticket(self, format!("{TICKET_PREFIX}{}", Uuid::new_v4()));
+        let (tx, rx) = oneshot::channel();
+        self.tickets.lock().unwrap().insert(ticket.1.clone(), tx);
+        // Leave headroom for Ping, preview requests and forwarding setup.
+        if sender.capacity() < sender.max_capacity().min(16)
+            || sender.try_send(HubMessage::SessionManagerOpen { ticket: ticket.1.clone() }).is_err()
+        {
+            return Err(busy());
+        }
+        match tokio::time::timeout(Duration::from_secs(15), rx).await {
+            Ok(Ok(socket)) => Ok(socket),
+            _ => Err(unavailable()),
+        }
+    }
+}
+
+fn busy() -> Response {
+    error_response(StatusCode::SERVICE_UNAVAILABLE, "agent_busy", "Session browsing is busy. Retry shortly.", true)
+}
+
+fn unavailable() -> Response {
+    error_response(StatusCode::SERVICE_UNAVAILABLE, "session_unavailable", "Session data connection interrupted. Please retry.", true)
+}
+
+fn offline() -> Response {
+    error_response(StatusCode::SERVICE_UNAVAILABLE, "backend_offline", "Agent disconnected. Please retry.", true)
+}
+
 pub async fn session_manager_handler(
     State(state): State<AppState>,
-    Extension(session): Extension<AuthenticatedSession>,
+    Extension(_session): Extension<AuthenticatedSession>,
     Path(agent_id): Path<String>,
     Json(body): Json<SessionManagerRequest>,
 ) -> Response {
     let timeout = match validate_request(&body) {
         Ok(timeout) => timeout,
-        Err(message) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                message,
-                false,
-            );
+        Err(message) => return error_response(StatusCode::BAD_REQUEST, "invalid_request", message, false),
+    };
+    let (pool, sender, generation) = {
+        let inner = state.inner.read().await;
+        let Some(agent) = inner.agents.get(&agent_id).filter(|a| a.status != crate::agent_registry::AgentStatus::Offline) else {
+            return error_response(StatusCode::SERVICE_UNAVAILABLE, "backend_offline",
+                &format!("Agent {agent_id} not found or offline"), true);
+        };
+        if !agent.capabilities.session_manager {
+            return error_response(StatusCode::NOT_IMPLEMENTED, "unsupported",
+                "This Agent does not support session browsing; update the Agent.", false);
         }
+        (agent.session_pool.clone(), agent.sender.clone(), agent.connection_id)
     };
+    let Ok(_admission) = pool.admission.try_acquire() else { return busy(); };
+    // Consult the bounded registry only on Sessions requests. A contended
+    // registry means yield, never wait for a file read or its response.
+    let foreground_busy = state.activity.recent_download(&agent_id) || state.pending_binary_chunks.try_lock().map_or(true, |pending| {
+        pending.values().any(|p| p.connection_id == generation && p.agent_id == agent_id)
+    });
+    let request = match serde_json::to_string(&SessionTurn { foreground_busy, request: body }) {
+        Ok(json) if json.len() <= MAX_REQUEST_BYTES => json,
+        _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "Session request exceeds 64 KiB", false),
+    };
+    let closed = pool.closed.clone();
+    tokio::select! {
+        biased;
+        _ = closed.cancelled() => offline(),
+        response = relay(&pool, &sender, request, timeout) => response,
+    }
+}
 
-    let inner = state.inner.read().await;
-    let agent = match inner.agents.get(&agent_id) {
-        Some(agent) => agent,
-        None => {
-            return error_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "backend_offline",
-                &format!("Agent {} not found or offline", agent_id),
-                true,
-            );
+async fn relay(pool: &Arc<SessionPool>, sender: &AgentSender, request: String, timeout: Duration) -> Response {
+    let Ok(Ok(permit)) = tokio::time::timeout(Duration::from_secs(10), pool.lanes.clone().acquire_owned()).await else {
+        return busy();
+    };
+    let mut socket = match pool.socket(sender).await {
+        Ok(socket) => socket,
+        Err(response) => return response,
+    };
+    if !matches!(tokio::time::timeout(Duration::from_secs(10), socket.send(Message::Text(request.into()))).await, Ok(Ok(()))) {
+        return unavailable();
+    }
+    let first = match tokio::time::timeout(timeout, socket.recv()).await {
+        Ok(Some(Ok(Message::Text(error)))) => {
+            pool.park(socket);
+            return agent_error_response(&error);
         }
+        Ok(Some(Ok(Message::Binary(data)))) => data,
+        Err(_) => return error_response(StatusCode::GATEWAY_TIMEOUT, "request_timeout", "Agent did not respond in time", true),
+        _ => return unavailable(),
     };
-    if agent.status == crate::agent_registry::AgentStatus::Offline {
-        return error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "backend_offline",
-            &format!("Agent {} is offline", agent_id),
-            true,
-        );
-    }
-    if !agent.capabilities.session_manager {
-        return error_response(
-            StatusCode::NOT_IMPLEMENTED,
-            "unsupported",
-            "This Agent does not support session browsing; update the Agent.",
-            false,
-        );
-    }
-
-    let req_id = format!("sm_{}", Uuid::new_v4());
-    let msg = HubMessage::SessionManagerRequest {
-        req_id: req_id.clone(),
-        request: body,
-    };
-
-    let (resp_tx, mut resp_rx, response_owner) = crate::agent_requests::response_channel();
-    let mut overloaded = false;
-    let send_ok = {
-        let mut pending = inner.pending_responses.write().await;
-        if pending.len() >= MAX_PENDING_RESPONSES {
-            overloaded = true;
-            false
-        } else {
-            pending.insert(
-                req_id.clone(),
-                PendingResponse {
-                    tx: resp_tx,
-                    agent_id: agent_id.clone(),
-                    connection_id: agent.connection_id,
-                    session_id: Some(session.principal_id.clone()),
-                    desired_roots: None,
-                    desired_collections: None,
-                },
-            );
-            // Enqueue while the pending map is still locked so a subsequent
-            // Cancel can never overtake this request on the Agent channel.
-            inner.agents.send_to_agent(&agent_id, msg)
-        }
-    };
-    drop(inner);
-
-    if overloaded {
-        return error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "hub_overloaded",
-            "The Hub is busy waiting for Agent responses. Retry shortly.",
-            true,
-        );
-    }
-    let guard = PendingResponseCleanup::new(
-        state.clone(),
-        req_id.clone(),
-        Some(agent_id.clone()),
-        response_owner,
-    );
-    if !send_ok {
-        cleanup_pending(&state, &req_id).await;
-        guard.finish(false).await;
-        return error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "backend_offline",
-            "Failed to send request to agent",
-            true,
-        );
-    }
-
-    // On browser disconnect the guard's Drop sends Cancel for this request.
-    let resp = tokio::time::timeout(timeout, resp_rx.recv()).await;
-    guard.finish(!matches!(resp, Ok(Some(_)))).await;
-
-    match resp {
-        Ok(Some(value)) => {
-            if let Some(err) = value
-                .get("error")
-                .and_then(|v| v.as_str())
-                .filter(|err| !err.is_empty())
-            {
-                return agent_error_response(err);
-            }
-            if let Some(response) = value.get("response") {
-                if !response.is_null() {
-                    return Json(response.clone()).into_response();
+    // Pass JSON through without building a second DOM. Pull one bounded frame
+    // per HTTP poll so a slow browser applies backpressure only to its lane.
+    let pool = pool.clone();
+    let stream = async_stream::stream! {
+        let _permit = permit;
+        let mut frame = first;
+        let mut total = 0;
+        loop {
+            if pool.closed.is_cancelled() { break; }
+            match tunnel::decode_frame(&frame, true) {
+                Ok((Frame::Data, bytes)) if !bytes.is_empty() && bytes.len() <= MAX_TRANSFER_BYTES - total => {
+                    total += bytes.len();
+                    yield Ok::<_, std::io::Error>(Bytes::from(bytes));
                 }
+                Ok((Frame::Eof, _)) if total > 0 => {
+                    pool.park(socket);
+                    return;
+                }
+                _ => break,
             }
-            error_response(
-                StatusCode::BAD_GATEWAY,
-                "session_error",
-                "Agent returned an unexpected session manager response",
-                true,
-            )
+            frame = tokio::select! {
+                _ = pool.closed.cancelled() => break,
+                next = tokio::time::timeout(Duration::from_secs(30), socket.recv()) => match next {
+                    Ok(Some(Ok(Message::Binary(data)))) => data,
+                    _ => break,
+                },
+            };
         }
-        _ => error_response(
-            StatusCode::GATEWAY_TIMEOUT,
-            "request_timeout",
-            "Agent did not respond in time",
-            true,
-        ),
-    }
+        yield Err(std::io::Error::other("Session transfer interrupted"));
+    };
+    ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")],
+        Body::from_stream(stream)).into_response()
 }
 
 fn agent_error_response(err: &str) -> Response {
@@ -350,7 +405,8 @@ fn error_response(status: StatusCode, error: &str, message: &str, retryable: boo
 mod tests {
     use super::*;
     use crate::agent_registry::AgentStatus;
-    use filebox_protocol::message::AgentMessage;
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as ClientMessage};
+    use futures_util::{SinkExt, StreamExt};
     use filebox_protocol::resources::Capabilities;
     use filebox_protocol::session_manager::SessionManagerResponse;
     use std::sync::Arc;
@@ -417,33 +473,136 @@ mod tests {
         );
     }
 
-    /// Mock Agent that answers one SessionManagerRequest with a fixed domain
-    /// response, mirroring the real Agent response envelope.
+    async fn serve(state: AppState) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws/agent-data", listener.local_addr().unwrap());
+        let router = axum::Router::new()
+            .route("/ws/agent-data", axum::routing::get(crate::fwd::data_socket)).with_state(state);
+        (url, tokio::spawn(async move { axum::serve(listener, router).await.unwrap(); }))
+    }
+
+    fn upgrade_request(url: &str, ticket: &str) -> axum::http::Request<()> {
+        let mut req = url.into_client_request().unwrap();
+        req.headers_mut().insert("x-filebox-ticket", ticket.parse().unwrap());
+        req.headers_mut().insert("x-filebox-agent", "a1".parse().unwrap());
+        req
+    }
+
     fn spawn_mock_agent(
         state: AppState,
         response: SessionManagerResponse,
     ) -> (mpsc::Sender<HubMessage>, tokio::task::JoinHandle<()>) {
         let (tx, mut rx) = mpsc::channel::<HubMessage>(8);
         let handle = tokio::spawn(async move {
-            while let Some(msg) = rx.recv().await {
-                let HubMessage::SessionManagerRequest { req_id, .. } = msg else {
-                    continue;
-                };
-                let reply = AgentMessage::SessionManagerResponse {
-                    req_id: req_id.clone(),
-                    response: Some(response.clone()),
-                    error: None,
-                };
-                let value = serde_json::to_value(&reply).unwrap();
-                let pending_arc = state.inner.read().await.pending_responses.clone();
-                let mut pending = pending_arc.write().await;
-                if let Some(entry) = pending.remove(&req_id) {
-                    let _ = entry.tx.send(value).await;
-                }
-                break;
+            let (url, server) = serve(state).await;
+            let Some(HubMessage::SessionManagerOpen { ticket }) = rx.recv().await else { panic!("expected ticket"); };
+            let (mut ws, _) = tokio_tungstenite::connect_async(upgrade_request(&url, &ticket)).await.unwrap();
+            assert!(tokio_tungstenite::connect_async(upgrade_request(&url, &ticket)).await.is_err());
+            assert!(matches!(ws.next().await, Some(Ok(ClientMessage::Text(_)))));
+            for chunk in serde_json::to_vec(&response).unwrap().chunks(tunnel::MAX_DATA_CHUNK) {
+                ws.send(ClientMessage::Binary(tunnel::encode_data(chunk, true).unwrap().into())).await.unwrap();
             }
+            ws.send(ClientMessage::Binary(tunnel::encode_eof().into())).await.unwrap();
+            server.abort();
         });
         (tx, handle)
+    }
+
+    #[tokio::test]
+    async fn file_pressure_is_scoped_to_the_current_registration() {
+        let state = AppState::new(&test_config(), true);
+        let (tx, mut rx) = mpsc::channel(8);
+        register_agent(&state, "a1", tx, true).await;
+        let generation = state.inner.read().await.agents.get("a1").unwrap().connection_id;
+        let (url, server) = serve(state.clone()).await;
+        for (agent, connection_id, expected) in [
+            ("a2", generation, false), ("a1", generation + 1, false), ("a1", generation, true),
+        ] {
+            state.pending_binary_chunks.lock().unwrap().insert("file".into(), crate::state::PendingBinaryChunk {
+                tx: mpsc::channel(1).0, agent_id: agent.into(), connection_id,
+            });
+            let request = tokio::spawn(call(state.clone(), "a1", SessionManagerRequest::GetSettings));
+            let Some(HubMessage::SessionManagerOpen { ticket }) = rx.recv().await else { panic!() };
+            let (mut ws, _) = tokio_tungstenite::connect_async(upgrade_request(&url, &ticket)).await.unwrap();
+            let Some(Ok(ClientMessage::Text(text))) = ws.next().await else { panic!() };
+            assert_eq!(serde_json::from_str::<SessionTurn>(&text).unwrap().foreground_busy, expected);
+            drop(ws);
+            assert_eq!(request.await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn stalled_session_does_not_occupy_file_waiters_and_replacement_interrupts_it() {
+        let state = AppState::new(&test_config(), true);
+        let (tx, mut rx) = mpsc::channel(32);
+        register_agent(&state, "a1", tx.clone(), true).await;
+        let (url, server) = serve(state.clone()).await;
+        let request = tokio::spawn(call(state.clone(), "a1", SessionManagerRequest::GetSettings));
+        let Some(HubMessage::SessionManagerOpen { ticket }) = rx.recv().await else { panic!() };
+        let (mut ws, _) = tokio_tungstenite::connect_async(upgrade_request(&url, &ticket)).await.unwrap();
+        assert!(matches!(ws.next().await, Some(Ok(ClientMessage::Text(_)))));
+        // No reply on the data socket. The main socket is still available.
+        {
+            let inner = state.inner.read().await;
+            assert!(inner.pending_responses.read().await.is_empty());
+            assert!(inner.agents.send_to_agent("a1", HubMessage::Ping));
+            assert!(inner.agents.send_to_agent("a1", HubMessage::TunnelMuxOpen {
+                ticket: "forward".into(), compression: true,
+            }));
+        }
+        assert!(matches!(rx.recv().await, Some(HubMessage::Ping)));
+        assert!(matches!(rx.recv().await, Some(HubMessage::TunnelMuxOpen { .. })));
+        let (new_tx, mut new_rx) = mpsc::channel(32);
+        register_agent(&state, "a1", new_tx, true).await;
+        let resp = tokio::time::timeout(Duration::from_secs(2), request).await.unwrap().unwrap();
+        assert_eq!(body_json(resp).await.1["error"], "backend_offline");
+        assert!(new_rx.try_recv().is_err());
+        assert!(rx.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn reuses_only_finished_lanes_and_aborting_http_does_not_send_main_cancel() {
+        let state = AppState::new(&test_config(), true);
+        let (tx, mut rx) = mpsc::channel(32);
+        register_agent(&state, "a1", tx, true).await;
+        let (url, server) = serve(state.clone()).await;
+        let first = tokio::spawn(call(state.clone(), "a1", SessionManagerRequest::GetSettings));
+        let Some(HubMessage::SessionManagerOpen { ticket }) = rx.recv().await else { panic!() };
+        let (mut ws, _) = tokio_tungstenite::connect_async(upgrade_request(&url, &ticket)).await.unwrap();
+        assert!(matches!(ws.next().await, Some(Ok(ClientMessage::Text(_)))));
+        let data = serde_json::to_vec(&SessionManagerResponse::Image { data: "A".repeat(180_000) }).unwrap();
+        for part in data.chunks(tunnel::MAX_DATA_CHUNK) {
+            ws.send(ClientMessage::Binary(tunnel::encode_data(part, true).unwrap().into())).await.unwrap();
+        }
+        ws.send(ClientMessage::Binary(tunnel::encode_eof().into())).await.unwrap();
+        let bytes = axum::body::to_bytes(first.await.unwrap().into_body(), MAX_TRANSFER_BYTES).await.unwrap();
+        assert_eq!(bytes.as_ref(), data);
+        let next = tokio::spawn(call(state.clone(), "a1", SessionManagerRequest::GetSettings));
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(2), ws.next()).await.unwrap(), Some(Ok(ClientMessage::Text(_)))));
+        next.abort();
+        assert!(next.await.unwrap_err().is_cancelled());
+        assert!(rx.try_recv().is_err());
+        let inner = state.inner.read().await;
+        assert_eq!(inner.agents.get("a1").unwrap().session_pool.lanes.available_permits(), MAX_LANES);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn saturated_main_queue_rejects_session_without_enqueuing_or_aborting() {
+        let state = AppState::new(&test_config(), true);
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(HubMessage::Ping).unwrap();
+        register_agent(&state, "a1", tx, true).await;
+        let response = call(state.clone(), "a1", SessionManagerRequest::GetSettings).await;
+        assert_eq!(body_json(response).await.1["error"], "agent_busy");
+        assert!(matches!(rx.recv().await, Some(HubMessage::Ping)));
+        assert!(rx.try_recv().is_err());
+        let inner = state.inner.read().await;
+        let agent = inner.agents.get("a1").unwrap();
+        assert!(agent.session_pool.tickets.lock().unwrap().is_empty());
+        assert!(!agent.session_pool.closed.is_cancelled());
     }
 
     #[tokio::test]

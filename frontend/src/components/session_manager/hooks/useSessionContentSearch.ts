@@ -1,30 +1,12 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/hooks/useSessionContentSearch.ts
 import { useEffect, useMemo, useState } from "react";
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Deleted @tauri-apps/api/event listen/UnlistenFn import.
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { useQuery, useQueryClient } from "../queryRuntime";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-import { sessionsApi } from "../api/sessions";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
+import { useSessionsApi } from "../api/sessions";
 import { extractErrorMessage } from "../compat/errors";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import type { SessionContentHit, SessionIndexStatus } from "../types";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>
 
 /** 输入停顿多久后才查正文（毫秒） */
 const SEARCH_DEBOUNCE_MS = 250;
@@ -85,6 +67,9 @@ export function useSessionContentSearch({
   providerIds,
 }: UseSessionContentSearchOptions): UseSessionContentSearchResult {
   const queryClient = useQueryClient();
+  // <FILEBOX_SPECIFIC_CODE>
+  const sessionsApi = useSessionsApi();
+  // </FILEBOX_SPECIFIC_CODE>
   const [status, setStatus] = useState<SessionIndexStatus | null>(null);
   const [debounced, setDebounced] = useState(() => query.trim());
 
@@ -104,8 +89,6 @@ export function useSessionContentSearch({
 
   // 进度事件：索引每前进一批就重查一次，边建边能搜到
   // <FILEBOX_SPECIFIC_CODE>
-  // 
-  // </FILEBOX_SPECIFIC_CODE>
   // Deleted Tauri listen("session-index-status") bridge; use SessionManagerTransport subscription instead.
   useEffect(() => {
     if (!enabled) return;
@@ -115,24 +98,28 @@ export function useSessionContentSearch({
         queryKey: sessionContentKeys.all,
       });
     });
-  }, [enabled, queryClient]);
-  // <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+  }, [enabled, queryClient, sessionsApi]);
+  // </FILEBOX_SPECIFIC_CODE>
 
   // 会话列表每次读取成功后同步索引；后端只处理有变化的会话，已在跑时只排一次重跑
   useEffect(() => {
     // 空列表也要同步，以清理已被外部删除的会话；首次读取完成前不启动。
     if (!enabled || !listIsSuccess || listUpdatedAt === 0) return;
-    let cancelled = false;
+    // <FILEBOX_SPECIFIC_CODE>
+    const controller = new AbortController();
     sessionsApi
-      .syncContentIndex()
+      .syncContentIndex(controller.signal)
       .then((next) => {
-        if (!cancelled) setStatus(next);
+        if (!controller.signal.aborted) setStatus(next);
       })
-      .catch((error) => console.warn(/* <FILEBOX_SPECIFIC_CODE> */ "Failed to sync session content index" /* </FILEBOX_SPECIFIC_CODE> */, error));
+      .catch((error) => {
+        if (!controller.signal.aborted) console.warn("Failed to sync session content index", error);
+      });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [enabled, listIsSuccess, listUpdatedAt]);
+  }, [enabled, listIsSuccess, listUpdatedAt, sessionsApi]);
+  // </FILEBOX_SPECIFIC_CODE>
 
   const providerKey = useMemo(() => [...providerIds].sort(), [providerIds]);
   const currentQuery = enabled ? query.trim() : "";

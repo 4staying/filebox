@@ -71,7 +71,12 @@ Agent                                    Hub
 ## 4. 消息通道与消息级校验
 
 - **控制通道（`/ws/agent`）**：JSON over WS（`serde(tag="type")` 标签化枚举，`message.rs`），加上二进制 `FileChunk` 帧快速通道（可选 zstd 压缩，`capabilities.binary_file_chunks`）。未知/无法解析的消息被忽略（debug 日志），不影响连接。
-- **转发数据通道（`/ws/agent-data`）**：Web Port Forwarding 专用多路复用出站数据隧道（`tunnel_mux`），由控制通道下发一次性 ticket 授权，仅连接本机回环且受 Agent 本地 `trusted_ports` 约束。
+- **数据连接入口 `/ws/agent-data`** 接受 Agent 发起的出站 WebSocket。反向代理需转发 Upgrade、`X-Filebox-Agent` 和 `X-Filebox-Ticket`，请勿记录票据内容。下列两类请求共用升级地址，各自建立独立的 TCP 连接、票据表和并发限制。
+  - Web Port Forwarding 继续使用原有的多路复用隧道（`tunnel_mux`），只连接本机回环，受 Agent 本地 `trusted_ports` 约束。
+  - Sessions 的 `sm_` 一次性票据绑定当前 Agent 注册，等待建连上限为 15 秒。会话连接只接收会话协议请求，无需配置转发端口，也无法指定网络目的地。每次注册最多并行使用两条，空闲 45 秒后由 Hub 释放。控制队列拥堵时，新的会话建连请求直接返回忙。
+  - Sessions 的请求上限为 64 KiB，单次响应上限为 16 MiB，分块传输，每次只在完整响应结束后复用连接。浏览器取消、传输超时或数据不完整时丢弃对应连接。Agent 重连或下线时，旧注册的所有会话连接和未使用票据失效。
+  - 独立连接仍共享 Agent 的上行带宽。Hub 根据同一注册等待中的文件块和该 Agent 近期实际下行流量，在会话请求中附带可选的 `foregroundBusy` 提示。Agent 同时按主连接和转发的发送量动态调节两条 Sessions 连接的合计速率。忙时缩小会话分页并分块让速，空闲后恢复。仅会话发送方等待，不在预览或转发路径上等待会话。该策略不保证固定的网络带宽份额。复测步骤见[共享链路压测](../scripts/session-wan/README.md)。
+  - 会话历史来自 Agent 用户的原生 CLI 数据目录，独立于普通文件浏览的 roots。会话和附件由对应 provider 校验并只读访问。索引和设置保存在 Agent 的 `data_dir/session_manager/`。会话历史可能含有敏感对话，需按受信任的单用户入口部署。
 - **消息大小上限**：Hub 收 Agent 消息 24 MiB（`MAX_AGENT_WS_MESSAGE_SIZE`），
   兼容滚动升级期间老 Agent 发 4 MiB 的 FileChunk，同时封死恶意大消息。
 - **请求-响应关联（req_id）**：Agent 的每个响应都带 `req_id`。Hub 取回 pending

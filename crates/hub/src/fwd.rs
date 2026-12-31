@@ -109,6 +109,9 @@ pub async fn data_socket(State(state): State<AppState>, headers: HeaderMap, ws: 
     let connection_id = {
         let inner = state.inner.read().await;
         let Some(connection) = inner.agents.get(agent).filter(|a| a.status != AgentStatus::Offline) else { return StatusCode::UNAUTHORIZED.into_response(); };
+        if ticket.starts_with(filebox_protocol::session_manager::TICKET_PREFIX) {
+            return connection.session_pool.upgrade(ticket, ws);
+        }
         connection.connection_id
     };
     if let Some(pending) = state.tunnels.take_mux(ticket, agent, connection_id) {
@@ -125,6 +128,7 @@ pub async fn data_socket(State(state): State<AppState>, headers: HeaderMap, ws: 
 }
 
 struct Opened {
+    affinity: Option<mux::Affinity>,
     pub stream: mux::TunnelIo,
     pub cancel: CancellationToken,
     pub reset_code: Arc<AtomicU8>,
@@ -160,10 +164,10 @@ async fn open(state: &AppState, agent: &str, port: u16) -> Result<Opened, Status
             if !connection.forwards.iter().any(|f| f.port == port) { return Err(StatusCode::NOT_FOUND); }
             if connection.pending_forwards.as_ref().is_some_and(|(_, forwards)| !forwards.iter().any(|f| f.port == port)) { return Err(StatusCode::NOT_FOUND); }
         }
-        let stream = mux::open_stream(state, agent, generation, port, cancel.clone(), generation_cancel, permit).await?;
+        let (stream, affinity) = mux::open_stream(state, agent, generation, port, cancel.clone(), generation_cancel, permit).await?;
         let reset_code = stream.reset_code.clone();
         let received_any_data = stream.received_any_data.clone();
-        return Ok(Opened { stream: mux::TunnelIo::Mux(stream), cancel, reset_code, received_any_data });
+        return Ok(Opened { affinity: Some(affinity), stream: mux::TunnelIo::Mux(stream), cancel, reset_code, received_any_data });
     }
 
     let inner = state.inner.read().await;
@@ -191,6 +195,7 @@ async fn open(state: &AppState, agent: &str, port: u16) -> Result<Opened, Status
         if bridge(socket, peer, bridge_cancel.clone(), permit).await.is_err() { bridge_cancel.cancel(); }
     });
     Ok(Opened {
+        affinity: None,
         stream: mux::TunnelIo::Legacy(stream),
         cancel,
         reset_code: Arc::new(AtomicU8::new(mux::RST_NONE)),

@@ -1,41 +1,15 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/components/sessions/reader/SessionMarkdown.tsx
 // Ported into filebox with react-markdown and theme.ts tokens; filebox changes are marked below.
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-// Removed @codemirror/lang-markdown Lezer parser tree walker and Tauri invoke('open_external') bridges.
-// Preserved public exports used by reader components: SessionMarkdown, SessionPlainText,
-// createCollapsedMarkdownPreview, hasHighlightableMarkdownMatch, openSessionLink, MARKDOWN_PARSE_LIMIT, splitFencedCode.
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-/* <FILEBOX_SPECIFIC_CODE> */ import type { CSSProperties } from "react";/* </FILEBOX_SPECIFIC_CODE> */
-
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
+// Replaced the Lezer tree walker and desktop link opener with react-markdown
+// and browser navigation. Keep the upstream public rendering API.
+import type { CSSProperties } from "react";
 import { c, font, radius } from "../../../theme";
-// </FILEBOX_SPECIFIC_CODE>
-// </FILEBOX_SPECIFIC_CODE>
-/* <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
-// Deleted unused import from ../styleUtils (no remaining references).
-// </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 import { Children, isValidElement, memo, useMemo, type ReactNode } from "react";
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
-// </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
-/* <FILEBOX_SPECIFIC_CODE> */// <FILEBOX_SPECIFIC_CODE>
-// Deleted unused import from ../styleUtils (no remaining references).
-// </FILEBOX_SPECIFIC_CODE>
-/* </FILEBOX_SPECIFIC_CODE> */
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { PathChip } from './PathChip';
+import { SessionCodeBlock, SESSION_INLINE_CODE_CLASS } from "./SessionCodeBlock";
 import { toast } from '../compat/toast';
 
 export const MARKDOWN_PARSE_LIMIT = 65536;
@@ -57,64 +31,83 @@ export interface SessionPlainTextProps {
   style?: CSSProperties;
 }
 
-// <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
 // Replaces Tauri invoke('open_external') bridge; opens http/https/mailto links in a new browser tab.
 export const openSessionLink = async (url: string): Promise<void> => {
   const normalized = /^www\./i.test(url) ? 'https://' + url : url;
   if (!/^(https?:|mailto:)/i.test(normalized)) {
     throw new Error('Only http, https and mailto links can be opened in a browser');
   }
-  if (typeof window === 'undefined' || !window.open(normalized, '_blank', 'noopener,noreferrer')) {
-    throw new Error('Browser could not open the link');
-  }
+  if (typeof window === 'undefined') throw new Error('Browser navigation unavailable');
+  window.open(normalized, '_blank', 'noopener,noreferrer');
 };
 
-export type PlainTextBlock =
-  | { type: 'text'; text: string }
-  | { type: 'code'; language: string; code: string };
+// </FILEBOX_SPECIFIC_CODE>
 
-export const splitFencedCode = (input: string): PlainTextBlock[] => {
+export type PlainTextBlock =
+  | { type: "text"; text: string }
+  | { type: "code"; language: string; code: string };
+
+/** 把内容切成纯文本段与围栏代码段；未闭合的围栏一直延续到末尾 */
+export const splitFencedCode = (content: string): PlainTextBlock[] => {
   const blocks: PlainTextBlock[] = [];
-  const lines = input.split('\n');
-  const fenceRe = new RegExp('^\\s*(' + String.fromCharCode(96).repeat(3) + '+|~~~+)');
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
   let text: string[] = [];
   let code: string[] | null = null;
-  let language = '';
-  const flushText = () => {
-    const value = text.join('\n').trim();
-    if (value) blocks.push({ type: 'text', text: value });
+  let language = "";
+  let fence = "";
+
+  const pushText = () => {
+    const value = text.join("\n").replace(/^\n+|\n+$/g, "");
+    if (value.trim()) blocks.push({ type: "text", text: value });
     text = [];
   };
+
   for (const line of lines) {
-    const fence = fenceRe.exec(line);
-    if (code === null && fence) {
-      flushText();
-      language = line.slice(fence[0].length).trim();
-      code = [];
-    } else if (code !== null && fence) {
-      blocks.push({ type: 'code', language, code: code.join('\n') });
-      code = null;
-      language = '';
-    } else if (code !== null) {
-      code.push(line);
-    } else {
-      text.push(line);
+    if (code === null) {
+      const open = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/.exec(line);
+      if (open) {
+        pushText();
+        code = [];
+        fence = open[1];
+        language = open[2] ?? "";
+      } else {
+        text.push(line);
+      }
+      continue;
     }
+
+    const trimmed = line.trim();
+    if (
+      trimmed.length >= fence.length &&
+      trimmed === fence[0].repeat(trimmed.length)
+    ) {
+      blocks.push({ type: "code", language, code: code.join("\n") });
+      code = null;
+      continue;
+    }
+    code.push(line);
   }
-  if (code !== null) blocks.push({ type: 'code', language, code: code.join('\n') });
-  else flushText();
+
+  if (code !== null) {
+    blocks.push({ type: "code", language, code: code.join("\n") });
+  }
+  pushText();
   return blocks;
 };
 
-export const createCollapsedMarkdownPreview = (input: string, maxLength: number): string => {
-  const preview = input.slice(0, maxLength);
-  const fenceRe = new RegExp('^\\s*' + String.fromCharCode(96).repeat(3) + '|^\\s*~~~', 'gm');
-  const fenceCount = (preview.match(fenceRe) ?? []).length;
-  return fenceCount % 2 === 1
-    ? preview + '\n\n' + String.fromCharCode(96, 96, 96) + '\n\n…'
-    : preview + '…';
+// <FILEBOX_SPECIFIC_CODE>
+// Track the marker character, length and container prefix without the Lezer tree.
+export const createCollapsedMarkdownPreview = (content: string, maxLength: number) => {
+  const preview = content.slice(0, maxLength);
+  let open: { prefix: string; fence: string } | undefined;
+  for (const line of preview.split("\n")) {
+    const match = /^([ >\t]*(?:(?:[-+*]|\d+[.)])\s+)?)(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!match) continue;
+    const [, prefix, fence, suffix] = match;
+    if (!open) open = { prefix: prefix.replace(/[^>\s]/g, " "), fence };
+    else if (fence.startsWith(open.fence) && !suffix.trim()) open = undefined;
+  }
+  return open ? preview + "\n" + open.prefix + open.fence + "\n\n…" : preview + "…";
 };
 
 export const hasHighlightableMarkdownMatch = (
@@ -123,9 +116,13 @@ export const hasHighlightableMarkdownMatch = (
   _projectDir?: string,
 ): boolean => {
   if (!query) return false;
-  return input.toLowerCase().includes(query.toLowerCase());
+  const needle = query.toLowerCase();
+  if (input.length > MARKDOWN_PARSE_LIMIT) {
+    return splitFencedCode(input).some((block) =>
+      (block.type === "code" ? block.code : block.text).toLowerCase().includes(needle));
+  }
+  return input.replace(/\]\([^)]+\)/g, "]").toLowerCase().includes(needle);
 };
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
 
 function highlightChildren(children: ReactNode, query?: string): ReactNode {
   const q = query?.trim();
@@ -174,20 +171,12 @@ export const SessionPlainText = memo(function SessionPlainText({
     <div style={{ ...bodyBase, ...style }}>
       {blocks.map((block, index) =>
         block.type === 'code' ? (
-          <pre
+          <SessionCodeBlock
             key={index}
-            style={{
-              margin: '6px 0',
-              padding: 8,
-              background: c.bgMuted,
-              borderRadius: radius.sm,
-              fontFamily: font.mono,
-              fontSize: 12,
-              overflowX: 'auto',
-            }}
-          >
-            {block.code}
-          </pre>
+            code={block.code}
+            language={block.language}
+            searchQuery={searchQuery}
+          />
         ) : (
           <div key={index} style={{ whiteSpace: 'pre-wrap', margin: '4px 0' }}>
             {highlightChildren(block.text, searchQuery)}
@@ -243,12 +232,12 @@ export const SessionMarkdown = memo(function SessionMarkdown({
             }
             return <PathChip path={url} projectDir={projectDir} label={children} searchQuery={searchQuery} />;
           },
-          code: ({ children }) => <code style={{ fontFamily: font.mono, fontSize: '0.92em' }}>{children}</code>,
-          pre: ({ children }) => (
-            <pre style={{ margin: '8px 0', padding: 10, background: c.bgMuted, borderRadius: radius.sm, overflowX: 'auto', fontFamily: font.mono, fontSize: 12, lineHeight: 1.5 }}>
-              {children}
-            </pre>
-          ),
+          code: ({ children }) => <code style={SESSION_INLINE_CODE_CLASS}>{highlightChildren(children, searchQuery)}</code>,
+          pre: ({ children }) => {
+            if (!isValidElement<{ children?: string; className?: string }>(children)) return <pre>{children}</pre>;
+            return <SessionCodeBlock code={String(children.props.children ?? "").replace(/\n$/, "")}
+              language={children.props.className?.replace(/^language-/, "")} searchQuery={searchQuery} />;
+          },
           ul: ({ children }) => <ul style={{ margin: '6px 0', paddingLeft: 20 }}>{children}</ul>,
           ol: ({ children }) => <ol style={{ margin: '6px 0', paddingLeft: 20 }}>{children}</ol>,
           blockquote: ({ children }) => (
@@ -270,7 +259,10 @@ export const SessionMarkdown = memo(function SessionMarkdown({
           img: ({ src, alt }) => {
             const source = typeof src === 'string' ? src : '';
             const label = alt ?? '';
-            if (renderLocalImage && !/^https?:/i.test(source)) return <>{renderLocalImage(source, label)}</>;
+            if (!/^https?:/i.test(source)) {
+              return renderLocalImage ? <>{renderLocalImage(source, label)}</>
+                : <PathChip path={source} projectDir={projectDir} label={label || source} />;
+            }
             if (/^https?:/i.test(source) && !autoLoadRemoteImages) {
               return <button type='button' onClick={() => openUrl(source)} style={{ color: c.accent, background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}>{label || source}</button>;
             }
@@ -283,3 +275,4 @@ export const SessionMarkdown = memo(function SessionMarkdown({
     </div>
   );
 });
+// </FILEBOX_SPECIFIC_CODE>

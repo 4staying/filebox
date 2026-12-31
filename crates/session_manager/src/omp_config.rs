@@ -1,5 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); Oh My Pi agent and data directory compatibility.
 // Filebox custom module; replacements/deletions are enclosed in <FILEBOX_SPECIFIC_CODE> ... </FILEBOX_SPECIFIC_CODE>.
+// <FILEBOX_SPECIFIC_CODE>
 use std::path::PathBuf;
 use crate::error::AppError;
 
@@ -57,4 +58,4 @@ pub fn get_omp_data_dir() -> Result<PathBuf, AppError> {
     }
     Ok(agent)
 }
-
+// </FILEBOX_SPECIFIC_CODE>

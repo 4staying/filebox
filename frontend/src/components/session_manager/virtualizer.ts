@@ -1,9 +1,7 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); React windowing virtualizer replacing @tanstack/react-virtual.
 // Filebox custom module replacing a cc-switch-only dependency (no Tauri/Radix/TanStack/lucide).
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-import { useEffect, useReducer, useRef } from "react";
+import { useLayoutEffect, useReducer, useRef } from "react";
 
 export interface Range {
   startIndex: number;
@@ -54,6 +52,8 @@ export function observeElementRect(
 }
 
 interface VirtualizerOptions {
+  /** Immutable row collection. Inline estimate/key callbacks change every render. */
+  rows: readonly unknown[];
   count: number;
   getScrollElement: () => HTMLElement | null;
   estimateSize: (index: number) => number;
@@ -68,60 +68,79 @@ interface VirtualizerOptions {
 export function useVirtualizer(options: VirtualizerOptions) {
   const optsRef = useRef(options);
   optsRef.current = options;
-  const sizesRef = useRef<Map<number, number>>(new Map());
+  const layoutRef = useRef({
+    rows: null as readonly unknown[] | null,
+    starts: [] as number[],
+    sizes: [] as number[],
+    measured: new Map<string | number, number>(),
+    dirty: 0,
+  });
   const scrollOffsetRef = useRef(0);
   const viewportRef = useRef(600);
   const rangeRef = useRef<Range>({ startIndex: 0, endIndex: 0, overscan: options.overscan ?? 5, count: options.count });
   const [, force] = useReducer((n: number) => n + 1, 0);
-  const forceRef = useRef(force);
-  forceRef.current = force;
+  const binding = useRef<{ el: HTMLElement; dispose: () => void } | null>(null);
+  const observer = useRef<ResizeObserver | null>(null);
 
-  useEffect(() => {
+  // The list or reader can mount after its first request resolves. Attach
+  // once per actual scroll element, even with inline option functions.
+  useLayoutEffect(() => {
     const el = options.getScrollElement();
+    if (binding.current?.el === el) return;
+    binding.current?.dispose();
+    binding.current = null;
+    if (!el) return;
     const onScroll = () => {
-      scrollOffsetRef.current = el ? el.scrollTop : 0;
-      forceRef.current();
-    };
-    if (el) {
+      if (scrollOffsetRef.current === el.scrollTop) return;
       scrollOffsetRef.current = el.scrollTop;
-      el.addEventListener("scroll", onScroll, { passive: true });
-    }
-    const obs = options.observeElementRect
-      ? options.observeElementRect({ scrollElement: el }, (rect) => {
-          if (rect.height > 0) {
-            viewportRef.current = rect.height;
-            forceRef.current();
-          }
-        })
-      : observeElementRect({ scrollElement: el }, (rect) => {
-          if (rect.height > 0) viewportRef.current = rect.height;
-          forceRef.current();
-        });
-    return () => {
-      if (el) el.removeEventListener("scroll", onScroll);
-      if (typeof obs === "function") obs();
+      force();
     };
-  }, [options.getScrollElement, options.observeElementRect]);
+    onScroll();
+    el.addEventListener("scroll", onScroll, { passive: true });
+    const stop = (options.observeElementRect ?? observeElementRect)({ scrollElement: el }, ({ height }) => {
+      if (height > 0 && height !== viewportRef.current) {
+        viewportRef.current = height;
+        force();
+      }
+    });
+    binding.current = { el, dispose: () => {
+      el.removeEventListener("scroll", onScroll);
+      stop();
+    } };
+  });
+  useLayoutEffect(() => () => {
+    binding.current?.dispose();
+    binding.current = null;
+    observer.current?.disconnect();
+    observer.current = null;
+  }, []);
 
-  const count = options.count;
-  const paddingStart = options.paddingStart ?? 0;
-  const paddingEnd = options.paddingEnd ?? 0;
-  const overscan = options.overscan ?? 5;
-  const starts: number[] = new Array(count);
-  const sizes: number[] = new Array(count);
-  let pos = paddingStart;
-  for (let i = 0; i < count; i++) {
-    starts[i] = pos;
-    const sz = sizesRef.current.get(i) ?? Math.max(1, options.estimateSize(i));
-    sizes[i] = sz;
-    pos += sz;
+  const { count, paddingStart = 0, paddingEnd = 0, overscan = 5 } = options;
+  const layout = layoutRef.current;
+  const { starts, sizes, measured } = layout;
+  if (layout.rows !== options.rows || starts.length !== count || starts[0] !== paddingStart) {
+    layout.rows = options.rows;
+    layout.dirty = 0;
+    starts.length = sizes.length = count;
+    if (measured.size > 2 * count) measured.clear();
   }
-  const totalSize = count > 0 ? pos + paddingEnd : paddingStart;
+  // Recompute only after row/height changes. A scroll only needs a binary
+  // search over cached offsets and the small visible range.
+  for (let i = layout.dirty; i < count; i++) {
+    starts[i] = i === 0 ? paddingStart : starts[i - 1] + sizes[i - 1];
+    sizes[i] = measured.get(options.getItemKey?.(i) ?? i) ?? Math.max(1, options.estimateSize(i));
+  }
+  layout.dirty = count;
+  const totalSize = count ? starts[count - 1] + sizes[count - 1] + paddingEnd : paddingStart;
   const scrollOffset = scrollOffsetRef.current;
   const viewport = viewportRef.current;
-
   let startIdx = 0;
-  while (startIdx < count - 1 && starts[startIdx] + sizes[startIdx] < scrollOffset) startIdx++;
+  let high = count - 1;
+  while (startIdx < high) {
+    const mid = (startIdx + high) >>> 1;
+    if (starts[mid] + sizes[mid] <= scrollOffset) startIdx = mid + 1;
+    else high = mid;
+  }
   let endIdx = startIdx;
   while (endIdx < count - 1 && starts[endIdx] < scrollOffset + viewport) endIdx++;
   const rawRange: Range = {
@@ -158,35 +177,51 @@ export function useVirtualizer(options: VirtualizerOptions) {
   } | null>(null);
 
   if (!controllerRef.current) {
-    const measureOne = (index: number, el: HTMLElement) => {
-      const h = el.getBoundingClientRect().height;
-      if (h > 0 && sizesRef.current.get(index) !== h) {
-        sizesRef.current.set(index, h);
-        forceRef.current();
+    const measureOne = (el: HTMLElement) => {
+      const idx = Number(el.dataset.index);
+      const opts = optsRef.current;
+      if (!Number.isInteger(idx) || idx < 0 || idx >= opts.count) return;
+      const key = opts.getItemKey?.(idx) ?? idx;
+      const height = el.getBoundingClientRect().height;
+      const layout = layoutRef.current;
+      if (height > 0 && layout.measured.get(key) !== height) {
+        layout.measured.set(key, height);
+        layout.dirty = Math.min(layout.dirty, idx);
+        force();
       }
     };
     const measureCallback = (el: HTMLElement | null) => {
       if (!el) return;
-      const raw = el.getAttribute("data-index");
-      const idx = raw === null ? NaN : Number(raw);
-      if (Number.isFinite(idx)) measureOne(idx, el);
+      if (!observer.current && typeof ResizeObserver !== "undefined") {
+        observer.current = new ResizeObserver((entries) => {
+          for (const entry of entries) if (entry.target.isConnected) measureOne(entry.target as HTMLElement);
+        });
+      }
+      const current = observer.current;
+      current?.observe(el);
+      measureOne(el);
+      // React 19 calls this cleanup for precisely the row leaving the window.
+      return () => current?.unobserve(el);
     };
     controllerRef.current = {
       getVirtualItems: () => itemsRef.current,
       getTotalSize: () => totalRef.current,
       measure: () => {
-        sizesRef.current.clear();
-        forceRef.current();
+        layoutRef.current.measured.clear();
+        layoutRef.current.dirty = 0;
+        force();
       },
       measureElement: measureCallback,
       scrollToIndex: (index: number, opts?: { align?: "start" | "center" | "end" | "auto" }) => {
         const el = optsRef.current.getScrollElement();
         if (!el || index < 0 || index >= optsRef.current.count) return;
-        const list = itemsRef.current;
-        const found = list.find((it) => it.index === index);
         const align = opts?.align ?? "auto";
-        let top = found ? found.start : index * optsRef.current.estimateSize(index);
-        const size = found ? found.size : optsRef.current.estimateSize(index);
+        let top = layoutRef.current.starts[index];
+        const size = layoutRef.current.sizes[index];
+        if (align === "auto" && top >= el.scrollTop) {
+          if (top + size <= el.scrollTop + viewportRef.current) return;
+          top -= viewportRef.current - size;
+        }
         if (align === "center") top = top - (viewportRef.current - size) / 2;
         else if (align === "end") top = top - viewportRef.current + size;
         el.scrollTo({ top: Math.max(0, top), behavior: "auto" });
@@ -197,4 +232,4 @@ export function useVirtualizer(options: VirtualizerOptions) {
   }
   return controllerRef.current;
 }
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

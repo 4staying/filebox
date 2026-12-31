@@ -1,9 +1,7 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); DropdownMenu primitives.
 // Filebox custom UI primitive using theme.ts inline styles (no Radix, no Tailwind).
 // <FILEBOX_SPECIFIC_CODE>
-// 
-// </FILEBOX_SPECIFIC_CODE>
-import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { c, radius, shadow } from "../../../theme";
 import { Check } from "../icons";
@@ -59,6 +57,21 @@ export function DropdownMenuContent({ children, align = "start", style }: {
   const ctx = useContext(MenuContext);
   const panelRef = useRef<HTMLDivElement | null>(null);
 
+  // Portals do not follow the scrolling virtual row. Fit the menu to the
+  // viewport and close it when its anchor moves or leaves the viewport.
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!ctx.open || !panel || !ctx.triggerEl) return;
+    const rect = ctx.triggerEl.getBoundingClientRect();
+    const width = panel.offsetWidth;
+    const height = panel.offsetHeight;
+    const x = align === "end" ? rect.right - width : rect.left;
+    const y = rect.bottom + 4 + height <= window.innerHeight - 8
+      ? rect.bottom + 4 : rect.top - height - 4;
+    panel.style.left = Math.max(8, Math.min(x, window.innerWidth - width - 8)) + "px";
+    panel.style.top = Math.max(8, y) + "px";
+  }, [ctx.open, ctx.triggerEl, align]);
+
   useEffect(() => {
     if (!ctx.open) return;
     const onMouseDown = (e: MouseEvent) => {
@@ -67,29 +80,37 @@ export function DropdownMenuContent({ children, align = "start", style }: {
       if (ctx.triggerEl?.contains(target)) return;
       ctx.setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") ctx.setOpen(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      ctx.setOpen(false);
+      ctx.triggerEl?.querySelector("button")?.focus({ preventScroll: true });
+    };
+    const onMove = (e: Event) => {
+      if (e.target instanceof Node && panelRef.current?.contains(e.target)) return;
+      ctx.setOpen(false);
+    };
+    window.addEventListener("resize", onMove);
+    document.addEventListener("scroll", onMove, true);
     document.addEventListener("mousedown", onMouseDown);
     document.addEventListener("keydown", onKey);
     return () => {
+      window.removeEventListener("resize", onMove);
+      document.removeEventListener("scroll", onMove, true);
       document.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [ctx.open, ctx.setOpen]);
+  }, [ctx.open, ctx.setOpen, ctx.triggerEl]);
 
   if (!ctx.open || typeof document === "undefined") return null;
-  const rect = ctx.triggerEl?.getBoundingClientRect();
-  const horizontal: CSSProperties = align === "end"
-    ? { right: rect ? Math.max(8, window.innerWidth - rect.right) : 16 }
-    : { left: rect ? Math.max(8, rect.left) : 16 };
-
   return createPortal(
     <div
       ref={panelRef}
       role="menu"
       style={{
         position: "fixed",
-        top: rect ? rect.bottom + 4 : 80,
-        ...horizontal,
+        maxHeight: "calc(100vh - 16px)",
+        maxWidth: "calc(100vw - 16px)",
+        overflowY: "auto",
         zIndex: 1500,
         minWidth: 180,
         display: "flex",
@@ -206,4 +227,4 @@ export function DropdownMenuSeparator() {
   return <div role="separator" style={{ height: 1, background: c.border, margin: "3px 4px" }} />;
 }
 
-// <FILEBOX_SPECIFIC_CODE></FILEBOX_SPECIFIC_CODE>
+// </FILEBOX_SPECIFIC_CODE>

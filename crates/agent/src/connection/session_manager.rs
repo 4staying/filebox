@@ -1,101 +1,169 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); Agent wiring for session_manager.
 // <FILEBOX_SPECIFIC_CODE>
-// Bridge between Hub WSS SessionManagerRequest envelopes and the local session_manager crate.
-// Blocking work runs on spawn_blocking with reserved queue slots, semaphores and cancel flags so
-// heartbeats, directory listings and Cancel keep flowing on the main WebSocket loop.
+// Only a single-use ticket crosses the main socket. Workers, traffic,
+// backpressure and cancellation belong to one dedicated Sessions lane.
 use super::*;
 use ::session_manager as sm_crate;
 use base64::Engine;
-use filebox_protocol::session_manager::{
-    SessionManagerRequest as SessionReq, SessionManagerResponse as SessionResp,
-};
+use filebox_protocol::{session_manager::{
+    SessionManagerRequest as SessionReq, SessionManagerResponse as SessionResp, SessionTurn,
+    MAX_REQUEST_BYTES, MAX_TRANSFER_BYTES, TICKET_PREFIX,
+}, tunnel};
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig};
 
-const MAX_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+type Error = Box<dyn std::error::Error + Send + Sync>;
 
-struct SessionMapsGuard {
-    flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
-    search_ids: Arc<Mutex<HashMap<String, String>>>,
-    key: String,
-}
-
-impl Drop for SessionMapsGuard {
-    fn drop(&mut self) {
-        if let Ok(mut m) = self.flags.lock() { m.remove(&self.key); }
-        if let Ok(mut m) = self.search_ids.lock() { m.remove(&self.key); }
-    }
-}
-
-fn send_control(control_tx: &mpsc::Sender<Message>, msg: &AgentMessage) -> Result<(), DisconnectReason> {
-    let text = serde_json::to_string(msg).map_err(|_| DisconnectReason::ControlQueueClosed)?;
-    control_tx
-        .try_send(Message::Text(text.into()))
-        .map_err(|_| DisconnectReason::ControlQueueClosed)
-}
-
-fn error_frame(req_id: String, message: String) -> AgentMessage {
-    AgentMessage::SessionManagerResponse { req_id, response: None, error: Some(message) }
+// A request can outlive the idle period in which it started. Keep the
+// two readers from filling a slow uplink with MiBs before the next hint.
+fn page_budget(requested: Option<usize>, busy: bool) -> usize {
+    let limit = if busy { 64 * 1024 } else { 256 * 1024 };
+    requested.unwrap_or(limit).min(limit)
 }
 
 impl ConnectionSession<'_> {
-    pub(super) fn handle_session_manager(&mut self, message: HubMessage) -> Result<(), DisconnectReason> {
-        let HubMessage::SessionManagerRequest { req_id, request } = message else {
-            return Ok(());
+    pub(super) fn open_session_lane(&mut self, ticket: String) {
+        if !ticket.starts_with(TICKET_PREFIX) || !valid_token(&ticket) { return; }
+        let Ok(lane) = self.runtime.session_mgr_lanes.clone().try_acquire_owned() else {
+            // A missed failure notice can only expire this ticket, never kill the writer.
+            let _ = self.session_failures.try_send(AgentMessage::SessionManagerOpenFailed { ticket });
+            return;
         };
-
-        // Reserve one bounded outbound queue slot up front so responses cannot pile up in RAM.
-        let Ok(queue_permit) = self.session_mgr_tx.clone().try_reserve_owned() else {
-            let busy = error_frame(req_id, "agent_busy: session manager reply queue is full".into());
-            return send_control(&self.control_tx, &busy);
-        };
-        let Ok(admission) = self.session_mgr_admission.clone().try_acquire_owned() else {
-            let busy = error_frame(req_id, "agent_busy: too many session manager requests in flight".into());
-            return send_control(&self.control_tx, &busy);
-        };
-
-        let global_workers = self.runtime.session_mgr_workers.clone();
-        let flags_map = self.runtime.session_mgr_flags.clone();
-        let search_ids_map = self.runtime.session_mgr_search_ids.clone();
+        let url = format!("{}-data", build_ws_url(&self.runtime.hub_url));
+        let agent = self.runtime.stable_agent_id.clone();
+        let failures = self.session_failures.clone();
         let service = self.runtime.session_mgr_service.clone();
-
+        let workers = self.runtime.session_mgr_workers.clone();
+        let scans = self.runtime.session_mgr_scans.clone();
+        let bandwidth = self.bandwidth.clone();
         self.tasks.spawn(async move {
-            let _admission = admission;
-            let Ok(Ok(global_permit)) =
-                tokio::time::timeout(Duration::from_secs(15), global_workers.acquire_owned()).await
-            else {
-                queue_permit.send(error_frame(req_id, "agent_busy: session manager worker pool is busy".into()));
+            let _lane = lane;
+            let Ok(mut socket) = connect(&url, &agent, &ticket).await else {
+                let failure = AgentMessage::SessionManagerOpenFailed { ticket };
+                let _ = failures.try_send(failure);
                 return;
             };
-            let _global_permit = global_permit;
-
-            let flag = Arc::new(AtomicBool::new(false));
-            if let Ok(mut m) = flags_map.lock() {
-                m.insert(req_id.clone(), flag.clone());
+            // An interrupted turn discards the socket. Never resume a partial reply.
+            while let Ok(Some(Ok(Message::Text(text)))) =
+                tokio::time::timeout(Duration::from_secs(75), socket.next()).await
+            {
+                let Ok(SessionTurn { mut request, foreground_busy }) = serde_json::from_str(&text) else { break; };
+                if let SessionReq::ReadSessionTranscriptPage { max_bytes, .. } = &mut request {
+                    *max_bytes = Some(page_budget(*max_bytes, foreground_busy || bandwidth.rate().is_some()));
+                }
+                let result = tokio::select! {
+                    biased;
+                    _ = socket.next() => break, // browser cancellation / Hub timeout
+                    result = execute(service.clone(), request, workers.clone(), scans.clone()) => result,
+                };
+                match result {
+                    Ok(bytes) => {
+                        if send_reply(&mut socket, &bytes, &bandwidth, foreground_busy).await.is_err() { break; }
+                    }
+                    Err(message) => {
+                        let error: String = message.chars().take(2048).collect();
+                        if !send_with_timeout(&mut socket, Message::Text(error.into())).await { break; }
+                    }
+                }
             }
-            let _guard = SessionMapsGuard {
-                flags: flags_map,
-                search_ids: search_ids_map.clone(),
-                key: req_id.clone(),
-            };
-
-            let worker_req_id = req_id.clone();
-            let join = tokio::task::spawn_blocking(move || {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_request(&service, request, &worker_req_id, &flag, &search_ids_map)
-                }))
-                .unwrap_or_else(|_| Err("Session operation failed safely; please retry.".to_string()))
-            });
-
-            let response = match join.await {
-                Ok(Ok(value)) => AgentMessage::SessionManagerResponse { req_id, response: Some(value), error: None },
-                Ok(Err(message)) => error_frame(req_id, message),
-                Err(_) => error_frame(req_id, "Session worker was interrupted. Please retry.".into()),
-            };
-            queue_permit.send(response);
         });
-
-        Ok(())
     }
+}
+
+async fn connect(url: &str, agent: &str, ticket: &str)
+    -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, Error>
+{
+    let mut request = url.into_client_request()?;
+    request.headers_mut().insert("x-filebox-ticket", ticket.parse()?);
+    request.headers_mut().insert("x-filebox-agent", agent.parse()?);
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_REQUEST_BYTES))
+        .max_frame_size(Some(MAX_REQUEST_BYTES));
+    Ok(tokio::time::timeout(CONNECT_TIMEOUT, connect_async_with_config(request, Some(config), true)).await??.0)
+}
+
+// Per-chunk stall deadline. Flow control on a slow Hub never holds a file
+// queue slot, a tunnel permit or the main WebSocket writer.
+async fn send_reply<W: SinkExt<Message> + Unpin>(
+    socket: &mut W, mut bytes: &[u8], bandwidth: &SessionBandwidth, foreground_busy: bool,
+) -> Result<(), Error> {
+    // Bound the age of the per-turn hint for long attachments. Transcript
+    // pages refresh it on every request, even when TCP has buffered MiBs.
+    let start = tokio::time::Instant::now();
+    while !bytes.is_empty() {
+        let rate = bandwidth.rate().or_else(|| {
+            (foreground_busy && start.elapsed() < Duration::from_secs(10)).then_some(SessionBandwidth::MIN_RATE)
+        });
+        let size = if rate.is_some() { 4096 } else { tunnel::MAX_DATA_CHUNK };
+        let (chunk, rest) = bytes.split_at(size.min(bytes.len()));
+        let data = tunnel::encode_data(chunk, true)?;
+        if let Some(rate) = rate { bandwidth.pace(data.len(), rate).await; }
+        bytes = rest;
+        let frame = Message::Binary(data.into());
+        if !matches!(tokio::time::timeout(Duration::from_secs(25), socket.send(frame)).await, Ok(Ok(()))) {
+            return Err("Session data write stalled".into());
+        }
+        tokio::task::yield_now().await;
+    }
+    if !send_with_timeout(socket, Message::Binary(tunnel::encode_eof().into())).await {
+        return Err("Session data socket closed".into());
+    }
+    Ok(())
+}
+
+struct CancelOnDrop {
+    flag: Arc<AtomicBool>,
+    search: Option<(sm_crate::SessionManagerService, String)>,
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.flag.store(true, Ordering::Release);
+        if let Some((service, id)) = &self.search {
+            service.cancel_session_content_search(id);
+        }
+    }
+}
+
+async fn execute(
+    service: sm_crate::SessionManagerService, mut request: SessionReq,
+    workers: Arc<Semaphore>, scans: Arc<Semaphore>,
+) -> Result<Vec<u8>, String> {
+    let mut cancel = CancelOnDrop { flag: Arc::new(AtomicBool::new(false)), search: None };
+    if let SessionReq::SearchSessionContent { request_id, .. } = &mut request {
+        if !request_id.as_deref().is_some_and(valid_token) {
+            *request_id = Some(uuid::Uuid::new_v4().to_string());
+        }
+        cancel.search = Some((service.clone(), request_id.clone().unwrap()));
+    }
+    let scan = if matches!(request, SessionReq::ListSessions { .. }) {
+        Some(scans.try_acquire_owned().map_err(|_| "agent_busy: session scan already running")?)
+    } else { None };
+    let worker = workers.try_acquire_owned().map_err(|_| "agent_busy: session workers busy")?;
+    let flag = cancel.flag.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        // Native calls may outlive the async wrapper across multiple reconnects.
+        let _permits = (worker, scan);
+        let response = run_request(&service, request, &flag)?;
+        if flag.load(Ordering::Acquire) { return Err("cancelled".to_string()); }
+        let mut bytes = LimitedReply(Vec::new());
+        serde_json::to_writer(&mut bytes, &response).map_err(|e| e.to_string())?;
+        Ok(bytes.0)
+    }).await.map_err(|_| "Session worker was interrupted. Please retry.")?;
+    cancel.search = None;
+    result
+}
+
+struct LimitedReply(Vec<u8>);
+impl std::io::Write for LimitedReply {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > MAX_TRANSFER_BYTES - self.0.len() {
+            return Err(std::io::Error::other("Response exceeds the 16 MiB session transfer limit"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
 fn valid_text(value: &str, max_len: usize) -> bool {
@@ -111,9 +179,7 @@ fn valid_token(value: &str) -> bool {
 fn run_request(
     service: &sm_crate::SessionManagerService,
     request: SessionReq,
-    req_id: &str,
     flag: &Arc<AtomicBool>,
-    search_ids: &Arc<Mutex<HashMap<String, String>>>,
 ) -> Result<SessionResp, String> {
     if flag.load(Ordering::Relaxed) {
         return Err("cancelled".into());
@@ -172,10 +238,7 @@ fn run_request(
             if provider_ids.as_ref().is_some_and(|ids| ids.len() > 32) {
                 return Err("Too many provider filters".into());
             }
-            let search_id = client_id.filter(|id| valid_token(id)).unwrap_or_else(|| req_id.to_string());
-            if let Ok(mut m) = search_ids.lock() {
-                m.insert(req_id.to_string(), search_id.clone());
-            }
+            let search_id = client_id.filter(|id| valid_token(id)).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             let result = service.search_session_content(&query, provider_ids, limit, Some(search_id))?;
             if flag.load(Ordering::Relaxed) {
                 return Err("cancelled".into());
@@ -191,10 +254,13 @@ fn run_request(
         other => service.handle_request(other),
     };
 
-    let encoded = serde_json::to_vec(&response).map_err(|e| e.to_string())?;
-    if encoded.len() > MAX_TRANSFER_BYTES {
-        return Err("Response exceeds the 16 MiB session transfer limit; narrow the request".into());
-    }
     Ok(response)
+}
+
+#[test]
+fn transcript_pages_limit_in_flight_bursts_and_respect_lower_budgets() {
+    assert_eq!(page_budget(None, false), 256 * 1024);
+    assert_eq!(page_budget(Some(1024 * 1024), true), 64 * 1024);
+    assert_eq!(page_budget(Some(128 * 1024), false), 128 * 1024);
 }
 // </FILEBOX_SPECIFIC_CODE>

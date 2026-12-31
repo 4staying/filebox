@@ -1,5 +1,6 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); Antigravity directory and resume metadata compatibility.
 // Filebox custom module; replacements/deletions are enclosed in <FILEBOX_SPECIFIC_CODE> ... </FILEBOX_SPECIFIC_CODE>.
+// <FILEBOX_SPECIFIC_CODE>
 use std::path::{Path, PathBuf};
 
 fn agy_root_dir() -> PathBuf {
@@ -20,13 +21,11 @@ pub fn agy_dir() -> PathBuf {
     agy_root_dir().join("antigravity-cli")
 }
 
-// <FILEBOX_SPECIFIC_CODE>
 // Replaces cc-switch's ~/.cc-switch/agy private profile root with filebox's own module storage root.
 // Only scanned if directories exist; no cc-switch data is read or written.
 pub fn key_profiles_root() -> PathBuf {
     crate::config::get_app_config_dir().join("agy")
 }
-// </FILEBOX_SPECIFIC_CODE>
 
 // Pure resume command string metadata (never executed by filebox).
 pub fn resume_command(gemini_dir: Option<&Path>, conversation: &str) -> String {
@@ -35,4 +34,4 @@ pub fn resume_command(gemini_dir: Option<&Path>, conversation: &str) -> String {
         None => format!("agy --conversation={conversation}"),
     }
 }
-
+// </FILEBOX_SPECIFIC_CODE>

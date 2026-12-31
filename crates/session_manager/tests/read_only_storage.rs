@@ -40,6 +40,21 @@ fn storage_and_settings_live_under_filebox_data_dir() {
 }
 
 #[test]
+fn malformed_settings_are_not_overwritten_on_update_or_sync() {
+    let _guard = serial_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = SessionManagerService::with_data_dir(tmp.path());
+    let storage = global_storage();
+    storage.ensure_root_dir().unwrap();
+    fs::write(storage.settings_path(), b"{unfinished").unwrap();
+    assert!(svc.update_settings(SessionManagerSettingsUpdate {
+        session_content_search_enabled: Some(true),
+    }).is_err());
+    assert!(svc.sync_session_index(Some(true), |_| {}).is_err());
+    assert_eq!(fs::read(storage.settings_path()).unwrap(), b"{unfinished");
+}
+
+#[test]
 fn session_deletion_is_rejected_and_files_stay_untouched() {
     let _guard = serial_guard();
     let tmp = tempfile::tempdir().unwrap();
