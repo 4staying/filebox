@@ -72,10 +72,10 @@ enum InboundEvent {
         raw_frame: Bytes,
     },
     Fin,
-    Rst,
 }
 
 struct StreamHandle {
+    worker: tokio::task::AbortHandle,
     inbound_tx: mpsc::UnboundedSender<InboundEvent>,
     send_window: Arc<AtomicUsize>,
     send_window_notify: Arc<Notify>,
@@ -128,16 +128,17 @@ impl LaneOutbound {
         let _ = self.control_tx.send(msg);
     }
 
-    /// Sends a stream reset on the control plane and immediately drops any unsent
-    /// outbound data queued for that stream so cancelled streams waste zero bandwidth.
-    fn send_rst(&self, stream_id: u32, code: u8) {
-        {
-            let mut state = self.fair.lock().unwrap();
-            if state.queues.remove(&stream_id).is_some() {
-                state.enqueued.remove(&stream_id);
-                self.space_notify.notify_waiters();
-            }
+    /// Drop unsent data on either a local or a peer-initiated reset.
+    fn discard(&self, stream_id: u32) {
+        let mut state = self.fair.lock().unwrap();
+        if state.queues.remove(&stream_id).is_some() {
+            state.enqueued.remove(&stream_id);
+            self.space_notify.notify_waiters();
         }
+    }
+
+    fn send_rst(&self, stream_id: u32, code: u8) {
+        self.discard(stream_id);
         let _ = self
             .control_tx
             .send(Message::Binary(tunnel_mux::encode_rst(stream_id, code).into()));
@@ -170,7 +171,7 @@ impl LaneOutbound {
             let notified = self.space_notify.notified();
             {
                 let mut state = self.fair.lock().unwrap();
-                if state.closed {
+                if state.closed || cancelled.load(Ordering::Acquire) {
                     return false;
                 }
                 let is_interactive = {
@@ -369,6 +370,10 @@ pub async fn run_lane(
     let reader_outbound = outbound.clone();
     let reader_streams = streams.clone();
     let reader = async move {
+        // A main-socket reconnect can abort run_lane without running its
+        // epilogue. Own the local TCP tasks here so even a silent service
+        // cannot keep its stream and admission permit across registrations.
+        let mut workers = tokio::task::JoinSet::new();
         loop {
             let frame = tokio::time::timeout(READ_IDLE_TIMEOUT, source.next()).await?;
             match frame {
@@ -376,6 +381,7 @@ pub async fn run_lane(
                     let (header, payload) = tunnel_mux::decode_header(&raw, compression)?;
                     match header.kind {
                         MuxKind::Open => {
+                            while workers.try_join_next().is_some() {}
                             let port = tunnel_mux::decode_open_port(payload)?;
                             if let Err(code) = policy.check(port) {
                                 reader_outbound.send_rst(header.stream_id, code);
@@ -396,36 +402,16 @@ pub async fn run_lane(
                                     reader_outbound.send_rst(header.stream_id, RST_CLOSED);
                                     continue;
                                 }
-                                map.insert(
-                                    header.stream_id,
-                                    StreamHandle {
-                                        inbound_tx,
-                                        send_window: send_window.clone(),
-                                        send_window_notify: send_window_notify.clone(),
-                                        recv_budget: recv_budget.clone(),
-                                        cancelled: cancelled.clone(),
-                                    },
-                                );
+                                let worker = workers.spawn(run_stream(
+                                    header.stream_id, port, compression, inbound_rx,
+                                    send_window.clone(), send_window_notify.clone(),
+                                    recv_budget.clone(), cancelled.clone(),
+                                    reader_outbound.clone(), reader_streams.clone(), permit,
+                                ));
+                                map.insert(header.stream_id, StreamHandle {
+                                    worker, inbound_tx, send_window, send_window_notify, recv_budget, cancelled,
+                                });
                             }
-                            let stream_outbound = reader_outbound.clone();
-                            let stream_map = reader_streams.clone();
-                            let stream_id = header.stream_id;
-                            tokio::spawn(async move {
-                                run_stream(
-                                    stream_id,
-                                    port,
-                                    compression,
-                                    inbound_rx,
-                                    send_window,
-                                    send_window_notify,
-                                    recv_budget,
-                                    cancelled,
-                                    stream_outbound,
-                                    stream_map,
-                                    permit,
-                                )
-                                .await;
-                            });
                         }
                         MuxKind::Data => {
                             let len = payload.len();
@@ -445,7 +431,7 @@ pub async fn run_lane(
                                     );
                                     if prev.is_err() {
                                         handle.cancelled.store(true, Ordering::Release);
-                                        let _ = handle.inbound_tx.send(InboundEvent::Rst);
+                                        handle.worker.abort();
                                         true
                                     } else {
                                         let _ = handle.inbound_tx.send(InboundEvent::Data {
@@ -472,8 +458,10 @@ pub async fn run_lane(
                         MuxKind::Rst => {
                             if let Some(handle) = reader_streams.lock().unwrap().remove(&header.stream_id) {
                                 handle.cancelled.store(true, Ordering::Release);
-                                handle.send_window_notify.notify_waiters();
-                                let _ = handle.inbound_tx.send(InboundEvent::Rst);
+                                // RST terminates both halves, even after FIN or
+                                // while a local write is blocked on a slow service.
+                                handle.worker.abort();
+                                reader_outbound.discard(header.stream_id);
                             }
                         }
                         MuxKind::WindowUpdate => {
@@ -512,8 +500,7 @@ pub async fn run_lane(
     let remaining: Vec<StreamHandle> = streams.lock().unwrap().drain().map(|(_, h)| h).collect();
     for handle in remaining {
         handle.cancelled.store(true, Ordering::Release);
-        handle.send_window_notify.notify_waiters();
-        let _ = handle.inbound_tx.send(InboundEvent::Rst);
+        handle.worker.abort();
     }
 
     result
@@ -655,9 +642,6 @@ async fn run_stream(
                     let _ = tcp_write.shutdown().await;
                     return Ok(());
                 }
-                InboundEvent::Rst => {
-                    return Err(());
-                }
             }
         }
         Ok(())
@@ -669,5 +653,51 @@ async fn run_stream(
     streams.lock().unwrap().remove(&stream_id);
     if outcome.is_err() && !was_cancelled {
         outbound.send_rst(stream_id, RST_CLOSED);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn aborting_lane_releases_silent_loopback_stream_and_permit() {
+        let hub = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = local.local_addr().unwrap().port();
+        let policy = ForwardPolicy {
+            enabled: true,
+            trusted_ports: TrustedPorts::Ranges(vec![(port, port)]),
+            allowed_ports: Arc::new(RwLock::new(HashSet::from([port]))),
+        };
+        let limit = Arc::new(Semaphore::new(1));
+        let task = tokio::spawn(run_lane(
+            format!("ws://{}/ws/agent-data", hub.local_addr().unwrap()),
+            "agent".into(), "ticket".into(), true, policy, limit.clone(),
+            Arc::new(crate::connection::SessionBandwidth::new()),
+        ));
+        let mut lane = tokio_tungstenite::accept_async(hub.accept().await.unwrap().0).await.unwrap();
+        assert!(matches!(lane.next().await, Some(Ok(Message::Binary(_)))));
+        lane.send(Message::Binary(tunnel_mux::encode_open(1, port).into())).await.unwrap();
+        let (mut half_closed, _) = tokio::time::timeout(Duration::from_secs(2), local.accept()).await.unwrap().unwrap();
+        lane.send(Message::Binary(tunnel_mux::encode_fin(1).into())).await.unwrap();
+        let mut byte = [0];
+        assert_eq!(tokio::time::timeout(Duration::from_secs(1), half_closed.read(&mut byte)).await.unwrap().unwrap(), 0);
+        // A FIN only closes one direction. A later reset must close the other
+        // direction even when the service never sends any more bytes.
+        assert_eq!(limit.available_permits(), 0);
+        lane.send(Message::Binary(tunnel_mux::encode_rst(1, RST_CLOSED).into())).await.unwrap();
+        let available = tokio::time::timeout(Duration::from_secs(1), limit.acquire()).await;
+        drop(available.expect("reset did not release the half-closed stream").unwrap());
+
+        lane.send(Message::Binary(tunnel_mux::encode_open(2, port).into())).await.unwrap();
+        let (mut service, _) = tokio::time::timeout(Duration::from_secs(2), local.accept()).await.unwrap().unwrap();
+        assert_eq!(limit.available_permits(), 0);
+        // The Agent aborts the connection's JoinSet on a main socket disconnect.
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let eof = tokio::time::timeout(Duration::from_secs(1), service.read(&mut byte)).await;
+        assert!(matches!(eof, Ok(Ok(0))), "leaked local stream after lane cancellation: {eof:?}");
+        assert_eq!(limit.available_permits(), 1);
     }
 }

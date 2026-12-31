@@ -881,6 +881,24 @@ impl Default for MuxPool {
     }
 }
 
+// Unlike prewarm and scale-out, the first cold open is polled by a browser
+// request. Its future can disappear during either handshake await. Leave the
+// next waiter free to open a lane, without reporting a peer failure.
+struct ColdOpen<'a> {
+    pool: &'a MuxPool,
+    completed: bool,
+}
+
+impl Drop for ColdOpen<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            let mut state = self.pool.state.lock().unwrap();
+            state.opening -= 1;
+            self.pool.lane_ready.notify_waiters();
+        }
+    }
+}
+
 impl MuxPool {
     fn prune_and_pick(&self) -> (Option<Arc<MuxLane>>, bool) {
         let max_lanes = max_mux_lanes();
@@ -1066,6 +1084,7 @@ pub(super) async fn open_stream(
         }
 
         if should_open {
+            let mut opening = ColdOpen { pool: &pool, completed: false };
             let outcome = establish_lane(
                 state.clone(),
                 agent.to_string(),
@@ -1074,6 +1093,7 @@ pub(super) async fn open_stream(
             )
             .await;
             let status = outcome.as_ref().err().copied();
+            opening.completed = true;
             pool.finish_open(outcome);
             if let Some(err) = status {
                 return Err(err);
@@ -1113,6 +1133,45 @@ pub(super) fn reset_code_to_status(code: u8) -> StatusCode {
 #[cfg(test)]
 mod scheduling_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelled_first_open_allows_another_request_to_establish_a_lane() {
+        let state = AppState::new(&crate::config::HubConfig {
+            listen_addr: "127.0.0.1:0".parse().unwrap(), agent_token_hash: "fake".into(), users: vec![],
+        }, false);
+        let (tx, mut rx) = mpsc::channel(8);
+        let generation = {
+            let mut inner = state.inner.write().await;
+            inner.agents.register("a".into(), "mock".into(), tx, Arc::new(Notify::new()),
+                0, vec![], 0, vec![], Default::default(), None);
+            inner.agents.get("a").unwrap().connection_id
+        };
+        let generation_cancel = CancellationToken::new();
+        let permits = Arc::new(tokio::sync::Semaphore::new(2));
+        let open = || {
+            let state = state.clone();
+            let generation_cancel = generation_cancel.clone();
+            let permit = permits.clone().try_acquire_owned().unwrap();
+            tokio::spawn(async move {
+                open_stream(&state, "a", generation, 8080, generation_cancel.child_token(),
+                    generation_cancel, permit).await.err()
+            })
+        };
+        let first = open();
+        assert!(matches!(rx.recv().await, Some(HubMessage::TunnelMuxOpen { .. })));
+        let waiting = open();
+        tokio::task::yield_now().await;
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        let next = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await;
+        let Ok(Some(HubMessage::TunnelMuxOpen { ticket, .. })) = next else {
+            panic!("the cancelled opening left all following forwards waiting");
+        };
+        state.tunnels.fail(&ticket, "a", generation, "refused");
+        assert_eq!(waiting.await.unwrap(), Some(StatusCode::BAD_GATEWAY));
+        assert_eq!(permits.available_permits(), 2);
+        assert!(state.tunnels.mux_tickets.lock().unwrap().is_empty());
+    }
 
     fn lane(streams: usize) -> Arc<MuxLane> {
         Arc::new(MuxLane {
