@@ -194,7 +194,7 @@ impl SessionManagerService {
         F: Fn(SessionIndexStatus) + Send + 'static,
     {
         if let Some(enabled) = enable {
-            crate::settings::set_session_content_search_enabled(enabled).map_err(|e| e.to_string())?;
+            self.update_settings(SessionManagerSettingsUpdate { session_content_search_enabled: Some(enabled) })?;
         }
         Ok(convert_status(search::start_sync(move |st| on_status(convert_status(st)))))
     }
@@ -210,12 +210,20 @@ impl SessionManagerService {
 
     pub fn get_settings(&self) -> SessionManagerSettings {
         let stored = crate::storage::global_storage().load_settings();
-        SessionManagerSettings { session_content_search_enabled: stored.session_content_search_enabled }
+        SessionManagerSettings { session_content_search_enabled: stored.session_content_search_enabled, index_cleared: false }
     }
 
     pub fn update_settings(&self, update: SessionManagerSettingsUpdate) -> Result<SessionManagerSettings, String> {
+        // A browser may disconnect just after the settings write. Finish
+        // disabling and clearing locally before allowing a concurrent enable.
+        static CHANGES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = CHANGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(enabled) = update.session_content_search_enabled {
             crate::settings::set_session_content_search_enabled(enabled).map_err(|e| e.to_string())?;
+            if !enabled {
+                search::clear().map_err(|e| format!("Search disabled but the local index could not be cleared: {e}"))?;
+            }
+            return Ok(SessionManagerSettings { session_content_search_enabled: enabled, index_cleared: !enabled });
         }
         Ok(self.get_settings())
     }
@@ -242,7 +250,16 @@ impl SessionManagerService {
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<filebox_protocol::session_manager::SessionTranscriptPage, String> {
         let loaded = session_manager::load_transcript(provider_id, source_path)?;
-        build_transcript_page(&loaded.transcript, cursor.unwrap_or(0), max_bytes.unwrap_or(1024 * 1024), loaded.cached, loaded.parse_ms, cancel)
+        let mut page = build_transcript_page(&loaded.transcript, cursor.unwrap_or(0), max_bytes.unwrap_or(1024 * 1024), loaded.cached, loaded.parse_ms, cancel)?;
+        // Match the upstream cache identity. Concurrent cold reads of an
+        // unchanged file may create separate Arcs for the same source.
+        let modified = loaded.fingerprint.modified.map(|t| match t.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => d.as_nanos() as i128,
+            Err(e) => -(e.duration().as_nanos() as i128),
+        });
+        page.snapshot = Some(format!("{}:{}", loaded.fingerprint.len,
+            modified.map(|ns| ns.to_string()).unwrap_or_default()));
+        Ok(page)
     }
 
     /// Returns a safe filename and Markdown content for browser-side download.
@@ -338,6 +355,11 @@ fn build_transcript_page(
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<filebox_protocol::session_manager::SessionTranscriptPage, String> {
     use std::sync::atomic::Ordering;
+    // Above the upstream cache budget every HTTP page would reparse the
+    // entire source. Refuse before publishing a page we cannot continue.
+    if transcript.approx_bytes > session_manager::cache::MAX_TOTAL_BYTES {
+        return Err("Transcript exceeds the 96 MiB session reader budget. Open the source file directly.".into());
+    }
     let total = transcript.messages.len();
     let start = cursor.min(total);
     let budget = max_bytes.clamp(64 * 1024, 1536 * 1024);
@@ -372,7 +394,9 @@ fn build_transcript_page(
     if done {
         chunks.push(SessionTranscriptChunk::Done { payload_bytes: transcript.approx_bytes as u64 });
     }
-    Ok(filebox_protocol::session_manager::SessionTranscriptPage { chunks, next_cursor, total, done })
+    Ok(filebox_protocol::session_manager::SessionTranscriptPage {
+        snapshot: None, chunks, next_cursor, total, done,
+    })
 }
 
 #[cfg(test)]
@@ -412,6 +436,13 @@ mod page_tests {
         let page2 = build_transcript_page(&t, tiny_budget_page1.next_cursor, 64 * 1024, true, 1, None).unwrap();
         assert!(page2.next_cursor > tiny_budget_page1.next_cursor || page2.done);
         assert!(!page2.chunks.iter().any(|c| matches!(c, SessionTranscriptChunk::Header { .. })));
+    }
+
+    #[test]
+    fn uncached_oversize_transcript_cannot_start_an_unbounded_reparse_loop() {
+        let mut t = synthetic(2);
+        t.approx_bytes = session_manager::cache::MAX_TOTAL_BYTES + 1;
+        assert!(build_transcript_page(&t, 0, 65536, false, 0, None).unwrap_err().contains("96 MiB"));
     }
 
     #[test]

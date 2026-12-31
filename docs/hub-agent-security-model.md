@@ -75,6 +75,7 @@ Agent                                    Hub
   - Web Port Forwarding 继续使用原有的多路复用隧道（`tunnel_mux`），只连接本机回环，受 Agent 本地 `trusted_ports` 约束。
   - Sessions 的 `sm_` 一次性票据绑定当前 Agent 注册，等待建连上限为 15 秒。会话连接只接收会话协议请求，无需配置转发端口，也无法指定网络目的地。每次注册最多并行使用两条，空闲 45 秒后由 Hub 释放。控制队列拥堵时，新的会话建连请求直接返回忙。
   - Sessions 的请求上限为 64 KiB，单次响应上限为 16 MiB，分块传输，每次只在完整响应结束后复用连接。浏览器取消、传输超时或数据不完整时丢弃对应连接。Agent 重连或下线时，旧注册的所有会话连接和未使用票据失效。
+  - 浏览器在 Sessions 请求中用 `X-Filebox-Registration` 携带当前注册编号。Hub 在选择连接池时核对编号，拒绝延迟到新注册的旧请求，返回 HTTP 409。未携带该字段的旧客户端继续按当前 Agent 路由。这个字段仅用于检测重连，鉴权和 CSRF 校验仍单独执行。
   - 独立连接仍共享 Agent 的上行带宽。Hub 根据同一注册等待中的文件块和该 Agent 近期实际下行流量，在会话请求中附带可选的 `foregroundBusy` 提示。Agent 同时按主连接和转发的发送量动态调节两条 Sessions 连接的合计速率。忙时缩小会话分页并分块让速，空闲后恢复。仅会话发送方等待，不在预览或转发路径上等待会话。该策略不保证固定的网络带宽份额。复测步骤见[共享链路压测](../scripts/session-wan/README.md)。
   - 会话历史来自 Agent 用户的原生 CLI 数据目录，独立于普通文件浏览的 roots。会话和附件由对应 provider 校验并只读访问。索引和设置保存在 Agent 的 `data_dir/session_manager/`。会话历史可能含有敏感对话，需按受信任的单用户入口部署。
 - **消息大小上限**：Hub 收 Agent 消息 24 MiB（`MAX_AGENT_WS_MESSAGE_SIZE`），

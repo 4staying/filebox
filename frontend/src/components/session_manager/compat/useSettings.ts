@@ -23,12 +23,12 @@ export function useSettingsQuery() {
 export function useSettings(_options?: { loadDirectories?: boolean; loadMetadata?: boolean }) {
   const queryClient = useQueryClient();
   const sessionsApi = useSessionsApi();
-  const autoSaveSettings = useCallback(async (updates: Partial<SessionSettingsShape>): Promise<boolean> => {
+  const autoSaveSettings = useCallback(async (updates: Partial<SessionSettingsShape>) => {
     const saved = await sessionsApi.updateSettings(updates);
     // A slower GET issued before this save must not roll back the toggle.
     queryClient.getOrCreate(SETTINGS_KEY).controller?.abort();
     queryClient.setQueryData(SETTINGS_KEY, saved);
-    return true;
+    return saved;
   }, [queryClient, sessionsApi]);
 
   return { autoSaveSettings };

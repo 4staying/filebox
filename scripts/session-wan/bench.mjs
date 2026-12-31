@@ -155,7 +155,7 @@ async function run() {
   const json = async (path, body) => (await request(path, body)).json();
   const registered = async () => (await json('/api/agents'))[0];
   const first = await waitFor(registered, 'Agent');
-  assert(first.registration_id && first.capabilities.session_manager);
+  assert(first.registration_id && (mode === 'off' || first.capabilities.session_manager));
   const base = '/api/agents/' + first.id;
   await json(base + '/roots', { name: 'files', path: root, enabled: true });
   const fwd = await json(base + '/forwards', { port: trusted, name: 'bench' });
@@ -230,6 +230,7 @@ async function run() {
   const probe = () => transfer('probe', forwarded + 'probe', small);
   const read = () => {
     let cursor = 0;
+    let snapshot;
     return async () => {
       const res = await transfer('sessions', endpoint, null, null, {
         type: 'read_session_transcript_page', providerId: 'dsh', sourcePath: item.sourcePath,
@@ -238,6 +239,8 @@ async function run() {
       if (res.type !== 'transcript_page' || res.page.total !== 640 || res.page.nextCursor <= cursor) {
         throw new Error('invalid transcript page');
       }
+      if (!cursor) snapshot = res.page.snapshot;
+      if (snapshot !== res.page.snapshot) throw new Error('transcript changed between pages');
       cursor = res.page.done ? 0 : res.page.nextCursor;
     };
   };

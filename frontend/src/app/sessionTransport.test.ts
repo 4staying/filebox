@@ -149,6 +149,24 @@ describe('Sessions network isolation', () => {
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
+  it('never splices two same-length transcript versions together', async () => {
+    const spy = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ type: 'transcript_page', page: {
+        snapshot: 'before', total: 2, nextCursor: 1, done: false,
+        chunks: [{ type: 'header', total: 2 }, { type: 'messages', start: 0, messages: [{}] }],
+      } }))
+      .mockResolvedValueOnce(jsonResponse({ type: 'transcript_page', page: {
+        snapshot: 'after', total: 2, nextCursor: 2, done: true,
+        chunks: [{ type: 'messages', start: 1, messages: [{}] }, { type: 'done' }],
+      } }));
+    vi.stubGlobal('fetch', spy);
+    const onChunk = vi.fn();
+    await expect(createFileboxSessionTransport('a').streamMessages!(
+      { providerId: 'codex', sourcePath: 'a' }, onChunk,
+    )).rejects.toThrow('changed or expired');
+    expect(onChunk).toHaveBeenCalledTimes(2);
+  });
+
   it('never overlaps slow status polls and aborts the active one on unmount', async () => {
     vi.useFakeTimers();
     let signal: AbortSignal | undefined;
@@ -175,9 +193,12 @@ it('retries a lost Sessions socket once for reads only, without replaying settin
     .mockResolvedValueOnce(jsonResponse({ type: 'sessions', sessions: [] }))
     .mockResolvedValueOnce(lost());
   vi.stubGlobal('fetch', spy);
-  const t = createFileboxSessionTransport('a');
+  const t = createFileboxSessionTransport('a', 'original-registration');
   await expect(t.send({ type: 'list_sessions' })).resolves.toMatchObject({ type: 'sessions' });
   await expect(t.send({ type: 'update_settings', settings: { sessionContentSearchEnabled: false } }))
     .rejects.toThrow('Disconnected');
   expect(spy).toHaveBeenCalledTimes(3);
+  for (const [, init] of spy.mock.calls) {
+    expect(new Headers(init.headers).get('X-Filebox-Registration')).toBe('original-registration');
+  }
 });

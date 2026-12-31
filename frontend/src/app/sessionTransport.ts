@@ -30,7 +30,7 @@ function abortError(): DOMException {
   return new DOMException('Request aborted', 'AbortError');
 }
 
-export function createFileboxSessionTransport(agentId: string): SessionManagerTransport {
+export function createFileboxSessionTransport(agentId: string, registrationId?: string): SessionManagerTransport {
   const endpoint = '/api/agents/' + encodeURIComponent(agentId) + '/session-manager';
 
   // HTTP/1.1 shares a small per-origin connection budget with file
@@ -109,7 +109,10 @@ export function createFileboxSessionTransport(agentId: string): SessionManagerTr
     try {
       response = await fetch(endpoint, withCsrf({
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        headers: {
+          'Content-Type': 'application/json', Accept: 'application/json',
+          ...(registrationId ? { 'X-Filebox-Registration': registrationId } : {}),
+        },
         body: JSON.stringify(req),
         signal: controller.signal,
       }));
@@ -168,6 +171,7 @@ export function createFileboxSessionTransport(agentId: string): SessionManagerTr
   ) => {
     let cursor = 0;
     let total: number | undefined;
+    let snapshot: string | undefined;
     for (;;) {
       if (signal?.aborted) throw abortError();
       const res = await send(
@@ -182,6 +186,10 @@ export function createFileboxSessionTransport(agentId: string): SessionManagerTr
       );
       if (res.type === 'transcript_page') {
         const page = res.page;
+        if (cursor === 0) snapshot = page.snapshot;
+        else if (page.snapshot !== snapshot) {
+          throw new Error('Transcript changed or expired during reading. Please reload.');
+        }
         total ??= page.total;
         let next = cursor;
         let header = cursor !== 0;

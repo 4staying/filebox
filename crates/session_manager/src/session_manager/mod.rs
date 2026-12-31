@@ -218,6 +218,10 @@ pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<Session
 
 /// 一次读取的结果：解析结果、是否命中缓存、耗时（含校验与指纹）
 pub struct LoadedTranscript {
+    // <FILEBOX_SPECIFIC_CODE>
+    // Pass the existing cache identity to Filebox's paged HTTP reader.
+    pub(crate) fingerprint: cache::Fingerprint,
+    // </FILEBOX_SPECIFIC_CODE>
     pub transcript: Arc<cache::Transcript>,
     pub cached: bool,
     pub parse_ms: u64,
@@ -235,6 +239,9 @@ pub fn load_transcript(provider_id: &str, source_path: &str) -> Result<LoadedTra
         load_messages(&source.provider_id, &source.load_path()).map(cache::Transcript::new)
     })?;
     Ok(LoadedTranscript {
+        // <FILEBOX_SPECIFIC_CODE>
+        fingerprint,
+        // </FILEBOX_SPECIFIC_CODE>
         transcript,
         cached,
         parse_ms: started.elapsed().as_millis() as u64,

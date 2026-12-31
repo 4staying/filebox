@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::{Arc, Mutex}, time::Duration};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Extension, Path, State, WebSocketUpgrade, ws::{Message, WebSocket}};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use filebox_protocol::message::HubMessage;
@@ -282,6 +282,7 @@ pub async fn session_manager_handler(
     State(state): State<AppState>,
     Extension(_session): Extension<AuthenticatedSession>,
     Path(agent_id): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<SessionManagerRequest>,
 ) -> Response {
     let timeout = match validate_request(&body) {
@@ -294,6 +295,15 @@ pub async fn session_manager_handler(
             return error_response(StatusCode::SERVICE_UNAVAILABLE, "backend_offline",
                 &format!("Agent {agent_id} not found or offline"), true);
         };
+        // The browser can still be waiting for the reconnect SSE when an
+        // old page, retry or queued setting change finally reaches the Hub.
+        // Bind the check and the pool lookup to the same registry read.
+        if let Some(expected) = headers.get("x-filebox-registration") {
+            if expected.as_bytes() != agent.registration_id.to_string().as_bytes() {
+                return error_response(StatusCode::CONFLICT, "registration_changed",
+                    "Agent reconnected. Refresh Sessions and retry.", true);
+            }
+        }
         if !agent.capabilities.session_manager {
             return error_response(StatusCode::NOT_IMPLEMENTED, "unsupported",
                 "This Agent does not support session browsing; update the Agent.", false);
@@ -445,6 +455,7 @@ mod tests {
             State(state),
             test_session(),
             Path(agent_id.to_string()),
+            HeaderMap::new(),
             Json(request),
         )
         .await
@@ -506,6 +517,25 @@ mod tests {
             server.abort();
         });
         (tx, handle)
+    }
+
+    #[tokio::test]
+    async fn stale_browser_turns_cannot_reach_the_replacement_registration() {
+        let state = AppState::new(&test_config(), true);
+        register_agent(&state, "a1", mpsc::channel(8).0, true).await;
+        let old = state.inner.read().await.agents.get("a1").unwrap().registration_id;
+        let (tx, mut rx) = mpsc::channel(8);
+        register_agent(&state, "a1", tx, true).await;
+        let mut headers = HeaderMap::new();
+        headers.insert("x-filebox-registration", old.to_string().parse().unwrap());
+        for request in [SessionManagerRequest::GetSettings, SessionManagerRequest::ClearSessionIndex] {
+            let response = session_manager_handler(State(state.clone()), test_session(),
+                Path("a1".into()), headers.clone(), Json(request)).await;
+            let (status, body) = body_json(response).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(body["error"], "registration_changed");
+        }
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]

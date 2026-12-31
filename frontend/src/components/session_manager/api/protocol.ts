@@ -20,6 +20,7 @@ export interface BlockContent {
 
 // <FILEBOX_SPECIFIC_CODE>
 export interface SessionTranscriptPage {
+  snapshot?: string;
   chunks: TranscriptChunk[];
   nextCursor: number;
   total: number;
@@ -29,6 +30,7 @@ export interface SessionTranscriptPage {
 
 export interface SessionManagerSettings {
   sessionContentSearchEnabled: boolean;
+  indexCleared?: boolean;
 }
 
 export interface SessionManagerSettingsUpdate {

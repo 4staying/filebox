@@ -121,6 +121,10 @@ pub enum SessionTranscriptChunk {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTranscriptPage {
+    /// Identifies a parsed transcript. A replacement can have the same
+    /// message count and offsets as the original.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
     pub chunks: Vec<SessionTranscriptChunk>,
     pub next_cursor: usize,
     pub total: usize,
@@ -139,6 +143,9 @@ pub enum PiSessionDiscovery {
 #[serde(rename_all = "camelCase")]
 pub struct SessionManagerSettings {
     pub session_content_search_enabled: bool,
+    /// Receipt for a disable operation. Older Agents require a separate clear.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub index_cleared: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

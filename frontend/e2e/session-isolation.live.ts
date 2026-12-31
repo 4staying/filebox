@@ -116,7 +116,9 @@ test('preview and web forwarding keep moving while Sessions sockets are paused',
     const lastPage = page.waitForResponse(async r => r.url().endsWith('/session-manager') &&
       r.request().postDataJSON().type === 'read_session_transcript_page' && (await r.json()).page?.done);
     await row.click();
-    expect((await lastPage).request().postDataJSON().cursor).toBeGreaterThan(0);
+    const lastRequest = (await lastPage).request();
+    expect(lastRequest.postDataJSON().cursor).toBeGreaterThan(0);
+    expect(lastRequest.headers()['x-filebox-registration']).toBe(initial.registration_id);
     const reader = sessions.getByRole('region', { name: 'Conversation content' });
     await expect(reader).toBeVisible();
     await expect.poll(() => sessionOpens).toBe(2);
@@ -153,12 +155,27 @@ test('preview and web forwarding keep moving while Sessions sockets are paused',
     lines.push(JSON.stringify({ type: 'user/message', time: 1700000001000,
       data: { content: [{ type: 'text', text: 'Fresh after restart' }] } }));
     await writeFile(resolve(dir, 'session.v1.jsonl'), lines.join('\n') + '\n');
+    let failList = true;
+    await page.route('**/session-manager', route => {
+      if (failList && route.request().postDataJSON().type === 'list_sessions') {
+        failList = false;
+        return route.fulfill({ status: 503, json: { error: 'agent_busy', message: 'Recovering list' } });
+      }
+      return route.continue();
+    });
     agent = startAgent({ hubAddress });
     await expect(page.getByTitle(/^isolated-test \(Online/)).toBeVisible({ timeout: 15000 });
     const current = await getAgent();
     expect(current.id).toBe(initial.id);
     expect(current.registration_id).not.toBe(initial.registration_id);
     expect(current.capabilities.port_forward).toBe(false);
+    const stale = await page.request.post(base + '/session-manager', {
+      headers: { ...headers, 'X-Filebox-Registration': initial.registration_id },
+      data: { type: 'get_settings' },
+    });
+    expect(stale.status()).toBe(409);
+    await expect(sessions.getByText('Recovering list')).toBeVisible();
+    await sessions.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(reader).toContainText('Fresh after restart', { timeout: 10000 });
     await page.getByTitle('Files', { exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Refreshed preview' })).toBeVisible();

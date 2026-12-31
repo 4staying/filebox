@@ -375,9 +375,12 @@ export function SessionManagerPage({
     mutationKey: CONTENT_SEARCH_TOGGLE_KEY,
     mutationFn: async (enabled: boolean) => {
       const updates = { sessionContentSearchEnabled: enabled };
-      // <FILEBOX_SPECIFIC_CODE> Publish only the persisted setting. </FILEBOX_SPECIFIC_CODE>
+      // <FILEBOX_SPECIFIC_CODE>
+      // Modern Agents clear locally in the same turn. Keep the original
+      // follow-up for Agents that do not yet return a cleanup receipt.
       const saved = await autoSaveSettings(updates);
-      if (saved && !enabled) await sessionsApi.clearContentIndex();
+      if (!enabled && !saved.indexCleared) await sessionsApi.clearContentIndex();
+      // </FILEBOX_SPECIFIC_CODE>
     },
     onError: (error) =>
       toast.error(
@@ -435,11 +438,15 @@ export function SessionManagerPage({
     : -1;
 
   // 阅读中的会话被删掉（或刷新后消失）就回到列表
+  // <FILEBOX_SPECIFIC_CODE>
   useEffect(() => {
-    if (readerKey && !isLoading && !readerSession) {
+    // A failed first list after reconnect says nothing about whether the
+    // selected session still exists. Let Retry restore the reader.
+    if (readerKey && isSuccess && !readerSession) {
       setReaderKey(null);
     }
-  }, [readerKey, readerSession, isLoading]);
+  }, [readerKey, readerSession, isSuccess]);
+  // </FILEBOX_SPECIFIC_CODE>
 
   // 从正文命中打开的会话：阅读页带上查询词，并跳到摘录所在的那条消息
   const readerHit = readerSession ? contentHitOf(readerSession) : undefined;

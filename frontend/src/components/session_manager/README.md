@@ -12,7 +12,12 @@
 - 上游 commit：**60e977cdca622636e9b0a7400de2b8a85625a070**
 - 本地目录：frontend/src/components/session_manager/。已完成 Hub/Agent WSS 与 HTTPS 接入，并通过 `frontend/src/app/SessionManagerView.tsx`（注入 `sessionTransport.ts`）在 `WorkspaceContent.tsx` 中以 `React.lazy` 按需挂载到侧栏 **Sessions** 视图（按 `capabilities.session_manager` 显示）；`App.tsx` 不直接引用本目录。
 
+## 重连与分页
+
+Filebox 宿主把请求绑定到当前 Agent 注册，包括队列中的操作和只读重试。重连后保留所选会话，列表成功加载后才判断该会话是否仍存在。分页时校验 `snapshot`、消息总数与游标。收到关闭正文搜索的 `indexCleared` 回执后，界面跳过上游单独的清理调用，兼容旧版本的回退路径仍保留。
+
 ## 文件映射
+
 | 上游来源（v4.0.67） | 本地位置 | 说明 |
 |---|---|---|
 | src/components/sessions/SessionManagerPage.tsx、SessionItem.tsx、SessionDialogs.tsx、utils.ts 及 reader/ 下其余文件 | 同名根目录与 reader/ 子目录 | 会话列表、搜索、按时间/项目分组、阅读器、弹窗与工具函数主体逻辑保留 |

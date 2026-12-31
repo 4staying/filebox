@@ -10,7 +10,7 @@ cargo build --release --locked --target-dir target/wan-lab/target --manifest-pat
 python3 scripts/session-wan/matrix.py target/wan-dist/release target/wan-mixed
 ```
 
-For before/after comparisons, supply separate directories of Hub and Agent binaries and a new output directory for each run. Both versions must support the Sessions API. Each JSON file contains one trial and all timing samples. The matrix runner prints a summary, fails on agent registration changes or request errors and refuses to overwrite an output directory. Use `--jobs 1` on busy machines. Chrome logs in before each run. Timed traffic comes from a local HTTP client, so timings exclude browser rendering.
+For before/after comparisons, supply separate directories of Hub and Agent binaries and a new output directory for each run. Use `--modes off` for a baseline that predates the Sessions API. Each JSON file contains one trial and all timing samples. The matrix runner prints a summary, fails on agent registration changes or request errors and refuses to overwrite an output directory. Use `--jobs 1` on busy machines. Chrome logs in before each run. Timed traffic comes from a local HTTP client, so timings exclude browser rendering.
 
 ```sh
 python3 scripts/session-wan/matrix.py target/wan-dist/release target/wan-files --load file --profiles narrow lossy --modes off heavy --seconds 55
