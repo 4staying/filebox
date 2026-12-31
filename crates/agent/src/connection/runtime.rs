@@ -18,6 +18,12 @@ pub(super) struct AgentRuntime {
     pub(super) dir_list_workers: Arc<Semaphore>,
     pub(super) search_inflight: Arc<AtomicUsize>,
     pub(super) search_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    // <FILEBOX_SPECIFIC_CODE>
+    pub(super) session_mgr_service: session_manager::SessionManagerService,
+    pub(super) session_mgr_workers: Arc<Semaphore>,
+    pub(super) session_mgr_search_ids: Arc<Mutex<HashMap<String, String>>>,
+    pub(super) session_mgr_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    // </FILEBOX_SPECIFIC_CODE>
     pub(super) upload_workers: Arc<Semaphore>,
 }
 
@@ -82,6 +88,12 @@ impl AgentRuntime {
         let search_inflight = Arc::new(AtomicUsize::new(0));
         let search_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        // <FILEBOX_SPECIFIC_CODE>
+        let session_mgr_service = session_manager::SessionManagerService::with_data_dir(config.data_dir.clone());
+        let session_mgr_workers = Arc::new(Semaphore::new(6));
+        let session_mgr_search_ids = Arc::new(Mutex::new(HashMap::new()));
+        let session_mgr_flags = Arc::new(Mutex::new(HashMap::new()));
+        // </FILEBOX_SPECIFIC_CODE>
 
         Self {
             resource_mgr, stable_agent_id, stats_cache, dir_cache, content_cache,
@@ -90,6 +102,9 @@ impl AgentRuntime {
             wiring_workers: Arc::new(Semaphore::new(1)),
             office_runtime, temp_store, fs_workers, dir_list_workers, search_inflight,
             search_cancels,
+            // <FILEBOX_SPECIFIC_CODE>
+            session_mgr_service, session_mgr_workers, session_mgr_search_ids, session_mgr_flags,
+            // </FILEBOX_SPECIFIC_CODE>
             upload_workers: Arc::new(Semaphore::new(4)),
         }
     }
@@ -109,6 +124,12 @@ impl AgentRuntime {
             office_runtime: None, temp_store: None,
             fs_workers: Arc::new(Semaphore::new(1)), dir_list_workers: Arc::new(Semaphore::new(1)),
             search_inflight: Arc::new(AtomicUsize::new(0)), search_cancels: Arc::new(Mutex::new(HashMap::new())),
+            // <FILEBOX_SPECIFIC_CODE>
+            session_mgr_service: session_manager::SessionManagerService::new(),
+            session_mgr_workers: Arc::new(Semaphore::new(4)),
+            session_mgr_search_ids: Arc::new(Mutex::new(HashMap::new())),
+            session_mgr_flags: Arc::new(Mutex::new(HashMap::new())),
+            // </FILEBOX_SPECIFIC_CODE>
             upload_workers: Arc::new(Semaphore::new(4)),
         }
     }

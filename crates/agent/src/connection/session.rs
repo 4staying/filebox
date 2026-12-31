@@ -4,6 +4,7 @@ use super::*;
 #[path = "filesystem.rs"] mod filesystem;
 #[path = "control.rs"] mod control;
 #[path = "search.rs"] mod search;
+#[path = "session_manager.rs"] mod session_manager;
 #[path = "office.rs"] mod office;
 #[path = "uploads.rs"] mod uploads;
 
@@ -34,6 +35,10 @@ pub(super) struct ConnectionSession<'a> {
     wiring_tx: mpsc::Sender<(resources::WiringRequest, crate::switchboard::WiringChange)>,
     wiring_rx: mpsc::Receiver<(resources::WiringRequest, crate::switchboard::WiringChange)>,
     search_tx: mpsc::Sender<AgentMessage>,
+    // <FILEBOX_SPECIFIC_CODE>
+    session_mgr_tx: mpsc::Sender<AgentMessage>,
+    session_mgr_admission: Arc<Semaphore>,
+    // </FILEBOX_SPECIFIC_CODE>
     office_tx: mpsc::Sender<AgentMessage>,
     stats_tx: mpsc::Sender<AgentMessage>,
     fs_tx: mpsc::Sender<Message>,
@@ -56,6 +61,10 @@ impl<'a> ConnectionSession<'a> {
         W: SinkExt<Message> + Unpin + Send + 'static,
     {
         let (search_tx, search_rx) = mpsc::channel(32);
+        // <FILEBOX_SPECIFIC_CODE>
+        // Bounded queue (8 reserved slots max) so large session replies cannot pile up in RAM.
+        let (session_mgr_tx, session_mgr_rx) = mpsc::channel(8);
+        // </FILEBOX_SPECIFIC_CODE>
         let (office_tx, office_rx) = mpsc::channel(32);
         let (stats_tx, stats_rx) = mpsc::channel(8);
         let (fs_tx, fs_rx) = mpsc::channel(128);
@@ -67,13 +76,17 @@ impl<'a> ConnectionSession<'a> {
             write,
             control_rx,
             vec![fs_rx],
-            vec![search_rx, office_rx, stats_rx, dir_rx, temp_rx],
+            vec![search_rx, office_rx, stats_rx, dir_rx, temp_rx, session_mgr_rx],
         )));
         let allowed_forward_ports = Arc::new(std::sync::RwLock::new(
             runtime.resource_mgr.config.forwards.iter().map(|f| f.port).collect(),
         ));
         Self {
             runtime, assigned_agent_id, writer, control_tx, search_tx, office_tx,
+            // <FILEBOX_SPECIFIC_CODE>
+            session_mgr_tx,
+            session_mgr_admission: Arc::new(Semaphore::new(8)),
+            // </FILEBOX_SPECIFIC_CODE>
             wiring_tx, wiring_rx,
             stats_tx, fs_tx, temp_tx, dir_tx,
             fs_admission: Arc::new(Semaphore::new(FS_MAX_INFLIGHT)),
@@ -255,6 +268,9 @@ impl<'a> ConnectionSession<'a> {
             HubMessage::ResourcesSetDesired { .. } | HubMessage::CollectionsSetDesired { .. } => self.handle_resources(message),
             HubMessage::FsListRequest { .. } | HubMessage::FsStatRequest { .. } | HubMessage::FileReadRequest { .. } => self.handle_filesystem(message),
             HubMessage::WorkspaceSearchRequest { .. } => self.handle_search(message),
+            // <FILEBOX_SPECIFIC_CODE>
+            HubMessage::SessionManagerRequest { .. } => self.handle_session_manager(message),
+            // </FILEBOX_SPECIFIC_CODE>
             HubMessage::OfficeConvertRequest { .. } => self.handle_office(message),
             HubMessage::TempUploadBegin { .. } | HubMessage::TempUploadChunk { .. } | HubMessage::TempCleanupRequest { .. } => self.handle_uploads(message),
             HubMessage::Ping | HubMessage::Cancel { .. } | HubMessage::SysStatsRequest { .. } | HubMessage::Error { .. } => self.handle_control(message),
@@ -273,6 +289,14 @@ impl<'a> ConnectionSession<'a> {
         if let Ok(map) = self.runtime.search_cancels.lock() {
             for flag in map.values() { flag.store(true, Ordering::Relaxed); }
         }
+        // <FILEBOX_SPECIFIC_CODE>
+        if let Ok(map) = self.runtime.session_mgr_flags.lock() {
+            for flag in map.values() { flag.store(true, Ordering::Relaxed); }
+        }
+        if let Ok(map) = self.runtime.session_mgr_search_ids.lock() {
+            for sid in map.values() { self.runtime.session_mgr_service.cancel_session_content_search(sid); }
+        }
+        // </FILEBOX_SPECIFIC_CODE>
         if let Some(runtime) = &self.runtime.office_runtime { runtime.cancel_all(); }
         self.temp_writers.clear();
         self.tasks.abort_all();

@@ -54,6 +54,29 @@ input:focus {
   outline-offset: -1px;
 }
 
+/* Session Manager port: the ported UI was written against Tailwind's preflight, which
+   resets plain <button> elements to transparent, borderless controls with inherited
+   typography. This host app has no such reset, so the full-row open overlay kept the
+   browser's opaque ButtonFace background/border and covered the session titles (and
+   group header buttons showed UA chrome). Scope the reset to the mounted session
+   manager host only so it cannot affect the rest of the app. */
+[data-session-manager-host] button {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  background-image: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+[data-session-manager-host] input,
+[data-session-manager-host] textarea {
+  color: inherit;
+  font: inherit;
+}
+
 button, a {
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;

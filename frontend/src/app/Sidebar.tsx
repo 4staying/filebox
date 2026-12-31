@@ -8,7 +8,7 @@ import {
 import { c } from '../theme';
 import { SIDEBAR_W_COLLAPSED, SIDEBAR_W_EXPANDED, SIDEBAR_WIDTH_MS, styles } from './sidebarStyles';
 import type { PanelControls, WorkspaceLocation } from './navigation';
-import { supportsTransfer, workspaceItems } from './views';
+import { supportsSessionManager, supportsTransfer, workspaceItems } from './views';
 
 interface Props {
   isMobile: boolean;
@@ -72,7 +72,9 @@ export function Sidebar({
     }
   }
 
-  const navItems = workspaceItems.filter(item => item.id !== 'transfer' || supportsTransfer(selectedAgent));
+  const navItems = workspaceItems.filter(item =>
+    (item.id !== 'transfer' || supportsTransfer(selectedAgent))
+    && (item.id !== 'sessions' || supportsSessionManager(selectedAgent)));
   const hasPins = selectedAgent?.roots.some(root => root.enabled && root.pinned_folders.length > 0);
   const sectionStyle = collapsed
     ? styles.sidebarSectionCollapsed

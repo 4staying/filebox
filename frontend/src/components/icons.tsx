@@ -366,3 +366,14 @@ export function IconOpenExternal({ style }: SvgProps) {
     </Svg>
   );
 }
+
+/** Session history (clock with rewind arrow) — 16×16 stroke icon. */
+export function IconHistory({ style }: { style?: React.CSSProperties }) {
+  return (
+    <Svg style={style}>
+      <path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9L2.5 5.6" />
+      <path d="M2.5 2.5v3.1h3.1" />
+      <path d="M8 5.2V8l2.2 1.3" />
+    </Svg>
+  );
+}

@@ -88,3 +88,27 @@ Re-read `crates/agent/src/connection/` and `crates/hub/src/{ws/,agent_registry.r
   - Hub: `FILEBOX_DEV_MODE=1 FILEBOX_FRONTEND_DIR="$(pwd)/frontend/dist" ./target/debug/hub`
   - Agent: `FILEBOX_AGENT_HUB=ws://127.0.0.1:3000 FILEBOX_AGENT_TOKEN=dev-token FILEBOX_ALLOW_INSECURE_HUB=1 FILEBOX_AGENT_DATA_DIR=/tmp/fb-agent ./target/debug/agent`
 - **Behind nginx**: proxy to `127.0.0.1:3000`, enable WebSocket `Upgrade`/`Connection`, disable `proxy_buffering`/`proxy_cache` (SSE), forward `X-Forwarded-For` and `X-Forwarded-Proto`.
+
+
+
+## Session Manager Extraction & Upstream Sync
+
+- **Source Commit Field (canonical pinned commit; update on every sync)**: commit = **60e977cdca622636e9b0a7400de2b8a85625a070**, version = **4.0.67**.
+- **Pinned upstream**: https://github.com/farion1231/cc-switch (branch main), version **4.0.67**, commit **60e977cdca622636e9b0a7400de2b8a85625a070**.
+- **Locations**:
+  - Backend: crates/session_manager ([lib] name = session_manager, package filebox-session-manager); custom wire DTOs in crates/protocol/src/session_manager.rs. Port notes and file map: crates/session_manager/README.md.
+  - Frontend: frontend/src/components/session_manager (mounted lazily via React.lazy in frontend/src/app/WorkspaceContent.tsx behind the capability-gated sidebar Sessions view and frontend/src/app/SessionManagerView.tsx; never imported directly by App.tsx). Port notes and file map: frontend/src/components/session_manager/README.md.
+- **Local AGENTS.md files (read before editing or syncing)**: [crates/session_manager/AGENTS.md](crates/session_manager/AGENTS.md) and [frontend/src/components/session_manager/AGENTS.md](frontend/src/components/session_manager/AGENTS.md) hold the directory-specific design rationale and user-authorized exceptions (including keeping upstream middot separators in the ported UI). Sync updates must update the Source baseline lines of these two local AGENTS.md files as well.
+- **Provenance headers**: every file in those two module trees starts with a header noting cc-switch version 4.0.67 (or current synced version) and the full commit hash. Keep and update this header on sync.
+- **<FILEBOX_SPECIFIC_CODE> markers**: filebox modifications, replacements, and deletions are enclosed in paired markers containing <FILEBOX_SPECIFIC_CODE> (// comments, /* */ inline comments, or JSX comment braces). Deletion markers state exactly what upstream code was removed. Unmarked code corresponds to upstream source for diffing.
+- **Sync invariants (never regress during sync)**:
+  - Storage is filebox storage only: never reintroduce ~/.cc-switch, cc-switch settings.json, CC_SWITCH_* env overrides, or cc-switch.* localStorage. Module storage lives under filebox Agent data_dir/session_manager/ (FILEBOX_AGENT_DATA_DIR or dirs::data_local_dir()/filebox, matching crates/agent/src/config.rs); browser keys use filebox.*. Native AI CLI history dirs (~/.claude, ~/.codex, ~/.dsh, etc.) are read-only data sources only.
+  - No Tauri: no tauri::, #[tauri::command], @tauri-apps/*, Channel, or invoke. Use custom filebox_protocol::session_manager DTOs, SessionManagerService (Rust), and SessionManagerTransport (frontend).
+  - Read-only Agent safety: never re-enable session file deletion or launching a session in an external terminal/app. Public delete entry points and write hooks stay disabled.
+  - English UI strings only: no zh.json or Chinese defaultValue literals. Chinese code comments may remain. Per explicit user decision, keep upstream middot (·) separators inside this ported UI unchanged to avoid sync noise.
+  - Frontend dependency trimming: never add Tailwind, Radix UI (@radix-ui/*), TanStack Query/Virtual (@tanstack/*), lucide-react, react-i18next, @codemirror/lang-markdown, or @tauri-apps/* to frontend/package.json or imports. Use inline styles from theme.ts, local ui/ primitives, local queryRuntime.ts / virtualizer.ts, local SVG icons.tsx, local i18n.ts, and existing react-markdown. Module is integrated only through React.lazy in WorkspaceContent.tsx (plus scoped [data-session-manager-host] button reset in frontend/src/index.css and session_manager exposure in Hub AgentCapabilitiesInfo) so Vite splits it into an on-demand chunk and keeps it out of App.tsx and the main bundle.
+- **Sync workflow and commit update rule**:
+  1. Diff upstream between the commit in Source Commit Field above and the new target commit, path by path (compare against _reference or upstream at those two revisions).
+  2. Merge upstream changes outside <FILEBOX_SPECIFIC_CODE> markers; keep filebox replacements inside markers. For deletion markers, review upstream edits to the deleted item and decide whether the surviving replacement needs updating.
+  3. **After every sync, update commit and version everywhere in the same change**: update (a) Source Commit Field above, (b) the top header of every file in crates/session_manager and frontend/src/components/session_manager, and (c) both README.md files (line 1 HTML comment and Source/版本 section).
+  4. Verify: cargo check -p filebox-session-manager, cargo test -p filebox-session-manager, and in frontend/ run npx tsc --noEmit -p tsconfig.app.json, targeted vitest, and npm run build.

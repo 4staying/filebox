@@ -471,6 +471,7 @@ export interface AgentCapabilities {
   pinned_folders: boolean;
   collections: boolean;
   temp_upload: boolean;
+  session_manager?: boolean;
 }
 
 export interface AgentInfo {

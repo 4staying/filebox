@@ -173,6 +173,9 @@ pub struct Capabilities {
     /// forwarding. Defaults to `false` for rolling upgrades.
     #[serde(default)]
     pub tunnel_mux: bool,
+    /// Read-only session history browsing support. Defaults to false for rolling upgrades.
+    #[serde(default)]
+    pub session_manager: bool,
 }
 
 impl Default for Capabilities {
@@ -199,6 +202,7 @@ impl Default for Capabilities {
             temp_upload: false,
             binary_file_chunks: false,
             tunnel_mux: false,
+            session_manager: false,
         }
     }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useUploadQueue } from '../hooks/useUploadQueue';
 import type { AgentInfo } from '../api/client';
 import { AgentSettings } from '../components/AgentSettings';
@@ -18,6 +18,12 @@ import { Transfer } from './Transfer';
 import { usePreviewKeys } from './usePreviewKeys';
 import type { FolderNavigation, PanelControls, WorkspaceLocation, WorkspacePreview } from './navigation';
 import { supportsPreview, type View } from './views';
+// <FILEBOX_SPECIFIC_CODE>
+// Lazy chunk: Session Manager code loads only when the user opens the Sessions view.
+const LazySessionManagerView = lazy(() =>
+  import('./SessionManagerView').then((m) => ({ default: m.SessionManagerView })),
+);
+// </FILEBOX_SPECIFIC_CODE>
 
 interface Props {
   agents: AgentInfo[];
@@ -51,6 +57,14 @@ export function WorkspaceContent({
   const hasWorkspace = previewTabs.panes.length > 0 && !!agent && previewTabs.agentId === agent.id;
   const workspaceOpen = hasWorkspace && previewTabs.visible;
   const { onEntriesChange, onCollectionBrowse } = usePreviewKeys(view, previewTabs, pickerOpen, search.open, search.close);
+  // <FILEBOX_SPECIFIC_CODE>
+  // Lazy-mount Sessions on first open for an Agent; park off-flow afterwards to preserve list/reader state.
+  const [sessionsMountedFor, setSessionsMountedFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (view === 'sessions' && agent) setSessionsMountedFor(agent.id);
+  }, [view, agent?.id]);
+  // </FILEBOX_SPECIFIC_CODE>
+
   const [splitRatio, setSplitRatio] = useState<number>(() => {
     try {
       const stored = localStorage.getItem('filebox.splitRatio');
@@ -211,6 +225,10 @@ export function WorkspaceContent({
         return <AgentSettings key={agent.id} agent={agent} onRefresh={onRefresh} />;
       case 'stats':
         return <SystemStats agentId={agent.id} />;
+      // <FILEBOX_SPECIFIC_CODE>
+      case 'sessions':
+        return null;
+      // </FILEBOX_SPECIFIC_CODE>
       default:
         return view satisfies never;
     }
@@ -328,6 +346,20 @@ export function WorkspaceContent({
           {secondary}
         </div>
       )}
+      {/* <FILEBOX_SPECIFIC_CODE> */}
+      {agent && sessionsMountedFor === agent.id && (
+        <div
+          data-sessions-state={view === 'sessions' ? 'visible' : 'parked'}
+          style={view === 'sessions' ? styles.sessionVisible : styles.sessionHidden}
+          inert={view !== 'sessions' || undefined}
+          aria-hidden={view !== 'sessions' || undefined}
+        >
+          <Suspense fallback={<div style={{ padding: 16, fontSize: 12, color: c.textSecondary }}>Loading sessions…</div>}>
+            <LazySessionManagerView key={agent.id} agent={agent} />
+          </Suspense>
+        </div>
+      )}
+      {/* </FILEBOX_SPECIFIC_CODE> */}
     </div>
   );
 }
@@ -376,4 +408,16 @@ const styles = {
     flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden',
     display: 'flex', flexDirection: 'column',
   },
+  // <FILEBOX_SPECIFIC_CODE>
+  sessionVisible: {
+    position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 2,
+    display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, overflow: 'hidden',
+    background: c.bg,
+  },
+  sessionHidden: {
+    position: 'absolute', top: 0, left: -10000, width: '100%', height: '100%',
+    opacity: 0, pointerEvents: 'none', display: 'flex', flexDirection: 'column', overflow: 'hidden',
+    contain: 'strict',
+  },
+  // </FILEBOX_SPECIFIC_CODE>
 } satisfies Record<string, React.CSSProperties>;

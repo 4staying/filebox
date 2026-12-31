@@ -9,3 +9,6 @@ pub mod forwards;
 pub mod switchboard;
 pub mod tunnel;
 pub mod tunnel_mux;
+// <FILEBOX_SPECIFIC_CODE>
+pub mod session_manager;
+// </FILEBOX_SPECIFIC_CODE>

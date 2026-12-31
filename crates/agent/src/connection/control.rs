@@ -4,6 +4,11 @@ impl ConnectionSession<'_> {
     pub(super) fn handle_control(&mut self, message: HubMessage) -> Result<(), DisconnectReason> {
         let stats_cache = &self.runtime.stats_cache;
         let search_cancels = &self.runtime.search_cancels;
+        // <FILEBOX_SPECIFIC_CODE>
+        let session_mgr_flags = &self.runtime.session_mgr_flags;
+        let session_mgr_search_ids = &self.runtime.session_mgr_search_ids;
+        let session_mgr_service = &self.runtime.session_mgr_service;
+        // </FILEBOX_SPECIFIC_CODE>
         let office_runtime = self.runtime.office_runtime.as_ref();
         let stats_tx = &self.stats_tx;
         let control_tx = &self.control_tx;
@@ -31,6 +36,15 @@ impl ConnectionSession<'_> {
                 if let Some(rt) = office_runtime {
                     rt.request_cancel(&req_id);
                 }
+                // <FILEBOX_SPECIFIC_CODE>
+                if let Ok(map) = session_mgr_flags.lock() {
+                    if let Some(flag) = map.get(&req_id) { flag.store(true, Ordering::Relaxed); }
+                }
+                if let Ok(map) = session_mgr_search_ids.lock() {
+                    if let Some(sid) = map.get(&req_id) { session_mgr_service.cancel_session_content_search(sid); }
+                }
+                session_mgr_service.cancel_session_content_search(&req_id);
+                // </FILEBOX_SPECIFIC_CODE>
                 // Dropping the bounded queue sets cancellation; its worker
                 // cleans staging off the receive loop, even with slow storage.
                 temp_writers.remove(&req_id);

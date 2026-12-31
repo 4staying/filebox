@@ -20,6 +20,9 @@ mod ipynb_preview;
 mod preview_doc;
 mod routes;
 mod search_proxy;
+// <FILEBOX_SPECIFIC_CODE>
+mod session_proxy;
+// </FILEBOX_SPECIFIC_CODE>
 mod state;
 mod temp_proxy;
 mod ws;

@@ -170,6 +170,14 @@ pub enum AgentMessage {
         freed_bytes: u64,
         error: Option<String>,
     },
+    /// Read-only session manager response from the Agent.
+    SessionManagerResponse {
+        req_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        response: Option<crate::session_manager::SessionManagerResponse>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
 }
 
 mod base64_bytes {
@@ -361,6 +369,11 @@ pub enum HubMessage {
     /// survives). One-click cleanup for the scratch space.
     TempCleanupRequest {
         req_id: String,
+    },
+    /// Session-manager operation executed locally on the Agent (read-only browsing).
+    SessionManagerRequest {
+        req_id: String,
+        request: crate::session_manager::SessionManagerRequest,
     },
 }
 

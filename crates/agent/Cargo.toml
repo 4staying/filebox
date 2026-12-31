@@ -10,6 +10,10 @@ path = "src/main.rs"
 
 [dependencies]
 filebox-protocol = { workspace = true }
+# <FILEBOX_SPECIFIC_CODE>
+filebox-session-manager = { path = "../session_manager" }
+base64 = { workspace = true }
+# </FILEBOX_SPECIFIC_CODE>
 mimalloc = { workspace = true }
 tokio = { workspace = true }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }

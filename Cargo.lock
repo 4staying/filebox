@@ -593,9 +593,11 @@ dependencies = [
 name = "filebox-agent"
 version = "3.9.7"
 dependencies = [
+ "base64",
  "chrono",
  "dirs",
  "filebox-protocol",
+ "filebox-session-manager",
  "filebox-updater",
  "futures-util",
  "hex",
@@ -670,6 +672,30 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "uuid",
+ "zstd 0.13.4",
+]
+
+[[package]]
+name = "filebox-session-manager"
+version = "3.9.7"
+dependencies = [
+ "base64",
+ "chrono",
+ "dirs",
+ "filebox-protocol",
+ "libc",
+ "log",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "toml",
+ "toml_edit",
+ "url",
  "uuid",
  "zstd 0.13.4",
 ]

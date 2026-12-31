@@ -118,7 +118,11 @@ pub(super) async fn dispatch(context: &AgentContext, text: &str) {
         | AgentMessage::SysStatsResponse { .. }
         | AgentMessage::SwitchboardResponse { .. }
         | AgentMessage::WorkspaceSearchResponse { .. }
-        | AgentMessage::OfficeConvertResponse { .. } => deliver_response(context, value).await,
+        | AgentMessage::OfficeConvertResponse { .. }
+        // <FILEBOX_SPECIFIC_CODE>
+        | AgentMessage::SessionManagerResponse { .. }
+        // </FILEBOX_SPECIFIC_CODE>
+        => deliver_response(context, value).await,
         AgentMessage::TempUploadResponse { req_id, error, .. } => {
             deliver_temp(context, &req_id, value, false, error.is_none()).await;
         }

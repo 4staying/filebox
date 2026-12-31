@@ -159,6 +159,7 @@ impl AgentConnection {
                 office_max_pdf_bytes: self.capabilities.office_max_pdf_bytes,
                 office_timeout_secs: self.capabilities.office_timeout_secs,
                 temp_upload: self.capabilities.temp_upload,
+                session_manager: self.capabilities.session_manager,
             },
         }
     }
@@ -206,6 +207,8 @@ pub struct AgentCapabilitiesInfo {
     pub pinned_folders: bool,
     pub collections: bool,
     pub temp_upload: bool,
+    #[serde(default)]
+    pub session_manager: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

@@ -51,3 +51,6 @@ SECURITY_REVIEW_ADDITIONAL_LOCAL.md
 website/node_modules/
 website/docs/.vitepress/dist/
 website/docs/.vitepress/cache/
+
+# Local reference repositories
+/_reference/

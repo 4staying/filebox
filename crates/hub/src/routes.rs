@@ -70,6 +70,12 @@ pub fn create_router(state: AppState) -> Router {
             "/api/agents/{agent_id}/workspace-search",
             post(crate::search_proxy::workspace_search_handler),
         )
+        // <FILEBOX_SPECIFIC_CODE>
+        .route(
+            "/api/agents/{agent_id}/session-manager",
+            post(crate::session_proxy::session_manager_handler),
+        )
+        // </FILEBOX_SPECIFIC_CODE>
         .route(
             "/api/agents/{agent_id}/office-convert",
             post(crate::office_proxy::office_convert_handler),
