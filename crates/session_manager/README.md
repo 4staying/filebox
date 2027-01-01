@@ -38,6 +38,7 @@
 - 为减少外部依赖（并避免工作区外下载），copilot.rs 的 workspace.yaml 读取改为扁平字符串解析，去掉了 serde_yaml。
 - Agent 端入口为 `crates/agent/src/connection/session_manager.rs`，Hub 端入口为 `crates/hub/src/session_proxy.rs`。浏览器只访问带鉴权和 CSRF 校验的 `POST /api/agents/{agent_id}/session-manager`。Agent 在本机扫描和解析，Hub 按块转发，正文通过 `read_session_transcript_page` 分页。
 - Sessions 使用独立的出站 WebSocket。主连接只交换一次性票据和建连失败通知，文件读取队列、端口转发隧道、主连接的取消机制都不参与会话内容传输。每次 Agent 注册最多有两个并行会话请求，Agent 同时最多执行两个请求工作任务，其中列表扫描最多一个。已进入原生阻塞调用的任务在实际返回前仍占用名额。
+- 两条 Sessions 连接仍共享物理链路。文件读取或端口转发繁忙时，Agent 按近期前台发送速率的约 1/32 调节会话发送速度，两条连接共用 8 KiB/s 的速率下限。消息分页目标从空闲时的 256 KiB 降至 32 KiB，单条大消息和页首元数据可超过目标。该策略只让会话发送端等待，无法保证链路满载时的前台延迟。
 - Hub 和 Agent 的能力字段 `session_manager_data` 表示双方使用独立连接，浏览器看到的字段仍为 `session_manager`。滚动升级时，两端都更新后才开放 Sessions。网络要求和故障处理见 [Hub 与 Agent 安全模型](../../docs/hub-agent-security-model.md)。
 - 分页响应的 `snapshot` 沿用上游缓存的源修改时间和长度。浏览器在版本变化时要求重新加载，避免混合不同版本的消息。该标识与缓存一样无法区分时间和长度均不变的改写。序列化消息总量超过上游缓存容量 96 MiB 时，阅读器会提示直接查看源文件，避免逐页重复解析全文。此限制只作用于会话分页。
 - Agent 先保存关闭正文搜索的设置，再在同一个阻塞任务中清理 Filebox 索引。成功后以 `indexCleared` 确认清理，客户端断线不影响已开始的清理。写入和清理是两个磁盘操作，清理失败会报告错误。

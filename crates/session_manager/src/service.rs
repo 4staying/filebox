@@ -27,6 +27,10 @@ use crate::session_manager::model::{ContentRef, ImageRef};
 use crate::session_manager::providers::pi::PiSessionDiscovery;
 use crate::session_manager::{self, content, search};
 
+/// The Agent uses this same target while file reads or forwarding are busy.
+/// An individual message can exceed the target to keep the cursor moving.
+pub const MIN_TRANSCRIPT_PAGE_BYTES: usize = 32 * 1024;
+
 #[derive(Debug, Clone, Default)]
 pub struct SessionManagerService;
 
@@ -239,7 +243,7 @@ impl SessionManagerService {
     }
 
     /// Bounded page of transcript chunks for progressive HTTP/WSS reading.
-    /// Each page targets ~1 MiB (clamped 64 KiB..=1.5 MiB) and at least one message always
+    /// Each page defaults to ~1 MiB (clamped 32 KiB..=1.5 MiB) and at least one message always
     /// advances the cursor so a single large message never causes an infinite loop.
     pub fn get_session_transcript_page(
         &self,
@@ -362,7 +366,7 @@ fn build_transcript_page(
     }
     let total = transcript.messages.len();
     let start = cursor.min(total);
-    let budget = max_bytes.clamp(64 * 1024, 1536 * 1024);
+    let budget = max_bytes.clamp(MIN_TRANSCRIPT_PAGE_BYTES, 1536 * 1024);
     let mut chunks = Vec::new();
     if start == 0 {
         let turns = serde_json::to_value(&transcript.turns).map_err(|e| e.to_string())?;
@@ -436,6 +440,20 @@ mod page_tests {
         let page2 = build_transcript_page(&t, tiny_budget_page1.next_cursor, 64 * 1024, true, 1, None).unwrap();
         assert!(page2.next_cursor > tiny_budget_page1.next_cursor || page2.done);
         assert!(!page2.chunks.iter().any(|c| matches!(c, SessionTranscriptChunk::Header { .. })));
+    }
+
+    #[test]
+    fn busy_pages_respect_the_agent_budget_for_multiple_messages() {
+        let t = synthetic(400);
+        // Skip the oversized message. A page must stop before exceeding
+        // the busy-link budget when it can already advance the cursor.
+        let start = 2;
+        let budget = 32 * 1024;
+        let page = build_transcript_page(&t, start, budget, true, 0, None).unwrap();
+        assert!(page.next_cursor > start && page.next_cursor < t.messages.len());
+        let bytes: usize = t.message_bytes[start..page.next_cursor].iter().sum();
+        assert!(bytes <= budget);
+        assert!(bytes + t.message_bytes[page.next_cursor] > budget);
     }
 
     #[test]

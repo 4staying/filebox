@@ -17,7 +17,8 @@ pub(crate) struct SessionBandwidth {
 }
 
 impl SessionBandwidth {
-    pub(super) const MIN_RATE: u64 = 16 * 1024;
+    // Shared across both readers, including when only the Hub sees congestion.
+    pub(super) const MIN_RATE: u64 = 8 * 1024;
 
     pub(crate) fn new() -> Self {
         let start = Instant::now();
@@ -75,10 +76,11 @@ mod tests {
         meter.foreground(64 * 1024);
         let start = Instant::now();
         let rate = meter.rate().unwrap();
+        assert_eq!(rate, 8 * 1024);
         meter.pace(4096, rate).await;
         // Independent sockets draw from a single limit.
         tokio::join!(meter.pace(4096, rate), meter.pace(4096, rate));
-        assert_eq!(start.elapsed(), Duration::from_millis(500));
+        assert_eq!(start.elapsed(), Duration::from_secs(1));
         meter.foreground(4 * 1024 * 1024);
         assert!(meter.rate().unwrap() >= 64 * 1024);
         tokio::time::advance(Duration::from_secs(3)).await;

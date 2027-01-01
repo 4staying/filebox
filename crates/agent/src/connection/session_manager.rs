@@ -17,7 +17,7 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 // A request can outlive the idle period in which it started. Keep the
 // two readers from filling a slow uplink with MiBs before the next hint.
 fn page_budget(requested: Option<usize>, busy: bool) -> usize {
-    let limit = if busy { 64 * 1024 } else { 256 * 1024 };
+    let limit = if busy { sm_crate::service::MIN_TRANSCRIPT_PAGE_BYTES } else { 256 * 1024 };
     requested.unwrap_or(limit).min(limit)
 }
 
@@ -260,7 +260,7 @@ fn run_request(
 #[test]
 fn transcript_pages_limit_in_flight_bursts_and_respect_lower_budgets() {
     assert_eq!(page_budget(None, false), 256 * 1024);
-    assert_eq!(page_budget(Some(1024 * 1024), true), 64 * 1024);
+    assert_eq!(page_budget(Some(1024 * 1024), true), 32 * 1024);
     assert_eq!(page_budget(Some(128 * 1024), false), 128 * 1024);
 }
 // </FILEBOX_SPECIFIC_CODE>
