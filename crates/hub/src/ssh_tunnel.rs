@@ -61,14 +61,15 @@ struct ResolvedSshHost {
 }
 
 impl SshSupervisor {
-    /// Start isolated reverse-tunnel supervisors for every valid host entry in
-    /// `hosts` that is explicitly defined in `~/.ssh/config`.
+    /// Start isolated reverse-tunnel supervisors for every syntactically valid
+    /// host entry in `hosts`.
     ///
-    /// Invalid or missing hosts are logged and skipped individually so one bad
-    /// entry or unreachable machine never blocks Hub startup, other SSH hosts,
-    /// or direct Agent connections.
+    /// `~/.ssh/config` presence and `Host` matching are checked asynchronously
+    /// inside each per-host task (with a timeout on the blocking pool) so a
+    /// stalled NFS `$HOME` never blocks Hub startup and missing configs recover
+    /// automatically without restarting the Hub.
     pub fn start(hosts: &[SshHostEntry], listen_addr: SocketAddr) -> Option<Self> {
-        let valid_hosts = filter_valid_ssh_hosts(hosts);
+        let valid_hosts = filter_valid_ssh_host_entries(hosts);
         if valid_hosts.is_empty() {
             return None;
         }
@@ -127,35 +128,10 @@ pub fn validate_ssh_host_names(hosts: &[String]) -> Result<Vec<String>, String> 
     validate_ssh_hosts_in(hosts, &config_path, &ssh_dir, Some(&home))
 }
 
-/// Runtime per-host filter: keeps every valid entry defined in `~/.ssh/config`
-/// and warns/skips individual invalid or missing entries without failing startup.
-fn filter_valid_ssh_hosts(hosts: &[SshHostEntry]) -> Vec<ResolvedSshHost> {
-    if hosts.is_empty() {
-        return Vec::new();
-    }
-    let Some(home) = user_home_dir() else {
-        tracing::warn!("Cannot determine home directory to locate ~/.ssh/config; skipping ssh_hosts while direct connections remain active");
-        return Vec::new();
-    };
-    let ssh_dir = home.join(".ssh");
-    let config_path = ssh_dir.join("config");
-    filter_valid_ssh_hosts_in(hosts, &config_path, &ssh_dir, Some(&home))
-}
-
-fn filter_valid_ssh_hosts_in(
-    hosts: &[SshHostEntry],
-    config_path: &Path,
-    ssh_dir: &Path,
-    home: Option<&Path>,
-) -> Vec<ResolvedSshHost> {
-    if !config_path.is_file() {
-        tracing::warn!(
-            config = %config_path.display(),
-            "SSH config file not found; skipping ssh_hosts while direct connections remain active"
-        );
-        return Vec::new();
-    }
-
+/// Pure in-memory startup filter: validates alias syntax, rejects `remote_port: 0`,
+/// and deduplicates hosts without touching disk. Actual `~/.ssh/config` lookup
+/// runs inside each host's async task with a timeout.
+fn filter_valid_ssh_host_entries(hosts: &[SshHostEntry]) -> Vec<ResolvedSshHost> {
     let mut seen = HashSet::new();
     let mut accepted = Vec::new();
     for entry in hosts {
@@ -176,30 +152,14 @@ fn filter_valid_ssh_hosts_in(
             );
             continue;
         }
-        if !seen.insert(alias.to_string()) {
+        if !seen.insert(alias.to_ascii_lowercase()) {
             tracing::warn!(host = %alias, "Ignoring duplicate entry in ssh_hosts");
             continue;
         }
-        let mut visited = HashSet::new();
-        match ssh_config_defines_host_in(config_path, ssh_dir, home, alias, 0, &mut visited) {
-            Ok(true) => accepted.push(ResolvedSshHost {
-                alias: alias.to_string(),
-                remote_port,
-            }),
-            Ok(false) => {
-                tracing::warn!(
-                    host = %alias,
-                    config = %config_path.display(),
-                    "SSH host alias not found in SSH config (or its Include files); skipping this SSH host while others and direct connections remain active"
-                );
-            }
-            Err(error) => {
-                tracing::warn!(
-                    host = %alias,
-                    "{error}; skipping this SSH host while others and direct connections remain active"
-                );
-            }
-        }
+        accepted.push(ResolvedSshHost {
+            alias: alias.to_string(),
+            remote_port,
+        });
     }
     accepted
 }
@@ -276,7 +236,7 @@ fn dedupe_hosts(hosts: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(hosts.len());
     for host in hosts {
-        if seen.insert(host.clone()) {
+        if seen.insert(host.to_ascii_lowercase()) {
             out.push(host.clone());
         } else {
             tracing::warn!(host = %host, "Ignoring duplicate entry in ssh_hosts");
@@ -543,6 +503,24 @@ async fn ssh_config_has_remote_forward(alias: &str) -> Result<bool, String> {
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     Ok(has_remote_forward_in_ssh_g(&stdout))
+}
+
+/// Synchronous `ssh -G` check used only by interactive `--init-config`.
+pub fn host_has_remote_forward_sync(alias: &str) -> Result<bool, String> {
+    let output = std::process::Command::new("ssh")
+        .args(["-G", "--", alias])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("Failed to run `ssh`: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "`ssh -G -- {alias}` failed ({}): {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    Ok(has_remote_forward_in_ssh_g(&String::from_utf8_lossy(&output.stdout)))
 }
 
 fn has_remote_forward_in_ssh_g(output: &str) -> bool {
@@ -1043,37 +1021,24 @@ mod tests {
     }
 
     #[test]
-    fn filter_valid_ssh_hosts_skips_bad_and_missing_entries_without_affecting_valid_ones() {
-        let dir = tempfile::tempdir().unwrap();
-        let ssh_dir = dir.path().join(".ssh");
-        std::fs::create_dir_all(&ssh_dir).unwrap();
-        let config_path = ssh_dir.join("config");
-        std::fs::write(
-            &config_path,
-            "Host *\n  ServerAliveInterval 60\nHost good-a\n  HostName 10.0.0.1\nHost good-b\n  HostName 10.0.0.2\n",
-        )
-        .unwrap();
-
-        let filtered = filter_valid_ssh_hosts_in(
-            &[
-                SshHostEntry::Name("".into()),
-                SshHostEntry::Name("-bad-flag".into()),
-                SshHostEntry::Name("missing-host".into()),
-                SshHostEntry::WithPort {
-                    host: "good-a".into(),
-                    remote_port: Some(0),
-                },
-                SshHostEntry::Name("good-a".into()),
-                SshHostEntry::Name("good-a".into()),
-                SshHostEntry::WithPort {
-                    host: "good-b".into(),
-                    remote_port: Some(28983),
-                },
-            ],
-            &config_path,
-            &ssh_dir,
-            Some(dir.path()),
-        );
+    fn filter_valid_ssh_host_entries_skips_invalid_zero_port_and_duplicates() {
+        let filtered = filter_valid_ssh_host_entries(&[
+            SshHostEntry::Name("".into()),
+            SshHostEntry::Name("-bad-flag".into()),
+            SshHostEntry::WithPort {
+                host: "good-a".into(),
+                remote_port: Some(0),
+            },
+            SshHostEntry::Name("good-a".into()),
+            SshHostEntry::WithPort {
+                host: "Good-A".into(),
+                remote_port: Some(28983),
+            },
+            SshHostEntry::WithPort {
+                host: "good-b".into(),
+                remote_port: Some(28983),
+            },
+        ]);
         assert_eq!(
             filtered,
             vec![
@@ -1087,24 +1052,16 @@ mod tests {
                 },
             ]
         );
-
-        let no_config = filter_valid_ssh_hosts_in(
-            &[SshHostEntry::Name("good-a".into())],
-            &dir.path().join("does-not-exist"),
-            &ssh_dir,
-            Some(dir.path()),
-        );
-        assert!(no_config.is_empty());
     }
 
     #[test]
     fn ssh_g_remote_forward_detection_matches_configured_entries() {
         assert!(!has_remote_forward_in_ssh_g("hostname example.com\nport 22\n"));
         assert!(has_remote_forward_in_ssh_g(
-            "hostname example.com\nremoteforward [127.0.0.1]:18983 [127.0.0.1]:8983\n"
+            "hostname example.com\nremoteforward [127.0.0.1]:28983 [127.0.0.1]:3000\n"
         ));
         assert!(has_remote_forward_in_ssh_g(
-            "hostname example.com\nRemoteForward\t8983 localhost:8983\n"
+            "hostname example.com\nRemoteForward\t28983 localhost:3000\n"
         ));
     }
 

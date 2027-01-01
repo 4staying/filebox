@@ -218,7 +218,50 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
             break Vec::new();
         }
         match crate::ssh_tunnel::validate_ssh_host_names(&hosts) {
-            Ok(validated) => break validated.into_iter().map(SshHostEntry::Name).collect(),
+            Ok(validated) => {
+                let mut entries = Vec::with_capacity(validated.len());
+                for alias in validated {
+                    let remote_port = loop {
+                        let port_str = prompt_line(
+                            &format!(
+                                "Remote tunnel port for '{alias}' (1-65535; blank to use RemoteForward in ~/.ssh/config)"
+                            ),
+                            Some(""),
+                        )?;
+                        let trimmed = port_str.trim();
+                        if trimmed.is_empty() {
+                            match crate::ssh_tunnel::host_has_remote_forward_sync(&alias) {
+                                Ok(true) => break None,
+                                Ok(false) => {
+                                    eprintln!(
+                                        "No RemoteForward found for '{alias}' in ~/.ssh/config. Enter a remote port (1-65535), or add RemoteForward there later."
+                                    );
+                                    if prompt_yes_no("Keep blank and configure RemoteForward later", false)? {
+                                        break None;
+                                    }
+                                    continue;
+                                }
+                                Err(error) => {
+                                    eprintln!("WARNING: could not verify RemoteForward for '{alias}': {error}");
+                                    break None;
+                                }
+                            }
+                        }
+                        match trimmed.parse::<u16>().ok().filter(|&p| p > 0) {
+                            Some(port) => break Some(port),
+                            None => eprintln!("Enter a port between 1 and 65535, or leave blank."),
+                        }
+                    };
+                    entries.push(match remote_port {
+                        Some(port) => SshHostEntry::WithPort {
+                            host: alias,
+                            remote_port: Some(port),
+                        },
+                        None => SshHostEntry::Name(alias),
+                    });
+                }
+                break entries;
+            }
             Err(error) => eprintln!("{error}"),
         }
     };

@@ -39,7 +39,7 @@ Save the Agent token to a password manager or Agent config immediately; plaintex
 | `listen_addr` | Listen address | `0.0.0.0:3000` |
 | `agent_token_hash` | Hash of the Agent token | set at init |
 | `users` | Login accounts | set at init |
-| `ssh_hosts` | Optional `~/.ssh/config` host aliases for Hub-initiated SSH reverse tunnels (alongside direct Agents) | `[]` |
+| `ssh_hosts` | Optional `~/.ssh/config` host entries for Hub-initiated SSH reverse tunnels (`{"host": "alias", "remote_port": 28983}`, or `"alias"` when `RemoteForward` is set in `~/.ssh/config`; no default port) | `[]` |
 
 Environment variables can override some behavior (common in development):
 

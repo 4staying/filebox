@@ -32,8 +32,7 @@ Hub 是唯一需要被浏览器与 Agent 都可达的中心服务。生产环境
   "agent_token_hash": "...",
   "users": [...],
   "ssh_hosts": [
-    "my-cluster",
-    { "host": "shared-cluster", "remote_port": 28983 }
+    { "host": "my-cluster", "remote_port": 28983 }
   ]
 }
 ```
@@ -41,10 +40,12 @@ Hub 是唯一需要被浏览器与 Agent 都可达的中心服务。生产环境
 远端 Agent（`agent.toml`）不用写 `hub`、`ws://`、`127.0.0.1` 或 `FILEBOX_ALLOW_INSECURE_HUB=1`：
 
 ```toml
-ssh_tunnel_port = 28983 # 显式填写与 Hub remote_port / RemoteForward 一致的端口
+ssh_tunnel_port = 28983 # 与上面 Hub 的 remote_port 保持一致
 token = "..."
-name = "my-cluster"
+name = "Lab GPU"        # 仅用于网页侧边栏显示，随便起名，无需和 SSH 别名相同
 ```
+
+> 如果 `~/.ssh/config` 里已经写好了 `RemoteForward`，`ssh_hosts` 里也可以简写为 `"my-cluster"`。
 
 - 每个别名必须匹配 `~/.ssh/config`（或其 `Include` 文件）中明确定义的 `Host` 条目（拒绝 `Host *` 泛匹配）。主机地址、用户、端口、密钥、`ProxyJump` 和可选的 `RemoteForward` 均保留在 `~/.ssh/config` 中。
 - **与 `listen_addr` 彻底解耦（无默认端口）**：必须通过 `{"host": "...", "remote_port": ...}` 显式指定远端端口，或在 `~/.ssh/config` 里写明 `RemoteForward`；两者都没有时仅告警并跳过该主机，绝不假设全局默认端口，也不绑定 Hub 的本地端口或 nginx 端口。
