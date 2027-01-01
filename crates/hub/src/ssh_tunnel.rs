@@ -76,19 +76,21 @@ impl SshSupervisor {
     }
 
     /// Stop all supervised SSH processes and wait briefly for clean teardown.
+    /// Any task that misses the shared shutdown deadline is explicitly aborted
+    /// so neither tasks nor `kill_on_drop` SSH children can leak past exit.
     pub async fn shutdown(mut self) {
         let _ = self.shutdown.send(true);
         let tasks = std::mem::take(&mut self.tasks);
-        let wait_all = async move {
-            for task in tasks {
-                let _ = task.await;
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_WAIT_TIMEOUT;
+        let mut timed_out = false;
+        for mut task in tasks {
+            if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
+                timed_out = true;
+                task.abort();
             }
-        };
-        if tokio::time::timeout(SHUTDOWN_WAIT_TIMEOUT, wait_all)
-            .await
-            .is_err()
-        {
-            tracing::warn!("Timed out waiting for SSH tunnel tasks to exit");
+        }
+        if timed_out {
+            tracing::warn!("Timed out waiting for SSH tunnel tasks to exit; aborted remaining tasks");
         }
     }
 }
@@ -461,6 +463,9 @@ fn expand_include_pattern(pattern: &str, ssh_dir: &Path, home: Option<&Path>) ->
                     let allow_hidden = seg_str.starts_with('.');
                     let mut children = Vec::new();
                     for entry in entries.flatten() {
+                        if next.len() >= MAX_CONFIG_FILES_VISITED {
+                            break;
+                        }
                         let name = entry.file_name();
                         let name_str = name.to_string_lossy();
                         if name_str.starts_with('.') && !allow_hidden {
@@ -472,6 +477,7 @@ fn expand_include_pattern(pattern: &str, ssh_dir: &Path, home: Option<&Path>) ->
                     }
                     children.sort();
                     next.extend(children);
+                    next.truncate(MAX_CONFIG_FILES_VISITED);
                 }
                 current = next;
             }
@@ -1098,6 +1104,33 @@ mod tests {
         let (tx, mut rx) = watch::channel(false);
         tx.send(true).unwrap();
         assert!(wait_for_retry(&mut rx, 60).await);
+    }
+
+    #[tokio::test]
+    async fn shutdown_aborts_tasks_that_ignore_signal_past_deadline() {
+        let (tx, _rx) = watch::channel(false);
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            struct NotifyOnDrop(Option<tokio::sync::oneshot::Sender<()>>);
+            impl Drop for NotifyOnDrop {
+                fn drop(&mut self) {
+                    if let Some(tx) = self.0.take() {
+                        let _ = tx.send(());
+                    }
+                }
+            }
+            let _guard = NotifyOnDrop(Some(dropped_tx));
+            std::future::pending::<()>().await;
+        });
+        let supervisor = SshSupervisor {
+            shutdown: tx,
+            tasks: vec![task],
+        };
+        supervisor.shutdown().await;
+        tokio::time::timeout(Duration::from_secs(1), dropped_rx)
+            .await
+            .expect("shutdown must abort hung tasks so drop guards run")
+            .unwrap();
     }
 
     #[test]
