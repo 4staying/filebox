@@ -32,8 +32,7 @@ When a remote machine has slow or blocked outbound connectivity to the Hub while
   "agent_token_hash": "...",
   "users": [...],
   "ssh_hosts": [
-    "my-cluster",
-    { "host": "shared-cluster", "remote_port": 28983 }
+    { "host": "my-cluster", "remote_port": 28983 }
   ]
 }
 ```
@@ -41,10 +40,12 @@ When a remote machine has slow or blocked outbound connectivity to the Hub while
 And on the remote Agent (`agent.toml`), no `hub`, no `ws://`, no `127.0.0.1`, and no `FILEBOX_ALLOW_INSECURE_HUB=1`:
 
 ```toml
-ssh_tunnel_port = 28983 # explicit port matching Hub remote_port / RemoteForward
+ssh_tunnel_port = 28983 # matches remote_port above
 token = "..."
-name = "my-cluster"
+name = "Lab GPU"        # display name in the sidebar only; unrelated to SSH alias
 ```
+
+> If `~/.ssh/config` already defines `RemoteForward`, you can also write `"my-cluster"` directly in `ssh_hosts`.
 
 - Every alias must match an explicit `Host` entry in `~/.ssh/config` (or its `Include` files; catch-all `Host *` is rejected). Keep hostname, user, port, keys, `ProxyJump`, and optional `RemoteForward` in `~/.ssh/config`.
 - **Decoupled from `listen_addr` (no default port)**: specify `remote_port` in `{"host": "...", "remote_port": ...}` or configure `RemoteForward` in `~/.ssh/config`. Entries with neither log a warning and wait until a port is explicitly configured — no global default port and no coupling to Hub's local `3000` or nginx port.

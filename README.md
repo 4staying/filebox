@@ -294,10 +294,12 @@ continue to connect normally at the same time — no mode switch is needed:
 
 ```json
 {
-  "listen_addr": "127.0.0.1:8983",
+  "listen_addr": "127.0.0.1:3000",
   "agent_token_hash": "...",
   "users": [...],
-  "ssh_hosts": ["my-cluster"]
+  "ssh_hosts": [
+    { "host": "my-cluster", "remote_port": 28983 }
+  ]
 }
 ```
 
