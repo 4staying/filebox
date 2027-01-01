@@ -1409,7 +1409,7 @@ mod scheduling_tests {
     async fn cancelled_first_open_allows_another_request_to_establish_a_lane() {
         let state = AppState::new(&crate::config::HubConfig {
             listen_addr: "127.0.0.1:0".parse().unwrap(), agent_token_hash: "fake".into(), users: vec![],
-            connection_mode: crate::config::ConnectionMode::Direct, ssh_hosts: vec![],
+            ssh_hosts: vec![],
         }, false);
         let (tx, mut rx) = mpsc::channel(8);
         let generation = {

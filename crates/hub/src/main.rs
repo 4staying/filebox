@@ -105,17 +105,7 @@ async fn main() {
     eprintln!("[hub] listening on {}", config.listen_addr);
     let config_path = config::resolve_config_path();
     let address = listener.local_addr().expect("bound Hub address");
-    let ssh_supervisor = if config.connection_mode == config::ConnectionMode::Ssh {
-        match ssh_tunnel::SshSupervisor::start(&config.ssh_hosts, address).await {
-            Ok(supervisor) => Some(supervisor),
-            Err(error) => {
-                eprintln!("[hub] FATAL: {error}");
-                std::process::exit(1);
-            }
-        }
-    } else {
-        None
-    };
+    let ssh_supervisor = ssh_tunnel::SshSupervisor::start(&config.ssh_hosts, address);
     let history_path = activity::database_path(
         config_path.is_file().then_some(config_path.as_path()),
         address,

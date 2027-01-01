@@ -588,7 +588,6 @@ mod tests {
                 username: "admin".to_string(),
                 password_hash: "fake-hash".to_string(),
             }],
-            connection_mode: crate::config::ConnectionMode::Direct,
             ssh_hosts: vec![],
         };
         let state = AppState::new(&config, false);
@@ -610,7 +609,6 @@ mod tests {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
             agent_token_hash: "fake-hash".to_string(),
             users: vec![],
-            connection_mode: crate::config::ConnectionMode::Direct,
             ssh_hosts: vec![],
         };
         let state = AppState::new(&config, false);
@@ -625,7 +623,6 @@ mod tests {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
             agent_token_hash: "fake-hash".to_string(),
             users: vec![],
-            connection_mode: crate::config::ConnectionMode::Direct,
             ssh_hosts: vec![],
         };
         let state = AppState::new(&config, false);
@@ -677,7 +674,6 @@ mod tests {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
             agent_token_hash: "fake-hash".to_string(),
             users: vec![],
-            connection_mode: crate::config::ConnectionMode::Direct,
             ssh_hosts: vec![],
         };
         let state = AppState::new(&config, false);
@@ -724,7 +720,6 @@ mod tests {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
             agent_token_hash: "fake-hash".to_string(),
             users: vec![],
-            connection_mode: crate::config::ConnectionMode::Direct,
             ssh_hosts: vec![],
         };
         let state = AppState::new(&config, false);
@@ -790,7 +785,6 @@ mod tests {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
             agent_token_hash: "fake-hash".to_string(),
             users: vec![],
-            connection_mode: crate::config::ConnectionMode::Direct,
             ssh_hosts: vec![],
         };
         let state = AppState::new(&config, false);

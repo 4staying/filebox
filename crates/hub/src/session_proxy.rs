@@ -498,7 +498,6 @@ mod tests {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
             agent_token_hash: "fake-hash".to_string(),
             users: vec![],
-            connection_mode: crate::config::ConnectionMode::Direct,
             ssh_hosts: vec![],
         }
     }

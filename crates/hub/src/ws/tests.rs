@@ -64,7 +64,7 @@ fn test_state() -> AppState {
     AppState::new(&crate::config::HubConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
         agent_token_hash: "not-a-hash".into(), users: vec![],
-        connection_mode: crate::config::ConnectionMode::Direct, ssh_hosts: vec![],
+        ssh_hosts: vec![],
     }, false)
 }
 
@@ -447,7 +447,7 @@ async fn test_server() -> (AppState, String, tokio::task::JoinHandle<()>) {
     let state = AppState::new(&crate::config::HubConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(),
         agent_token_hash: bcrypt::hash("test-token", 4).unwrap(), users: vec![],
-        connection_mode: crate::config::ConnectionMode::Direct, ssh_hosts: vec![],
+        ssh_hosts: vec![],
     }, false);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws/agent", listener.local_addr().unwrap());
@@ -563,7 +563,7 @@ async fn temp_changes_share_one_id_between_http_and_sse() {
     use crate::temp_proxy::{temp_upload_handler, temp_cleanup_handler, TempUploadParams};
     let state = AppState::new(&crate::config::HubConfig {
         listen_addr: "127.0.0.1:0".parse().unwrap(), agent_token_hash: "fake".into(), users: vec![],
-        connection_mode: crate::config::ConnectionMode::Direct, ssh_hosts: vec![],
+        ssh_hosts: vec![],
     }, false);
     let (sender, mut agent) = mpsc::channel(8);
     state.inner.write().await.agents.register("agent".into(), "agent".into(), sender,

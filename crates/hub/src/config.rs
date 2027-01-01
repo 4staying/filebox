@@ -17,25 +17,14 @@ pub struct UserConfig {
     pub password_hash: String,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ConnectionMode {
-    #[default]
-    Direct,
-    Ssh,
-}
-
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct HubConfig {
     #[serde(default = "default_listen_addr")]
     pub listen_addr: SocketAddr,
     pub agent_token_hash: String,
     pub users: Vec<UserConfig>,
-    /// How Agents reach this Hub: "direct" (default) or "ssh" (Hub wraps SSH
-    /// reverse tunnels to host aliases defined in ~/.ssh/config).
-    #[serde(default)]
-    pub connection_mode: ConnectionMode,
-    /// Host aliases from ~/.ssh/config used when `connection_mode` is "ssh".
+    /// Optional Host aliases from ~/.ssh/config for Hub-initiated SSH reverse
+    /// tunnels. Direct outbound Agent connections stay active simultaneously.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ssh_hosts: Vec<String>,
 }
@@ -111,7 +100,6 @@ impl HubConfig {
                     username: "admin".to_string(),
                     password_hash: bcrypt::hash("dev-password", 10).unwrap(),
                 }],
-                connection_mode: ConnectionMode::Direct,
                 ssh_hosts: Vec::new(),
             };
         }
@@ -131,22 +119,8 @@ impl HubConfig {
 
         eprintln!("[hub] config: {}", path.display());
         eprintln!("[hub] users: {}", config.users.iter().map(|u| u.username.as_str()).collect::<Vec<_>>().join(", "));
-        match config.connection_mode {
-            ConnectionMode::Direct => {
-                if !config.ssh_hosts.is_empty() {
-                    eprintln!("[hub] WARNING: ssh_hosts is ignored while connection_mode is \"direct\".");
-                }
-            }
-            ConnectionMode::Ssh => {
-                eprintln!(
-                    "[hub] connection_mode: ssh (hosts: {})",
-                    if config.ssh_hosts.is_empty() {
-                        "<none>".to_string()
-                    } else {
-                        config.ssh_hosts.join(", ")
-                    }
-                );
-            }
+        if !config.ssh_hosts.is_empty() {
+            eprintln!("[hub] ssh_hosts: {} (alongside direct connections)", config.ssh_hosts.join(", "));
         }
 
         if config.users.is_empty() {
@@ -191,32 +165,23 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
         prompt_nonempty_secret("Agent token")?
     };
 
-    let connection_mode = loop {
-        let value = prompt_line("Connection mode (direct/ssh)", Some("direct"))?;
-        match value.trim().to_ascii_lowercase().as_str() {
-            "direct" => break ConnectionMode::Direct,
-            "ssh" => break ConnectionMode::Ssh,
-            _ => eprintln!("Enter 'direct' or 'ssh'."),
+    let ssh_hosts = loop {
+        let value = prompt_line(
+            "SSH host alias(es) from ~/.ssh/config (optional, comma-separated)",
+            Some(""),
+        )?;
+        let hosts: Vec<String> = value
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect();
+        if hosts.is_empty() {
+            break Vec::new();
         }
-    };
-    let ssh_hosts = if connection_mode == ConnectionMode::Ssh {
-        loop {
-            let value = prompt_line(
-                "SSH host alias(es) from ~/.ssh/config (comma-separated)",
-                None,
-            )?;
-            let hosts: Vec<String> = value
-                .split(',')
-                .map(|part| part.trim().to_string())
-                .filter(|part| !part.is_empty())
-                .collect();
-            match crate::ssh_tunnel::validate_ssh_hosts(&hosts) {
-                Ok(validated) => break validated,
-                Err(error) => eprintln!("{error}"),
-            }
+        match crate::ssh_tunnel::validate_ssh_hosts(&hosts) {
+            Ok(validated) => break validated,
+            Err(error) => eprintln!("{error}"),
         }
-    } else {
-        Vec::new()
     };
 
     eprintln!("Generating bcrypt hashes...");
@@ -227,7 +192,6 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
         &agent_token,
         BCRYPT_COST,
     )?;
-    config.connection_mode = connection_mode;
     config.ssh_hosts = ssh_hosts;
     let mut json = serde_json::to_string_pretty(&config)
         .map_err(|error| format!("failed to serialize hub config: {error}"))?;
@@ -260,7 +224,6 @@ fn build_generated_config(
             username,
             password_hash,
         }],
-        connection_mode: ConnectionMode::Direct,
         ssh_hosts: Vec::new(),
     })
 }
@@ -388,38 +351,25 @@ mod tests {
     }
 
     #[test]
-    fn hub_config_defaults_to_direct_connection_mode() {
+    fn hub_config_defaults_to_empty_ssh_hosts() {
         let json = r#"{
             "agent_token_hash": "$2b$12$abc",
             "users": []
         }"#;
         let config: HubConfig = serde_json::from_str(json).unwrap();
-        assert_eq!(config.connection_mode, ConnectionMode::Direct);
         assert!(config.ssh_hosts.is_empty());
         let serialized = serde_json::to_string(&config).unwrap();
         assert!(!serialized.contains("ssh_hosts"));
     }
 
     #[test]
-    fn hub_config_parses_ssh_connection_mode_and_hosts() {
+    fn hub_config_parses_optional_ssh_hosts() {
         let json = r#"{
             "agent_token_hash": "$2b$12$abc",
             "users": [],
-            "connection_mode": "ssh",
             "ssh_hosts": ["cluster-a", "cluster-b"]
         }"#;
         let config: HubConfig = serde_json::from_str(json).unwrap();
-        assert_eq!(config.connection_mode, ConnectionMode::Ssh);
         assert_eq!(config.ssh_hosts, vec!["cluster-a", "cluster-b"]);
-    }
-
-    #[test]
-    fn hub_config_rejects_unknown_connection_mode() {
-        let json = r#"{
-            "agent_token_hash": "$2b$12$abc",
-            "users": [],
-            "connection_mode": "telnet"
-        }"#;
-        assert!(serde_json::from_str::<HubConfig>(json).is_err());
     }
 }

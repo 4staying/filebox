@@ -274,22 +274,20 @@ Most users never need this — see [`docs/`](docs/) for development details.
 | `listen_addr` | Address the hub listens on | `0.0.0.0:3000` |
 | `agent_token_hash` | Hash of the agent token (set during init) | required |
 | `users` | Login accounts | required |
-| `connection_mode` | `"direct"` (agents dial out) or `"ssh"` (hub wraps `ssh -N` reverse tunnels) | `"direct"` |
-| `ssh_hosts` | Host alias names defined in `~/.ssh/config` (required when `connection_mode` is `"ssh"`) | `[]` |
+| `ssh_hosts` | Optional host alias names defined in `~/.ssh/config` for Hub-initiated SSH reverse tunnels (runs alongside direct outbound agents) | `[]` |
 
-#### SSH reverse-tunnel mode (optional)
+#### SSH reverse-tunnel hosts (optional)
 
 When a remote machine has slow or blocked outbound connectivity to the hub
-while hub → remote SSH (port 22) is fast, switch the hub to `"ssh"` mode and
-list only the host alias name(s) that already exist in the hub user's
-`~/.ssh/config`:
+while hub → remote SSH (port 22) is fast, list only the host alias name(s)
+that already exist in the hub user's `~/.ssh/config`. Direct outbound agents
+continue to connect normally at the same time — no mode switch is needed:
 
 ```json
 {
   "listen_addr": "127.0.0.1:8983",
   "agent_token_hash": "...",
   "users": [...],
-  "connection_mode": "ssh",
   "ssh_hosts": ["my-cluster"]
 }
 ```
@@ -298,6 +296,10 @@ list only the host alias name(s) that already exist in the hub user's
   `~/.ssh/config` (or its `Include` files; catch-all `Host *` is rejected).
   All SSH settings (hostname, user, port, key, `ProxyJump`, optional
   `RemoteForward`) stay in `~/.ssh/config`.
+- Fault-isolated by design: each host runs in its own task. A missing
+  `~/.ssh/config`, invalid/missing alias, absent `ssh` binary, or
+  unreachable host only logs warnings and skips or retries that single host;
+  it never crashes the hub or impacts other SSH hosts or direct agents.
 - If the entry already configures `RemoteForward`, the hub reuses it;
   otherwise the hub passes `-R 127.0.0.1:<port>:<local_target>`.
 - The hub runs `ssh` with `BatchMode=yes`, `ConnectTimeout=15`,

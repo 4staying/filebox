@@ -613,7 +613,7 @@ mod tests {
     async fn registered_agent(capacity: usize) -> (AppState, mpsc::Receiver<HubMessage>) {
         let state = AppState::new(&crate::config::HubConfig {
             listen_addr: "127.0.0.1:0".parse().unwrap(), agent_token_hash: "fake".into(), users: vec![],
-            connection_mode: crate::config::ConnectionMode::Direct, ssh_hosts: vec![],
+            ssh_hosts: vec![],
         }, false);
         let (sender, receiver) = mpsc::channel(capacity);
         state.inner.write().await.agents.register("agent".into(), "agent".into(), sender,
@@ -759,7 +759,7 @@ mod generation_tests {
     async fn upload_chunk_cannot_cross_to_a_replacement_connection() {
         let state = AppState::new(&crate::config::HubConfig {
             listen_addr: "127.0.0.1:0".parse().unwrap(), agent_token_hash: "fake".into(), users: vec![],
-            connection_mode: crate::config::ConnectionMode::Direct, ssh_hosts: vec![],
+            ssh_hosts: vec![],
         }, false);
         let (old_tx, _old_rx) = mpsc::channel(8);
         let (new_tx, mut new_rx) = mpsc::channel(8);
