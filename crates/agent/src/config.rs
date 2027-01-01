@@ -81,7 +81,12 @@ impl AgentConfig {
             });
         let env_hub = std::env::var("FILEBOX_AGENT_HUB")
             .ok()
-            .or_else(|| std::env::var("FILEBOX_HUB_URL").ok());
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                std::env::var("FILEBOX_HUB_URL")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            });
         let toml_ssh_port = toml_config.ssh_tunnel_port.map(|port| {
             if port == 0 {
                 eprintln!("[agent] FATAL: invalid ssh_tunnel_port in agent.toml: port must be 1..=65535");
@@ -90,6 +95,10 @@ impl AgentConfig {
             port
         });
 
+        let toml_has_hub = toml_config
+            .hub
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty());
         let (hub_url, ssh_tunnel_port) =
             resolve_hub_url(env_ssh_port, env_hub, toml_ssh_port, toml_config.hub)
                 .unwrap_or_else(|| {
@@ -99,6 +108,9 @@ impl AgentConfig {
                 });
         if let Some(port) = ssh_tunnel_port {
             eprintln!("[agent] connecting via Hub SSH reverse tunnel (port {port})");
+            if toml_has_hub && env_ssh_port.is_none() {
+                eprintln!("[agent] note: 'hub' in agent.toml is ignored while 'ssh_tunnel_port' is set.");
+            }
         }
 
         let token = std::env::var("FILEBOX_AGENT_TOKEN")

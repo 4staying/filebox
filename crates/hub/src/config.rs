@@ -218,7 +218,35 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
             break Vec::new();
         }
         match crate::ssh_tunnel::validate_ssh_host_names(&hosts) {
-            Ok(validated) => break validated.into_iter().map(SshHostEntry::Name).collect(),
+            Ok(validated) => {
+                let mut entries = Vec::with_capacity(validated.len());
+                for alias in validated {
+                    let remote_port = loop {
+                        let port_str = prompt_line(
+                            &format!(
+                                "Remote tunnel port for '{alias}' (1-65535; blank to use RemoteForward in ~/.ssh/config)"
+                            ),
+                            Some(""),
+                        )?;
+                        let trimmed = port_str.trim();
+                        if trimmed.is_empty() {
+                            break None;
+                        }
+                        match trimmed.parse::<u16>().ok().filter(|&p| p > 0) {
+                            Some(port) => break Some(port),
+                            None => eprintln!("Enter a port between 1 and 65535, or leave blank."),
+                        }
+                    };
+                    entries.push(match remote_port {
+                        Some(port) => SshHostEntry::WithPort {
+                            host: alias,
+                            remote_port: Some(port),
+                        },
+                        None => SshHostEntry::Name(alias),
+                    });
+                }
+                break entries;
+            }
             Err(error) => eprintln!("{error}"),
         }
     };
