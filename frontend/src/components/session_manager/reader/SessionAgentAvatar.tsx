@@ -3,6 +3,7 @@
 // Deleted unused import from react (no remaining references).
 import { c, font, radius } from "../../../theme";
 import { mergeStyles } from "../styleUtils";
+import { useCompactSessions } from "../compat/sessionLayout";
 // </FILEBOX_SPECIFIC_CODE>
 import { memo } from "react";
 
@@ -65,9 +66,12 @@ export const SessionAgentHeader = memo(function SessionAgentHeader({
   model?: string;
 }) {
   const { appName } = useReaderContext();
+  // <FILEBOX_SPECIFIC_CODE>
+  const compact = useCompactSessions();
+  // </FILEBOX_SPECIFIC_CODE>
   return (
-    <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "height": 28, "minWidth": 0, "alignItems": 'center', "gap": 6, "paddingLeft": 6, "paddingRight": 6, "fontSize": 12})}/* </FILEBOX_SPECIFIC_CODE> */>
-      <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"flexShrink": 0, "fontWeight": 600, "color": c.text})}/* </FILEBOX_SPECIFIC_CODE> */>{appName}</span>
+    <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "height": 28, "minWidth": 0, "alignItems": 'center', "gap": 6, "paddingInlineStart": compact ? 36 : 6, "paddingInlineEnd": 6, "fontSize": 12})}/* </FILEBOX_SPECIFIC_CODE> */>
+      <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "overflow": "hidden", "textOverflow": "ellipsis", "whiteSpace": "nowrap", "fontWeight": 600, "color": c.text})}/* </FILEBOX_SPECIFIC_CODE> */>{appName}</span>
       {ts ? (
         <time
           dateTime={new Date(ts).toISOString()}

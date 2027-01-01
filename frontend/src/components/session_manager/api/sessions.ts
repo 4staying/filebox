@@ -180,19 +180,6 @@ function createSessionsApi(getSessionTransport: () => SessionManagerTransport) {
       return decodeBase64ToArrayBuffer(res.data);
     },
 
-    // <FILEBOX_SPECIFIC_CODE>
-    // Read-only refusal stub for existing batch-delete handler (returns per-item failure, never touches disk).
-    async deleteMany(items: Array<{ providerId: string; sessionId: string; sourcePath: string }>) {
-      return items.map((item) => ({
-        providerId: item.providerId,
-        sessionId: item.sessionId,
-        sourcePath: item.sourcePath,
-        success: false,
-        error: "Session deletion is disabled in filebox (read-only mode).",
-      }));
-    },
-    // </FILEBOX_SPECIFIC_CODE>
-
     async exportMarkdown(defaultName: string, content: string): Promise<string | null> {
       const res = await getSessionTransport().send({ type: "export_session_markdown", defaultName, content });
       if (res.type !== "markdown_export") throw new Error("Unexpected export_session_markdown response");

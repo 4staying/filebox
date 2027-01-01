@@ -82,6 +82,10 @@ export function DropdownMenuContent({ children, align = "start", style }: {
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      // The trigger can still have focus. Close the menu before the reader
+      // handles Escape as Back to sessions.
+      e.preventDefault();
+      e.stopPropagation();
       ctx.setOpen(false);
       ctx.triggerEl?.querySelector("button")?.focus({ preventScroll: true });
     };
@@ -92,12 +96,12 @@ export function DropdownMenuContent({ children, align = "start", style }: {
     window.addEventListener("resize", onMove);
     document.addEventListener("scroll", onMove, true);
     document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("resize", onMove);
       document.removeEventListener("scroll", onMove, true);
       document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
     };
   }, [ctx.open, ctx.setOpen, ctx.triggerEl]);
 
@@ -186,40 +190,22 @@ export function DropdownMenuCheckboxItem({ checked, onCheckedChange, onSelect, c
   children: ReactNode;
   style?: CSSProperties;
 }) {
-  const ctx = useContext(MenuContext);
-  const [hover, setHover] = useState(false);
-  const activate = () => {
-    const evt = new Event("select", { cancelable: true });
-    onCheckedChange?.(!checked);
-    onSelect?.(evt);
-    if (!evt.defaultPrevented) ctx.setOpen(false);
-  };
   return (
-    <div
+    <DropdownMenuItem
       role="menuitemcheckbox"
       aria-checked={Boolean(checked)}
-      tabIndex={0}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      onClick={activate}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 7,
-        padding: "5px 8px",
-        borderRadius: radius.sm,
-        fontSize: 12,
-        color: c.text,
-        cursor: "pointer",
-        background: hover ? c.bgMuted : "transparent",
-        ...style,
+      style={style}
+      onSelect={(event) => {
+        onCheckedChange?.(!checked);
+        onSelect?.(event);
       }}
     >
-      <span style={{ width: 14, display: "inline-flex", alignItems: "center" }}>
-        {checked ? <Check style={{ width: 13, height: 13 }} /> : null}
-      </span>
       {children}
-    </div>
+      <Check
+        aria-hidden="true"
+        style={{ width: 14, height: 14, flexShrink: 0, marginInlineStart: "auto", visibility: checked ? "visible" : "hidden" }}
+      />
+    </DropdownMenuItem>
   );
 }
 

@@ -5,6 +5,7 @@
 /* <FILEBOX_SPECIFIC_CODE> */import { c, font, radius, shadow } from "../../../theme";/* </FILEBOX_SPECIFIC_CODE> */
 // <FILEBOX_SPECIFIC_CODE>
 import { mergeStyles } from "../styleUtils";
+import { useCompactSessions } from "../compat/sessionLayout";
 // </FILEBOX_SPECIFIC_CODE>
 import {
   useCallback,
@@ -179,7 +180,7 @@ export interface SessionReaderProps {
   // Deleted external-resume prop/param: onOpenTerminalSettings
   // </FILEBOX_SPECIFIC_CODE>
   onReload: () => void;
-  onDelete: () => void;
+  // <FILEBOX_SPECIFIC_CODE> Deleted onDelete. // </FILEBOX_SPECIFIC_CODE>
 }
 
 /**
@@ -208,7 +209,7 @@ export function SessionReader({
   // Deleted external-resume prop/param: onOpenTerminalSettings
   // </FILEBOX_SPECIFIC_CODE>
   onReload,
-  onDelete,
+  // <FILEBOX_SPECIFIC_CODE> Deleted onDelete. // </FILEBOX_SPECIFIC_CODE>
 }: SessionReaderProps) {
   // <FILEBOX_SPECIFIC_CODE>
   const sessionsApi = useSessionsApi();
@@ -235,15 +236,31 @@ export function SessionReader({
   const [flashKey, setFlashKey] = useState<string | null>(null);
   const [atBottom, setAtBottom] = useState<boolean | null>(null);
   // 右侧对话目录：默认打开，开关记在本地
-  const [outlineOpen, setOutlineOpen] = useState(() => {
+  // <FILEBOX_SPECIFIC_CODE>
+  // The modal is transient and must never change the desktop preference.
+  const compact = useCompactSessions();
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const dismissSheet = useCallback(() => setSheetOpen(false), []);
+  useEffect(() => {
+    if (!compact || transcript.isError) dismissSheet();
+  }, [compact, transcript.isError, dismissSheet]);
+  const [docked, setDocked] = useState(() => {
+    // </FILEBOX_SPECIFIC_CODE>
     try {
       return window.localStorage.getItem(OUTLINE_STORAGE_KEY) !== "false";
     } catch {
       return true;
     }
   });
+  // <FILEBOX_SPECIFIC_CODE>
+  const outlineOpen = compact ? sheetOpen : docked;
   const toggleOutline = useCallback(() => {
-    setOutlineOpen((open) => {
+    if (compact) {
+      setSheetOpen((open) => !open);
+      return;
+    }
+    setDocked((open) => {
+      // </FILEBOX_SPECIFIC_CODE>
       try {
         window.localStorage.setItem(OUTLINE_STORAGE_KEY, String(!open));
       } catch {
@@ -251,7 +268,7 @@ export function SessionReader({
       }
       return !open;
     });
-  }, []);
+  }, [/* <FILEBOX_SPECIFIC_CODE> */compact/* </FILEBOX_SPECIFIC_CODE> */]);
 
   const style = useMemo(
     () => getAgentReaderStyle(session.providerId),
@@ -602,7 +619,7 @@ export function SessionReader({
     const start = agentStartKeys.has(row.key);
     const turn = turns[row.turn];
     return (
-      <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"position": 'relative', "paddingInlineEnd": 40, "paddingInlineStart": 40})}/* </FILEBOX_SPECIFIC_CODE> */>
+      <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"position": 'relative', "paddingInlineEnd": compact ? 0 : 40, "paddingInlineStart": compact ? 0 : 40})}/* </FILEBOX_SPECIFIC_CODE> */>
         {start && (
           <>
             <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"position": 'absolute', "insetInlineStart": 0, "top": 0})}/* </FILEBOX_SPECIFIC_CODE> */>
@@ -633,8 +650,8 @@ export function SessionReader({
       case "question":
         // 人的输入靠右，气泡最宽 85%，左边留出 Agent 侧的空间
         return turn.question ? (
-          <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "justifyContent": 'flex-end', "paddingBottom": 12, "paddingInlineStart": 64})}/* </FILEBOX_SPECIFIC_CODE> */>
-            <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "maxWidth": "72%"})}/* </FILEBOX_SPECIFIC_CODE> */>
+          <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "justifyContent": 'flex-end', "paddingBottom": 12, "paddingInlineStart": compact ? 0 : 64})}/* </FILEBOX_SPECIFIC_CODE> */>
+            <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "maxWidth": compact ? "96%" : "72%"})}/* </FILEBOX_SPECIFIC_CODE> */>
               <SessionQuestion
                 question={turn.question}
                 forceExpanded={row.forceExpanded}
@@ -705,7 +722,7 @@ export function SessionReader({
         <p /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"margin": 0, "fontSize": 12, "fontWeight": 600, "color": c.text})}/* </FILEBOX_SPECIFIC_CODE> */>
           {t("sessionManager.readFailed", { defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Couldn’t read this session" /* </FILEBOX_SPECIFIC_CODE> */ })}
         </p>
-        <code /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"maxWidth": "560px", "whiteSpace": 'pre-wrap', "borderRadius": "8px", "background": c.bgSubtle, "paddingLeft": 10, "paddingRight": 10, "paddingTop": 6, "paddingBottom": 6, "textAlign": 'left', "fontFamily": font.mono, "fontSize": 12, "color": c.textSecondary, "overflowWrap": 'anywhere'})}/* </FILEBOX_SPECIFIC_CODE> */>
+        <code /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"maxWidth": "min(560px, 100%)", "whiteSpace": 'pre-wrap', "borderRadius": "8px", "background": c.bgSubtle, "paddingLeft": 10, "paddingRight": 10, "paddingTop": 6, "paddingBottom": 6, "textAlign": 'left', "fontFamily": font.mono, "fontSize": 12, "color": c.textSecondary, "overflowWrap": 'anywhere'})}/* </FILEBOX_SPECIFIC_CODE> */>
           {extractErrorMessage(transcript.error) || String(transcript.error)}
         </code>
         <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"marginTop": 8, "display": 'flex', "gap": 8})}/* </FILEBOX_SPECIFIC_CODE> */>
@@ -765,7 +782,7 @@ export function SessionReader({
           const bottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
           setAtBottom((current) => (current === bottom ? current : bottom));
         }}
-        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minHeight": 0, "flex": '1 1 0%', "overflowY": 'auto', "paddingLeft": 24, "paddingRight": 24})}/* </FILEBOX_SPECIFIC_CODE> */
+        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minHeight": 0, "flex": '1 1 0%', "minWidth": 0, "overflowY": 'auto', "paddingInline": compact ? 12 : 24})}/* </FILEBOX_SPECIFIC_CODE> */
       >
         <div
           /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"position": 'relative', "width": '100%'}, { height: virtualizer.getTotalSize() })}/* </FILEBOX_SPECIFIC_CODE> */
@@ -799,7 +816,7 @@ export function SessionReader({
     <ReaderContext.Provider value={context}>
       <div
         data-reader-style={style.id}
-        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minHeight": 0, "flex": '1 1 0%', "flexDirection": 'column'}, { "--reader-accent": `var(${style.accentVar})` } as CSSProperties)}/* </FILEBOX_SPECIFIC_CODE> */
+        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minHeight": 0, "flex": '1 1 0%', "flexDirection": 'column'}, { "--reader-accent": `var(${style.accentVar}, ${c.accent})`, "--bg-subtle": c.bgSubtle, "--reader-body-size": compact ? "14px" : "13px" } as CSSProperties)}/* </FILEBOX_SPECIFIC_CODE> */
       >
         <SessionReaderHeader
           session={session}
@@ -820,7 +837,7 @@ export function SessionReader({
           onExportMarkdown={exportMarkdownFile}
           /* <FILEBOX_SPECIFIC_CODE> */ /* Deleted JSX prop onOpenTerminalSettings= (external resume) */ /* </FILEBOX_SPECIFIC_CODE> */
           onReload={onReload}
-          onDelete={onDelete}
+          /* <FILEBOX_SPECIFIC_CODE> Deleted onDelete (read-only filebox). </FILEBOX_SPECIFIC_CODE> */
         />
         <SessionReaderToolbar
           session={session}
@@ -878,6 +895,7 @@ export function SessionReader({
             <SessionOutline
               turns={turns}
               activeTurn={activeTurn}
+              /* <FILEBOX_SPECIFIC_CODE> */onDismiss={compact ? dismissSheet : undefined}/* </FILEBOX_SPECIFIC_CODE> */
               onJumpQuestion={jumpToQuestion}
               onJumpReply={jumpToReply}
               onJumpChapter={jumpToChapter}

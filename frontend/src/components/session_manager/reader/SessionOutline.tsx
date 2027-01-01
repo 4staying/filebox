@@ -6,7 +6,8 @@ import { mergeStyles } from "../styleUtils";
 // </FILEBOX_SPECIFIC_CODE>
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 // <FILEBOX_SPECIFIC_CODE>
-import { Bookmark } from "../icons";
+import { useLayoutEffect } from "react";
+import { Bookmark, X } from "../icons";
 import { useTranslation } from "../i18n";
 // </FILEBOX_SPECIFIC_CODE>
 
@@ -45,6 +46,7 @@ interface OutlineEntry {
 }
 
 export interface SessionOutlineProps {
+  /* <FILEBOX_SPECIFIC_CODE> */onDismiss?: () => void;/* </FILEBOX_SPECIFIC_CODE> */
   turns: SessionTurn[];
   /** 正文当前停在哪一轮（turns 下标），高亮并滚到可见 */
   activeTurn: number;
@@ -64,6 +66,7 @@ export const SessionOutline = memo(function SessionOutline({
   onJumpQuestion,
   onJumpReply,
   onJumpChapter,
+  /* <FILEBOX_SPECIFIC_CODE> */onDismiss,/* </FILEBOX_SPECIFIC_CODE> */
 }: SessionOutlineProps) {
   const { t } = useTranslation();
   const rt = useReaderT();
@@ -121,10 +124,20 @@ export const SessionOutline = memo(function SessionOutline({
     }
   }, [activeTurn, onlyChapters]);
 
-  return (
+  // <FILEBOX_SPECIFIC_CODE>
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [onDismiss]);
+
+  const panel = (
+    // </FILEBOX_SPECIFIC_CODE>
     <nav
       aria-label={rt("outlineTitle")}
-      /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minHeight": 0, "width": "260px", "flexShrink": 0, "flexDirection": 'column', "borderInlineStartWidth": 1, "borderInlineStartStyle": 'solid', "borderColor": c.border})}/* </FILEBOX_SPECIFIC_CODE> */
+      /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minHeight": 0, "width": onDismiss ? "100%" : "260px", "height": onDismiss ? "100%" : undefined, "flexShrink": 0, "flexDirection": 'column', "borderInlineStartWidth": 1, "borderInlineStartStyle": 'solid', "borderColor": c.border})}/* </FILEBOX_SPECIFIC_CODE> */
     >
       <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "height": 36, "flexShrink": 0, "alignItems": 'center', "paddingLeft": 16, "paddingRight": 16, "fontSize": 12, "fontWeight": 600, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */>
         {rt("outlineTitle")}
@@ -144,6 +157,14 @@ export const SessionOutline = memo(function SessionOutline({
             {chapterCount}
           </button>
         )}
+        {/* <FILEBOX_SPECIFIC_CODE> */}
+        {onDismiss && (
+          <button type="button" aria-label="Close conversation outline" onClick={onDismiss}
+            style={{ marginInlineStart: "auto", display: "inline-flex", alignItems: "center", justifyContent: "center", width: 28, height: 28 }}>
+            <X style={{ width: 16, height: 16 }} />
+          </button>
+        )}
+        {/* </FILEBOX_SPECIFIC_CODE> */}
       </div>
       <ol
         ref={listRef}
@@ -168,7 +189,7 @@ export const SessionOutline = memo(function SessionOutline({
                 <button
                   key={chapter.id}
                   type="button"
-                  onClick={() => onJumpChapter(entry.turn, chapter)}
+                  /* <FILEBOX_SPECIFIC_CODE> */onClick={() => { onDismiss?.(); onJumpChapter(entry.turn, chapter); }}/* </FILEBOX_SPECIFIC_CODE> */
                   title={chapter.summary}
                   /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minWidth": 0, "alignItems": 'center', "gap": 6, "borderRadius": radius.sm, "paddingTop": 2, "paddingBottom": 2, "textAlign": 'start'})}/* </FILEBOX_SPECIFIC_CODE> */
                 >
@@ -187,7 +208,7 @@ export const SessionOutline = memo(function SessionOutline({
               {!onlyChapters && entry.question !== undefined && (
                 <button
                   type="button"
-                  onClick={() => onJumpQuestion(entry.turn)}
+                  /* <FILEBOX_SPECIFIC_CODE> */onClick={() => { onDismiss?.(); onJumpQuestion(entry.turn); }}/* </FILEBOX_SPECIFIC_CODE> */
                   aria-current={active ? "true" : undefined}
                   /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minWidth": 0, "flexDirection": 'column', "alignItems": 'flex-end', "gap": 2, "alignSelf": 'flex-end', "borderRadius": radius.sm, "textAlign": 'end'})}/* </FILEBOX_SPECIFIC_CODE> */
                 >
@@ -212,14 +233,14 @@ export const SessionOutline = memo(function SessionOutline({
               {!onlyChapters && (
                 <button
                   type="button"
-                  onClick={() => onJumpReply(entry.turn)}
+                  /* <FILEBOX_SPECIFIC_CODE> */onClick={() => { onDismiss?.(); onJumpReply(entry.turn); }}/* </FILEBOX_SPECIFIC_CODE> */
                   /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minWidth": 0, "alignItems": 'flex-start', "gap": 6, "borderRadius": radius.sm, "textAlign": 'start'})}/* </FILEBOX_SPECIFIC_CODE> */
                 >
                   {/* AI 的输出：靠左，带 Agent 头像，正文不加底色 */}
                   <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"marginTop": 2})}/* </FILEBOX_SPECIFIC_CODE> */>
                     <SessionAgentAvatar />
                   </span>
-                  <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"marginInlineStart": -6, "display": 'flex', "minWidth": 0, "flex": '1 1 0%', "flexDirection": 'column', "gap": 2})}/* </FILEBOX_SPECIFIC_CODE> */>
+                  <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minWidth": 0, "flex": '1 1 0%', "flexDirection": 'column', "gap": 2})}/* </FILEBOX_SPECIFIC_CODE> */>
                     <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "alignItems": 'center', "gap": 4, "fontSize": '11px', "fontVariantNumeric": 'tabular-nums', "color": c.textMuted})}/* </FILEBOX_SPECIFIC_CODE> */>
                       {entry.steps > 0 &&
                         rt("outlineSteps", { count: entry.steps })}
@@ -247,4 +268,26 @@ export const SessionOutline = memo(function SessionOutline({
       </ol>
     </nav>
   );
+  // <FILEBOX_SPECIFIC_CODE>
+  if (!onDismiss) return panel;
+  return (
+    <dialog
+      ref={dialogRef}
+      role="dialog"
+      aria-label={rt("outlineToggle")}
+      onCancel={onDismiss}
+      onKeyDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onDismiss();
+      }}
+      style={{
+        position: "fixed", inset: 0, margin: 0, marginInlineStart: "auto",
+        width: "min(88vw, 340px)", maxWidth: "100%", height: "100%", maxHeight: "100%",
+        background: c.surface, color: c.text, border: 0, padding: 0, overflow: "hidden",
+      }}
+    >
+      {panel}
+    </dialog>
+  );
+  // </FILEBOX_SPECIFIC_CODE>
 });

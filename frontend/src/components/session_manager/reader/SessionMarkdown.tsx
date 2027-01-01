@@ -156,7 +156,7 @@ const bodyBase: CSSProperties = {
   minWidth: 0,
   overflowWrap: 'anywhere',
   lineHeight: 1.6,
-  fontSize: 13,
+  fontSize: "var(--reader-body-size, 13px)",
   color: c.text,
   fontFamily: font.sans,
 };
@@ -212,7 +212,7 @@ export const SessionMarkdown = memo(function SessionMarkdown({
   };
 
   return (
-    <div style={{ ...bodyBase, fontSize: variant === 'note' ? 12 : 13, color: variant === 'note' ? c.textSecondary : c.text, ...style }}>
+    <div style={{ ...bodyBase, fontSize: variant === 'note' ? 12 : bodyBase.fontSize, color: variant === 'note' ? c.textSecondary : c.text, ...style }}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{

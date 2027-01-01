@@ -1,8 +1,10 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); AppGlyph and APP_DISPLAY_NAME replacements.
 // Filebox custom compatibility module (browser + theme tokens, no Tauri/Radix/Tailwind/cc-switch settings).
 // <FILEBOX_SPECIFIC_CODE>
-import type { CSSProperties } from "react";
-import { c, fileType } from "../../../theme";
+import { useId, type CSSProperties } from "react";
+import { c } from "../../../theme";
+import { appMarks } from "./appMarks";
+import { isSessionAppId } from "../utils";
 
 export const APP_DISPLAY_NAME: Record<string, string> = {
   claude: "Claude Code",
@@ -27,27 +29,39 @@ export const APP_DISPLAY_NAME: Record<string, string> = {
   zcode: "ZCode",
 };
 
-const palette = [c.accent, fileType.python, fileType.data, fileType.image, fileType.doc, fileType.sheet];
-
 export function AppGlyph({ app, size = 16, style }: {
   app: string;
   size?: number;
   badgeClassName?: string;
   style?: CSSProperties;
 }) {
-  let hash = 0;
-  for (let i = 0; i < app.length; i++) hash = (hash * 31 + app.charCodeAt(i)) >>> 0;
-  const color = palette[hash % palette.length] ?? c.accent;
+  const id = useId();
+  const provider = app === "claude-desktop" ? "claude" : app;
+  const mark = isSessionAppId(provider) ? appMarks[provider] : null;
   return (
     <svg
       width={size}
       height={size}
       viewBox="0 0 16 16"
       aria-hidden="true"
-      style={{ display: "inline-block", flexShrink: 0, ...style }}
+      data-app-glyph={app}
+      fill="currentColor"
+      fillRule="evenodd"
+      style={{ display: "inline-block", flexShrink: 0, color: c.text, ...style }}
     >
-      <rect x="0.5" y="0.5" width="15" height="15" rx="3.5" fill={color} />
-      <circle cx="8" cy="8" r="3" fill="none" stroke={c.onAccent} strokeWidth="1.4" />
+      {typeof mark === "function" ? mark(id) : mark ?? (
+        <text x="8" y="12" textAnchor="middle" fontSize="12" fontWeight="600">
+          {Array.from(app.trim())[0]?.toUpperCase() || "?"}
+        </text>
+      )}
+      {provider === "claude" && (
+        <g stroke={c.text} strokeWidth="1.1" strokeLinejoin="round" strokeLinecap="round">
+          <rect x="8" y="9" width="8" height="7" rx="1" stroke="none" fill={c.surface} />
+          {app === "claude-desktop"
+            ? <path fill="none" d="M9 10h6v4H9zM12 14v1.5M10 15.5h4" />
+            : <path fill="none" d="m9.5 10.5 2 2-2 2M12.5 14.5H15" />}
+        </g>
+      )}
     </svg>
   );
 }

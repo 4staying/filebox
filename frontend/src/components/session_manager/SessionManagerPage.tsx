@@ -1,10 +1,10 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/components/sessions/SessionManagerPage.tsx
-/* <FILEBOX_SPECIFIC_CODE> */import type { CSSProperties } from "react";/* </FILEBOX_SPECIFIC_CODE> */
 /* <FILEBOX_SPECIFIC_CODE> */import { c, font, radius, shadow } from "../../theme";/* </FILEBOX_SPECIFIC_CODE> */
 /* <FILEBOX_SPECIFIC_CODE> */import { mergeStyles, hiddenStyle } from "./styleUtils";/* </FILEBOX_SPECIFIC_CODE> */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 // <FILEBOX_SPECIFIC_CODE>
 import { useTranslation } from "./i18n";
+import { CompactSessions, useSessionLayout } from "./compat/sessionLayout";
 import {
   defaultRangeExtractor,
   observeElementRect,
@@ -34,7 +34,6 @@ import {
 import { useSettings } from "./compat/useSettings";
 import {
   piKeys,
-  useDeleteSessionMutation,
   useSessionsQuery,
   useSettingsQuery,
 } from "./compat/query";
@@ -77,11 +76,11 @@ import { getSessionRowHeight, SessionItem } from "./SessionItem";
 // </FILEBOX_SPECIFIC_CODE>
 import { SessionReader } from "./reader/SessionReader";
 // <FILEBOX_SPECIFIC_CODE>
-import { sessionKeys, useSessionTranscript } from "./query/sessions";
+import { useSessionTranscript } from "./query/sessions";
 // </FILEBOX_SPECIFIC_CODE>
-import { SessionDeleteDialog, SessionSourcesDialog } from "./SessionDialogs";
+/* <FILEBOX_SPECIFIC_CODE> */import { SessionSourcesDialog } from "./SessionDialogs";/* </FILEBOX_SPECIFIC_CODE> */
 import {
-  canDeleteSession,
+  // <FILEBOX_SPECIFIC_CODE> Deleted canDeleteSession import. // </FILEBOX_SPECIFIC_CODE>
   formatRelativeTime,
   getSessionKey,
   groupSessionsByProject,
@@ -106,7 +105,7 @@ const CONTENT_SEARCH_TOGGLE_KEY = ["sessionContentSearchToggle"] as const;
 type AppFilter = SessionAppId | "all";
 type ArchiveFilter = "all" | "archived" | "unarchived";
 type GroupMode = "time" | "project";
-type DeleteSource = "row" | "reader" | "bar";
+// <FILEBOX_SPECIFIC_CODE> Deleted DeleteSource. // </FILEBOX_SPECIFIC_CODE>
 
 // 没有会话的应用（或明确传 "all"）落到「全部应用」
 const toAppFilter = (appId: string): AppFilter =>
@@ -163,8 +162,7 @@ type SessionListRow =
 /** 虚拟列表每种行的固定高度：时间分组标题 h-7、项目分组标题 h-9、会话行 h-14 */
 const LIST_ROW_HEIGHT = { time: 28, project: 36, session: 56 } as const;
 
-const linkButton =
-  /* <FILEBOX_SPECIFIC_CODE> */({"height": "22px", "borderRadius": "4px", "paddingLeft": 2, "paddingRight": 2, "fontSize": 12, "color": c.text, "textDecoration": 'underline'}) as CSSProperties/* </FILEBOX_SPECIFIC_CODE> */;
+// <FILEBOX_SPECIFIC_CODE> Deleted linkButton used by batch selection. // </FILEBOX_SPECIFIC_CODE>
 
 interface SessionManagerPageProps {
   /** 初始的应用筛选：侧栏进来是 "all"，应用页 ⋯ 进来是那个应用 */
@@ -229,17 +227,13 @@ export function SessionManagerPage({
     key: string;
     messageIndex: number;
   } | null>(null);
-  const [selectionMode, setSelectionMode] = useState(false);
-  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const [deleteTargets, setDeleteTargets] = useState<SessionMeta[] | null>(
-    null,
-  );
-  const deleteSourceRef = useRef<DeleteSource>("row");
-  const [isBatchDeleting, setIsBatchDeleting] = useState(false);
+  // <FILEBOX_SPECIFIC_CODE> Deleted batch selection, delete targets, source and pending state. // </FILEBOX_SPECIFIC_CODE>
   const [whereOpen, setWhereOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  // <FILEBOX_SPECIFIC_CODE>
+  const { pageRef, compact } = useSessionLayout();
+  const gutter = compact ? 12 : 24;
+  // </FILEBOX_SPECIFIC_CODE>
 
   useEffect(() => {
     setAppFilter(toAppFilter(appId));
@@ -464,17 +458,7 @@ export function SessionManagerPage({
     readerSession?.sourcePath,
   );
 
-  const deleteSessionMutation = useDeleteSessionMutation();
-  const isDeleting = deleteSessionMutation.isPending || isBatchDeleting;
-
-  // 清掉消失或不再符合归档条件的选择，避免批量删除包含筛选范围外的会话。
-  useEffect(() => {
-    const valid = new Set(archiveScopedSessions.map(getSessionKey));
-    setSelectedKeys((current) => {
-      const next = new Set([...current].filter((key) => valid.has(key)));
-      return next.size === current.size ? current : next;
-    });
-  }, [archiveScopedSessions]);
+  // <FILEBOX_SPECIFIC_CODE> Deleted delete mutation and selection cleanup effect. // </FILEBOX_SPECIFIC_CODE>
 
 // <FILEBOX_SPECIFIC_CODE>
 // Deleted terminalName memo (preferredTerminal label lookup for one-click resume buttons).
@@ -525,176 +509,10 @@ export function SessionManagerPage({
     }, 0);
   };
 
-  const enterSelection = (session?: SessionMeta) => {
-    setSelectionMode(true);
-    setSelectedKeys(
-      session && canDeleteSession(session)
-        ? new Set([getSessionKey(session)])
-        : new Set(),
-    );
-    setReaderKey(null);
-  };
-
-  const exitSelection = () => {
-    setSelectionMode(false);
-    setSelectedKeys(new Set());
-  };
-
-  const toggleSelected = (session: SessionMeta, checked: boolean) => {
-    if (!canDeleteSession(session)) return;
-    const key = getSessionKey(session);
-    setSelectedKeys((current) => {
-      const next = new Set(current);
-      if (checked) next.add(key);
-      else next.delete(key);
-      return next;
-    });
-  };
-
-  const selectedSessions = useMemo(
-    () =>
-      archiveScopedSessions.filter(
-        (session) =>
-          selectedKeys.has(getSessionKey(session)) && canDeleteSession(session),
-      ),
-    [archiveScopedSessions, selectedKeys],
-  );
-  const matchKeys = useMemo(
-    () => new Set(matches.map(getSessionKey)),
-    [matches],
-  );
-  const hiddenSelected = selectedSessions.filter(
-    (session) => !matchKeys.has(getSessionKey(session)),
-  ).length;
-
-  const openDelete = (targets: SessionMeta[], source: DeleteSource) => {
-    const deletable = targets.filter(canDeleteSession);
-    if (deletable.length === 0) return;
-    deleteSourceRef.current = source;
-    setDeleteTargets(deletable);
-  };
-
-  const cancelDelete = () => {
-    if (isDeleting) return;
-    setDeleteTargets(null);
-  };
-
-  const handleDeleteConfirm = async () => {
-    if (!deleteTargets || deleteTargets.length === 0 || isDeleting) return;
-    const targets = deleteTargets.filter(canDeleteSession);
-    const source = deleteSourceRef.current;
-    setDeleteTargets(null);
-    if (targets.length === 0) return;
-
-    if (targets.length === 1) {
-      const [target] = targets;
-      try {
-        await deleteSessionMutation.mutateAsync({
-          providerId: target.providerId,
-          sessionId: target.sessionId,
-          sourcePath: target.sourcePath!,
-        });
-      } catch {
-        // 失败的 toast 由 mutation 统一给
-        return;
-      }
-      setSelectedKeys((current) => {
-        const next = new Set(current);
-        next.delete(getSessionKey(target));
-        return next;
-      });
-      if (source === "bar") exitSelection();
-      if (readerKey === getSessionKey(target)) {
-        setReaderKey(null);
-        focusSoon(["session-search"]);
-      }
-      return;
-    }
-
-    setIsBatchDeleting(true);
-    try {
-      const results = await sessionsApi.deleteMany(
-        targets.map((session) => ({
-          providerId: session.providerId,
-          sessionId: session.sessionId,
-          sourcePath: session.sourcePath!,
-        })),
-      );
-
-      const deletedKeys = results
-        .filter((result) => result.success)
-        .map(
-          (result) =>
-            `${result.providerId}:${result.sessionId}:${result.sourcePath ?? ""}`,
-        );
-      const failedErrors = results
-        .filter((result) => !result.success)
-        .map((result) => result.error || t("common.unknown"));
-
-      if (deletedKeys.length > 0) {
-        const deletedKeySet = new Set(deletedKeys);
-        queryClient.setQueryData<SessionMeta[]>(["sessions"], (current) =>
-          (current ?? []).filter(
-            (session) => !deletedKeySet.has(getSessionKey(session)),
-          ),
-        );
-      }
-      results
-        .filter((result) => result.success)
-        .forEach((result) => {
-          queryClient.removeQueries({
-            queryKey: sessionKeys.messages(
-              result.providerId,
-              result.sourcePath,
-            ),
-          });
-          queryClient.removeQueries({
-            queryKey: sessionKeys.transcript(
-              result.providerId,
-              result.sourcePath,
-            ),
-          });
-        });
-
-      setSelectedKeys((current) => {
-        const next = new Set(current);
-        deletedKeys.forEach((key) => next.delete(key));
-        return next;
-      });
-
-      await queryClient.invalidateQueries({ queryKey: ["sessions"] });
-
-      if (deletedKeys.length > 0) {
-        toast.success(
-          t("sessionManager.batchDeleteSuccess", {
-            defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Deleted {{count}} sessions" /* </FILEBOX_SPECIFIC_CODE> */,
-            count: deletedKeys.length,
-          }),
-        );
-      }
-      if (failedErrors.length > 0) {
-        toast.error(
-          t("sessionManager.batchDeleteFailed", {
-            defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "{{failed}} sessions could not be deleted" /* </FILEBOX_SPECIFIC_CODE> */,
-            failed: failedErrors.length,
-          }),
-          { description: failedErrors[0] },
-        );
-      } else if (source === "bar") {
-        exitSelection();
-        focusSoon(["session-search"]);
-      }
-    } catch (error) {
-      toast.error(
-        extractErrorMessage(error) ||
-          t("sessionManager.batchDeleteRequestFailed", {
-            defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Batch delete failed. Please try again later." /* </FILEBOX_SPECIFIC_CODE> */,
-          }),
-      );
-    } finally {
-      setIsBatchDeleting(false);
-    }
-  };
+  // <FILEBOX_SPECIFIC_CODE>
+  // Deleted selection, counts, delete confirmation handlers, single/batch delete
+  // calls and their cache invalidation and toast logic (read-only filebox).
+  // </FILEBOX_SPECIFIC_CODE>
 
   const toggleGroup = (key: string) => {
     setExpanded((current) => {
@@ -739,8 +557,7 @@ export function SessionManagerPage({
     }
     if (readerSession) {
       backToList();
-    } else if (selectionMode) {
-      exitSelection();
+    // <FILEBOX_SPECIFIC_CODE> Deleted Escape handling for batch selection. // </FILEBOX_SPECIFIC_CODE>
     }
   };
 
@@ -782,8 +599,7 @@ export function SessionManagerPage({
         session={session}
         showAppIcon={showAppIcon}
         showDir={groupMode === "time"}
-        selectionMode={selectionMode}
-        isChecked={selectedKeys.has(key)}
+        /* <FILEBOX_SPECIFIC_CODE> Deleted selectionMode and isChecked (read-only filebox). </FILEBOX_SPECIFIC_CODE> */
         searchQuery={trimmedQuery}
         contentHit={trimmedQuery ? contentHitOf(session) : undefined}
         /* <FILEBOX_SPECIFIC_CODE> */ /* Deleted JSX prop launchTerminal= (external resume) */ /* </FILEBOX_SPECIFIC_CODE> */
@@ -791,8 +607,7 @@ export function SessionManagerPage({
         openButtonId={openButtonId(key)}
         onOpen={() => openReader(session)}
         onOpenAt={(messageIndex) => openReader(session, messageIndex)}
-        onToggleChecked={(checked) => toggleSelected(session, checked)}
-        onStartSelect={() => enterSelection(session)}
+        /* <FILEBOX_SPECIFIC_CODE> Deleted onToggleChecked and onStartSelect (read-only filebox). </FILEBOX_SPECIFIC_CODE> */
         /* <FILEBOX_SPECIFIC_CODE> */ /* Deleted JSX prop onLaunch= (external resume) */ /* </FILEBOX_SPECIFIC_CODE> */
         /* <FILEBOX_SPECIFIC_CODE> */ /* Modified onCopyResume below */
         onCopyResume={() =>
@@ -820,7 +635,7 @@ export function SessionManagerPage({
             }),
           )
         }
-        onDelete={() => openDelete([session], "row")}
+        /* <FILEBOX_SPECIFIC_CODE> Deleted onDelete (read-only filebox). </FILEBOX_SPECIFIC_CODE> */
       />
     );
   };
@@ -909,7 +724,7 @@ export function SessionManagerPage({
     estimateSize: (index) => {
       const row = listRows[index];
       if (row?.kind === "session" && trimmedQuery) {
-        return getSessionRowHeight(contentHitOf(row.session), selectionMode);
+        /* <FILEBOX_SPECIFIC_CODE> */return getSessionRowHeight(contentHitOf(row.session));/* </FILEBOX_SPECIFIC_CODE> */
       }
       return LIST_ROW_HEIGHT[row?.kind ?? "session"];
     },
@@ -927,7 +742,7 @@ export function SessionManagerPage({
   // 正文命中改变了行高（行下方的摘录），已缓存的位置要重新算
   useEffect(() => {
     listVirtualizer.measure();
-  }, [listVirtualizer, contentHits, selectionMode, trimmedQuery]);
+  /* <FILEBOX_SPECIFIC_CODE> */}, [listVirtualizer, contentHits, trimmedQuery]);/* </FILEBOX_SPECIFIC_CODE> */
 
   const renderProjectHeader = (
     group: (typeof projectGroups)[number],
@@ -976,9 +791,9 @@ export function SessionManagerPage({
               strokeWidth={2}
               /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"height": 16, "width": 16, "flexShrink": 0, "color": c.textSecondary}), ...((!open ? {} : {}))})}/* </FILEBOX_SPECIFIC_CODE> */
             />
-            <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"flexShrink": 0, "whiteSpace": 'nowrap'})}/* </FILEBOX_SPECIFIC_CODE> */>{group.label}</span>
+            <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "overflow": "hidden", "textOverflow": "ellipsis", "whiteSpace": 'nowrap'})}/* </FILEBOX_SPECIFIC_CODE> */>{group.label}</span>
             {fullPath && (
-              <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minWidth": 0, "whiteSpace": 'nowrap', "fontSize": 12, "fontWeight": 400, "color": c.textMuted})}/* </FILEBOX_SPECIFIC_CODE> */>
+              <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": compact ? "none" : "flex", "minWidth": 0, "overflow": "hidden", "whiteSpace": 'nowrap', "fontSize": 12, "fontWeight": 400, "color": c.textMuted})}/* </FILEBOX_SPECIFIC_CODE> */>
                 <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "overflow": 'hidden', "textOverflow": 'ellipsis', "whiteSpace": 'nowrap'})}/* </FILEBOX_SPECIFIC_CODE> */>{pathHead}</span>
                 <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"flexShrink": 0})}/* </FILEBOX_SPECIFIC_CODE> */>{pathTail}</span>
               </span>
@@ -986,7 +801,7 @@ export function SessionManagerPage({
           </button>
         </h3>
         <span
-          /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "maxWidth": "55%", "overflow": 'hidden', "textOverflow": 'ellipsis', "whiteSpace": 'nowrap', "fontSize": 12, "fontVariantNumeric": 'tabular-nums', "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */
+          /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "maxWidth": compact ? "47%" : "55%", "overflow": 'hidden', "textOverflow": 'ellipsis', "whiteSpace": 'nowrap', "fontSize": 12, "fontVariantNumeric": 'tabular-nums', "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */
           title={meta}
         >
           {meta}
@@ -1139,9 +954,11 @@ export function SessionManagerPage({
   return (
     <div
       /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minHeight": 0, "flex": '1 1 0%', "flexDirection": 'column'})}/* </FILEBOX_SPECIFIC_CODE> */
+      /* <FILEBOX_SPECIFIC_CODE> */ref={pageRef}/* </FILEBOX_SPECIFIC_CODE> */
       onKeyDown={handleRootKeyDown}
       onWheel={(event) => event.stopPropagation()}
     >
+      {/* <FILEBOX_SPECIFIC_CODE> */}<CompactSessions.Provider value={compact}>{/* </FILEBOX_SPECIFIC_CODE> */}
       {/* 阅读页自己画页头（返回、会话名和会话的操作并在一条里），这里只在列表时画 */}
       {!readerSession && (
         <AppPageHeader
@@ -1187,17 +1004,7 @@ export function SessionManagerPage({
                     defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Refresh list" /* </FILEBOX_SPECIFIC_CODE> */,
                   })}
                 </DropdownMenuItem>
-                <DropdownMenuItem
-                  /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({})}/* </FILEBOX_SPECIFIC_CODE> */
-                  onSelect={() => {
-                    enterSelection();
-                    focusSoon(["session-search"]);
-                  }}
-                >
-                  {t("sessionManager.selectMany", {
-                    defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Select multiple" /* </FILEBOX_SPECIFIC_CODE> */,
-                  })}
-                </DropdownMenuItem>
+                {/* <FILEBOX_SPECIFIC_CODE> Deleted session deletion UI (read-only filebox): Select multiple menu item. </FILEBOX_SPECIFIC_CODE> */}
                 {/* <FILEBOX_SPECIFIC_CODE> */}{/* Deleted preferred-terminal menu block */}{/* </FILEBOX_SPECIFIC_CODE> */}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
@@ -1260,7 +1067,7 @@ export function SessionManagerPage({
             onCopy={handleCopy}
             /* <FILEBOX_SPECIFIC_CODE> */ /* Deleted JSX prop onOpenTerminalSettings= (external resume) */ /* </FILEBOX_SPECIFIC_CODE> */
             onReload={() => void reloadMessages()}
-            onDelete={() => openDelete([readerSession], "reader")}
+            /* <FILEBOX_SPECIFIC_CODE> Deleted onDelete (read-only filebox). </FILEBOX_SPECIFIC_CODE> */
           />
         )}
 
@@ -1269,7 +1076,7 @@ export function SessionManagerPage({
           hidden={Boolean(readerSession)}
           /* <FILEBOX_SPECIFIC_CODE> */style={hiddenStyle(mergeStyles({...({"display": 'flex', "minHeight": 0, "flex": '1 1 0%', "flexDirection": 'column'}), ...((readerSession ? {"display": 'none'} : {}))}), Boolean(readerSession))}/* </FILEBOX_SPECIFIC_CODE> */
         >
-          <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "flexShrink": 0, "flexWrap": 'wrap', "alignItems": 'center', "gap": 8, "paddingLeft": 24, "paddingRight": 24, "paddingTop": 14})}/* </FILEBOX_SPECIFIC_CODE> */>
+          <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "flexShrink": 0, "flexWrap": 'wrap', "alignItems": 'center', "gap": 8, "paddingLeft": gutter, "paddingRight": gutter, "paddingTop": 14})}/* </FILEBOX_SPECIFIC_CODE> */>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -1458,7 +1265,7 @@ export function SessionManagerPage({
             contentSearchEnabled &&
             contentSearchError &&
             matches.length > 0 && (
-              <div role="status" /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"marginLeft": 24, "marginRight": 24, "marginTop": 8, "flexShrink": 0})}/* </FILEBOX_SPECIFIC_CODE> */>
+              <div role="status" /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"marginLeft": gutter, "marginRight": gutter, "marginTop": 8, "flexShrink": 0})}/* </FILEBOX_SPECIFIC_CODE> */>
                 <Notice
                   tone="warning"
                   title={t("sessionManager.contentSearchFailed", {
@@ -1483,7 +1290,7 @@ export function SessionManagerPage({
           {trimmedQuery && indexStatus?.running && (
             <p
               role="status"
-              /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"margin": 0, "marginLeft": 24, "marginRight": 24, "marginTop": 8, "flexShrink": 0, "fontSize": 12, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */
+              /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"margin": 0, "marginLeft": gutter, "marginRight": gutter, "marginTop": 8, "flexShrink": 0, "fontSize": 12, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */
             >
               {t("sessionManager.contentIndexing", {
                 defaultValue:
@@ -1495,7 +1302,7 @@ export function SessionManagerPage({
           )}
 
           {fromApp === "claude-desktop" && appFilter === "claude" && (
-            <p /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"margin": 0, "marginLeft": 24, "marginRight": 24, "marginTop": 8, "flexShrink": 0, "fontSize": 12, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */>
+            <p /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"margin": 0, "marginLeft": gutter, "marginRight": gutter, "marginTop": 8, "flexShrink": 0, "fontSize": 12, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */>
               {t("sessionManager.desktopNote", {
                 defaultValue:
                   /* <FILEBOX_SPECIFIC_CODE> */ "Claude Desktop has no session records of its own. Showing Claude Code sessions." /* </FILEBOX_SPECIFIC_CODE> */,
@@ -1504,7 +1311,7 @@ export function SessionManagerPage({
           )}
 
           {appFilter === "dsh" && (
-            <p /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"margin": 0, "marginLeft": 24, "marginRight": 24, "marginTop": 8, "flexShrink": 0, "fontSize": 12, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */>
+            <p /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"margin": 0, "marginLeft": gutter, "marginRight": gutter, "marginTop": 8, "flexShrink": 0, "fontSize": 12, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */>
               {t("sessionManager.dshMergedNote", {
                 defaultValue:
                   /* <FILEBOX_SPECIFIC_CODE> */ "DeepSeek Harness Web and Desktop share one set of session records, shown together here." /* </FILEBOX_SPECIFIC_CODE> */,
@@ -1513,7 +1320,7 @@ export function SessionManagerPage({
           )}
 
           {appFilter === "pi" && piStatus === "requires_project_context" && (
-            <div role="status" /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"marginLeft": 24, "marginRight": 24, "marginTop": 12, "flexShrink": 0})}/* </FILEBOX_SPECIFIC_CODE> */>
+            <div role="status" /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"marginLeft": gutter, "marginRight": gutter, "marginTop": 12, "flexShrink": 0})}/* </FILEBOX_SPECIFIC_CODE> */>
               <Notice
                 tone="warning"
                 title={
@@ -1532,7 +1339,7 @@ export function SessionManagerPage({
           )}
           {appFilter === "pi" &&
             (piStatus === "unavailable" || piSessionDiscovery.isError) && (
-              <div role="alert" /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"marginLeft": 24, "marginRight": 24, "marginTop": 12, "flexShrink": 0})}/* </FILEBOX_SPECIFIC_CODE> */>
+              <div role="alert" /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"marginLeft": gutter, "marginRight": gutter, "marginTop": 12, "flexShrink": 0})}/* </FILEBOX_SPECIFIC_CODE> */>
                 <Notice
                   tone="danger"
                   title={t("sessionManager.piDiscoveryUnavailable", {
@@ -1545,62 +1352,7 @@ export function SessionManagerPage({
               </div>
             )}
 
-          {selectionMode && (
-            <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "flexShrink": 0, "alignItems": 'center', "gap": 6, "whiteSpace": 'nowrap', "paddingLeft": 24, "paddingRight": 24, "paddingTop": 8, "fontSize": 12, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */>
-              <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"fontVariantNumeric": 'tabular-nums'})}/* </FILEBOX_SPECIFIC_CODE> */>
-                {trimmedQuery
-                  ? t("sessionManager.matchCount", {
-                      defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "{{count}} matching sessions" /* </FILEBOX_SPECIFIC_CODE> */,
-                      count: matches.length,
-                    })
-                  : t("sessionManager.totalCount", {
-                      defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "{{count}} sessions" /* </FILEBOX_SPECIFIC_CODE> */,
-                      count: matches.length,
-                    })}
-              </span>
-              <span aria-hidden="true">·</span>
-              <button
-                type="button"
-                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles((linkButton))}/* </FILEBOX_SPECIFIC_CODE> */
-                onClick={() =>
-                  setSelectedKeys((current) => {
-                    const next =
-                      activeArchiveFilter === "all"
-                        ? new Set(current)
-                        : new Set<string>();
-                    matches
-                      .filter(canDeleteSession)
-                      .forEach((session) => next.add(getSessionKey(session)));
-                    return next;
-                  })
-                }
-              >
-                {t("sessionManager.selectAllMatches", {
-                  defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Select all matches" /* </FILEBOX_SPECIFIC_CODE> */,
-                })}
-              </button>
-              <span aria-hidden="true">·</span>
-              <button
-                type="button"
-                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles((linkButton))}/* </FILEBOX_SPECIFIC_CODE> */
-                onClick={() => setSelectedKeys(new Set())}
-              >
-                {t("sessionManager.clearSelectionShort", {
-                  defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Clear" /* </FILEBOX_SPECIFIC_CODE> */,
-                })}
-              </button>
-              <span aria-hidden="true">·</span>
-              <button
-                type="button"
-                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles((linkButton))}/* </FILEBOX_SPECIFIC_CODE> */
-                onClick={exitSelection}
-              >
-                {t("sessionManager.exitSelection", {
-                  defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Done selecting" /* </FILEBOX_SPECIFIC_CODE> */,
-                })}
-              </button>
-            </div>
-          )}
+          {/* <FILEBOX_SPECIFIC_CODE> Deleted session deletion UI (read-only filebox): select all, clear and exit selection controls. </FILEBOX_SPECIFIC_CODE> */}
 
           {isLoading ? (
             <div
@@ -1624,12 +1376,12 @@ export function SessionManagerPage({
                   defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Sessions" /* </FILEBOX_SPECIFIC_CODE> */,
                 })}
                 ref={listScrollRef}
-                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"marginLeft": 24, "marginRight": 24, "marginTop": 12, "minHeight": 0, "flexShrink": 1, "overflowY": 'auto', "borderRadius": radius.lg, "borderWidth": 1, "borderStyle": 'solid', "borderColor": c.border, "background": c.surface}, { scrollPaddingTop: groupMode === "project" ? 44 : 8 })}/* </FILEBOX_SPECIFIC_CODE> */
+                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"marginLeft": gutter, "marginRight": gutter, "marginTop": 12, "minHeight": 0, "flexShrink": 1, "overflowY": 'auto', "borderRadius": radius.lg, "borderWidth": 1, "borderStyle": 'solid', "borderColor": c.border, "background": c.surface}, { scrollPaddingTop: groupMode === "project" ? 44 : 8 })}/* </FILEBOX_SPECIFIC_CODE> */
               >
                 {renderList()}
               </div>
               {appFilter === "hermes" && (
-                <p /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"margin": 0, "marginLeft": 24, "marginRight": 24, "marginTop": 8, "flexShrink": 0, "fontSize": 12, "color": c.textMuted})}/* </FILEBOX_SPECIFIC_CODE> */>
+                <p /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"margin": 0, "marginLeft": gutter, "marginRight": gutter, "marginTop": 8, "flexShrink": 0, "fontSize": 12, "color": c.textMuted})}/* </FILEBOX_SPECIFIC_CODE> */>
                   {t("sessionManager.hermesLimit", {
                     defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Hermes shows only the latest 500 sessions" /* </FILEBOX_SPECIFIC_CODE> */,
                   })}
@@ -1640,77 +1392,16 @@ export function SessionManagerPage({
           )}
           <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"height": 16, "flexShrink": 0})}/* </FILEBOX_SPECIFIC_CODE> */ />
 
-          {selectionMode && (
-            <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "height": 56, "flexShrink": 0, "alignItems": 'center', "gap": 8, "borderTopWidth": 1, "borderTopStyle": 'solid', "borderColor": c.border, "background": c.surface, "paddingInlineEnd": 16, "paddingInlineStart": 24})}/* </FILEBOX_SPECIFIC_CODE> */>
-              <span
-                role="status"
-                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "flex": '1 1 0%', "overflow": 'hidden', "textOverflow": 'ellipsis', "whiteSpace": 'nowrap', "fontSize": 13, "color": c.text})}/* </FILEBOX_SPECIFIC_CODE> */
-              >
-                <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"fontWeight": 500})}/* </FILEBOX_SPECIFIC_CODE> */>
-                  {selectedSessions.length
-                    ? t("sessionManager.selectedSessions", {
-                        defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "{{count}} sessions selected" /* </FILEBOX_SPECIFIC_CODE> */,
-                        count: selectedSessions.length,
-                      })
-                    : t("sessionManager.noneSelected", {
-                        defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "No sessions selected" /* </FILEBOX_SPECIFIC_CODE> */,
-                      })}
-                </span>
-                {hiddenSelected > 0 && (
-                  <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"fontSize": 12, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */>
-                    {t("sessionManager.hiddenSelected", {
-                      defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ ", {{count}} not in the current results" /* </FILEBOX_SPECIFIC_CODE> */,
-                      count: hiddenSelected,
-                    })}
-                  </span>
-                )}
-              </span>
-              <Button variant="neutral" size="regular" onClick={exitSelection}>
-                {t("common.cancel", { defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Cancel" /* </FILEBOX_SPECIFIC_CODE> */ })}
-              </Button>
-              <Button
-                variant="solid"
-                size="regular"
-                disabled={isDeleting || selectedSessions.length === 0}
-                onClick={() => openDelete(selectedSessions, "bar")}
-              >
-                {isBatchDeleting
-                  ? t("sessionManager.batchDeleting", {
-                      defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Deleting..." /* </FILEBOX_SPECIFIC_CODE> */,
-                    })
-                  : selectedSessions.length
-                    ? t("sessionManager.deleteCountEllipsis", {
-                        defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Delete {{count}} sessions" /* </FILEBOX_SPECIFIC_CODE> */,
-                        count: selectedSessions.length,
-                      })
-                    : t("sessionManager.deleteSessionEllipsis", {
-                        defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Delete sessions" /* </FILEBOX_SPECIFIC_CODE> */,
-                      })}
-              </Button>
-            </div>
-          )}
+          {/* <FILEBOX_SPECIFIC_CODE> Deleted session deletion UI (read-only filebox): selected count and batch delete bar. </FILEBOX_SPECIFIC_CODE> */}
         </div>
       </div>
 
-      <SessionDeleteDialog
-        targets={deleteTargets}
-        archiveSelection={
-          appFilter === "codex" && deleteSourceRef.current === "bar"
-            ? {
-                status: archiveLabels[activeArchiveFilter],
-                query: trimmedQuery,
-                hiddenCount: hiddenSelected,
-              }
-            : undefined
-        }
-        pending={isDeleting}
-        onConfirm={() => void handleDeleteConfirm()}
-        onCancel={cancelDelete}
-      />
+      {/* <FILEBOX_SPECIFIC_CODE> Deleted session deletion UI (read-only filebox): SessionDeleteDialog. </FILEBOX_SPECIFIC_CODE> */}
       <SessionSourcesDialog
         open={whereOpen}
         onClose={() => setWhereOpen(false)}
       />
+      {/* <FILEBOX_SPECIFIC_CODE> */}</CompactSessions.Provider>{/* </FILEBOX_SPECIFIC_CODE> */}
     </div>
   );
 }

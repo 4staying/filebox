@@ -121,7 +121,7 @@ export const SessionFinalReply = memo(function SessionFinalReply({
   return (
     <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"position": 'relative', "minWidth": 0, "paddingLeft": 6, "paddingRight": 6, "paddingTop": 4, "paddingBottom": 4})}/* </FILEBOX_SPECIFIC_CODE> */>
       {/* Agent 名、时间、模型已在头像旁那一行显示；这里只留悬停出现的复制 */}
-      <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"position": 'absolute', "insetInlineEnd": 0, "top": 0})}/* </FILEBOX_SPECIFIC_CODE> */>
+      <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"position": 'absolute', "insetInlineEnd": 0, "top": 12})}/* </FILEBOX_SPECIFIC_CODE> */>
         <HoverTip
           content={t("sessionManager.copyShort", { defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Copy" /* </FILEBOX_SPECIFIC_CODE> */ })}
         >
@@ -138,7 +138,7 @@ export const SessionFinalReply = memo(function SessionFinalReply({
                 }),
               )
             }
-            /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({}), ...({})})}/* </FILEBOX_SPECIFIC_CODE> */
+            /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({ display: "inline-flex", color: c.textMuted })}/* </FILEBOX_SPECIFIC_CODE> */
           >
             <Copy aria-hidden /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"height": 14, "width": 14})}/* </FILEBOX_SPECIFIC_CODE> */ strokeWidth={1.5} />
           </button>

@@ -71,45 +71,7 @@ export const SESSION_SOURCE_PATHS: Record<SessionAppId, string[]> = {
   stepcode: ["~/.stepcode/agent/sessions"],
 };
 
-/** 这些应用的会话只能在原软件里删（后端也会拒绝）：只删文件会让它们自己的索引失效。 */
-const NATIVE_DELETE_HINT_KEYS: Record<string, string> = {
-  mcode: "sessionManager.mcodeDeleteHint",
-  dsh: "dsh.deleteSessionHint",
-  copilot: "sessionManager.copilotDeleteHint",
-  workbuddy: "workbuddy.deleteSessionHint",
-  codebuddy: "sessionManager.codebuddyDeleteHint",
-  zcode: "sessionManager.zcodeDeleteHint",
-  qoder: "qoder.deleteSessionHint",
-};
-
-/** Antigravity 只有 CLI 的会话（`antigravity-cli/brain`）能在这里删（后端连索引一起清）；
- *  桌面版（`antigravity/brain`）、独立 IDE（`antigravity-ide/brain`）和 ACP 客户端
- *  （`antigravity-acp/brain`，如 T3 Code；Orca 是 `agy-sessions/<hash>/brain`）的会话索引由原软件维护，
- *  没有导出记录的会话也没有可删的来源。 */
-const agyDeleteBlocked = (session: SessionMeta) =>
-  !session.sourcePath ||
-  !/[\\/]antigravity-cli[\\/]brain[\\/]/.test(session.sourcePath);
-
-/** 不能在 CC Switch 里删除时，提示去哪里删的文案 key。 */
-export const nativeDeleteHintKey = (
-  session: SessionMeta,
-): string | undefined => {
-  if (session.providerId === "agy") {
-    return agyDeleteBlocked(session)
-      ? "sessionManager.agyDeleteHint"
-      : undefined;
-  }
-  // OpenClaw 数据库里的会话由它的 Gateway 管理；旧版的 JSONL 会话仍可在这里删
-  if (session.providerId === "openclaw") {
-    return session.sourcePath?.startsWith("openclaw-sqlite:")
-      ? "sessionManager.openclawDeleteHint"
-      : undefined;
-  }
-  return NATIVE_DELETE_HINT_KEYS[session.providerId];
-};
-
-export const canDeleteSession = (session: SessionMeta) =>
-  Boolean(session.sourcePath) && !nativeDeleteHintKey(session);
+// <FILEBOX_SPECIFIC_CODE> Deleted NATIVE_DELETE_HINT_KEYS, agyDeleteBlocked, nativeDeleteHintKey and canDeleteSession (read-only filebox). // </FILEBOX_SPECIFIC_CODE>
 
 export interface SessionProjectGroup {
   key: string;

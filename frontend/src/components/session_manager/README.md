@@ -26,6 +26,7 @@ Filebox 宿主把请求绑定到当前 Agent 注册，包括队列中的操作�
 | src/hooks/useSessionSearch.ts、useSessionContentSearch.ts | hooks/ 同名文件 | 元数据搜索不变；正文搜索去掉 Tauri listen，改用 transport 订阅 |
 | src/lib/query/sessions.ts | query/sessions.ts | 保留上游分块合流、LRU 图片 Blob 缓存与分页逻辑，import 改到本地运行时 |
 | src/lib/api/sessions.ts | api/sessions.ts（去 Tauri 重写） | 改为调用 SessionManagerTransport 的 sessionsApi；删除 invoke/Channel 以及恢复启动与删除调用 |
+| src/components/shell/AppGlyph.tsx、src/icons/extracted/index.ts 与 antigravity.svg | compat/AppGlyph.tsx、compat/appMarks.tsx | 按上游应用 ID 映射 19 个来源。16 像素内联 SVG 简化渐变、蒙版和模糊效果，Hermes、ZCode 依据同目录的 PNG 重绘。颜色取自 theme.ts，未知应用回退到首字。 |
 | 本地支撑模块 | ui/、compat/、icons.tsx、queryRuntime.ts、virtualizer.ts、i18n.ts、api/transport.ts、api/protocol.ts、styleUtils.ts | filebox 自写的零第三方依赖替代层（头注同样注明上游基线 commit 与版本） |
 
 ## 去中文：只保留英文文案
@@ -38,7 +39,8 @@ Filebox 宿主把请求绑定到当前 Agent 注册，包括队列中的操作�
   - filebox.sessionManager.groupMode
   - filebox.sessionManager.expandedProjects
   - filebox.sessionReader.expandTimelines
-  - filebox.sessionReader.outline
+  - filebox.sessionReader.outline（仅用于宽屏常驻目录）
+- compat/sessionLayout.ts 观察 Sessions 实际可用宽度。小于 720 像素时，目录改用临时对话框，选中条目后关闭。导出和复制恢复命令在阅读页更多菜单中，窄屏操作不改动宽屏目录偏好。
 - 「搜索消息正文」开关不再写 cc-switch 设置或 Tauri store，而是通过自定义接口 getSettings / updateSettings 读写 Agent 上 filebox 存储的 <data_dir>/session_manager/settings.json。
 - Pi 会话目录状态（piSessionDiscovery）由原本的 cc-switch piApi 改为调用自定义协议 sessionsApi.getPiSessionDiscovery()，数据来自后端 provider 原生扫描。
 
@@ -70,11 +72,12 @@ Filebox 宿主把请求绑定到当前 Agent 注册，包括队列中的操作�
   - **react-i18next**：替换为本地英文词典 i18n.ts。
   - **@codemirror/lang-markdown**：改用 filebox 已有的 react-markdown 与 remark-gfm。
   - **@tauri-apps/api 及相关插件**：完全移除。
-- **构建结果验证**：模块通过 `WorkspaceContent.tsx` 中的 `React.lazy` 按需加载，Vite 将其拆分为独立的 `SessionManagerView-*.js` chunk（约 258 KB），首屏主 `index` chunk 保持约 538 KB 且不包含会话管理代码；产物只使用本地组件和已有的 react-markdown，不引入 Tailwind/Radix/TanStack 等包。
+- **构建结果验证**：模块通过 `WorkspaceContent.tsx` 中的 `React.lazy` 按需加载，Vite 将其拆分为独立的 `SessionManagerView-*.js` chunk（约 277 KB，gzip 后约 82 KB），首屏主 `index` chunk 保持约 538 KB 且不包含会话管理代码；产物只使用本地组件和已有的 react-markdown，不引入 Tailwind/Radix/TanStack 等包。
 - **接入 UI 前需知**：当前内联样式转换以保证结构/功能和类型正确为优先，接入主界面正式对用户开放前，建议做一次视觉细节走查（尤其是被跳过的 hover 伪类与非标准类名映射部分）并按 filebox AGENTS.md 规则检查 UI 细节。
 
 ## 只读安全边界
-- 会话删除在 filebox 中不可用：useDeleteSessionMutation 会拒绝并报英文提示；sessionsApi.deleteMany 只返回各项失败的只读说明、不发出任何删除请求；后端同样拒绝执行删除。列表页原有的删除按钮代码仅为减少上游差异保留在源码中（或在后续接入时隐藏），点击不会删除任何文件。
+- Filebox 只读浏览会话。列表和阅读器不显示删除菜单、原应用删除提示、批量选择和确认弹窗。移植时已移除对应的选择状态、删除回调、前端删除接口和提示词条。后端仍拒绝删除操作。
+- 同步后使用 frontend/e2e/session-mobile.live.ts 验证列表和阅读器菜单、应用图标、窄屏正文、查找、目录跳转和宽屏偏好。
 
 ## 修改/删除标记与同步规则
 - 每个文件第 1 行起均写明上游来源 v4.0.67 与 commit（本地新写的替代模块也标明该基线 commit 与版本）。

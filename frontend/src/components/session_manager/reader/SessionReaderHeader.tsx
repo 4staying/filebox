@@ -3,6 +3,7 @@
 // <FILEBOX_SPECIFIC_CODE>
 import { c, radius, shadow } from "../../../theme";
 import { mergeStyles } from "../styleUtils";
+import { useCompactSessions } from "../compat/sessionLayout";
 // </FILEBOX_SPECIFIC_CODE>
 import { memo, type ReactNode, type RefObject } from "react";
 // <FILEBOX_SPECIFIC_CODE>
@@ -21,7 +22,6 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
 import { HoverTip } from "../ui/hover-tip";
@@ -43,7 +43,7 @@ import {
   parseFiniteNumber,
 } from "../compat/format";
 // Deleted unused import from ../SessionItem (no remaining references).
-import { canDeleteSession, nativeDeleteHintKey, formatClock, formatShortDateTime, isSessionAppId } from "../utils";
+import { formatClock, formatShortDateTime, isSessionAppId } from "../utils";
 // </FILEBOX_SPECIFIC_CODE>
 import { useReaderT } from "./i18n";
 import { PathChip } from "./PathChip";
@@ -83,7 +83,7 @@ export interface SessionReaderHeaderProps {
   // Deleted external-resume prop/param: onOpenTerminalSettings
   // </FILEBOX_SPECIFIC_CODE>
   onReload: () => void;
-  onDelete: () => void;
+  // <FILEBOX_SPECIFIC_CODE> Deleted onDelete. // </FILEBOX_SPECIFIC_CODE>
 }
 
 export const SessionReaderHeader = memo(function SessionReaderHeader({
@@ -111,26 +111,25 @@ export const SessionReaderHeader = memo(function SessionReaderHeader({
   // Deleted external-resume prop/param: onOpenTerminalSettings
   // </FILEBOX_SPECIFIC_CODE>
   onReload,
-  onDelete,
+  // <FILEBOX_SPECIFIC_CODE> Deleted onDelete. // </FILEBOX_SPECIFIC_CODE>
 }: SessionReaderHeaderProps) {
   const { t } = useTranslation();
   const rt = useReaderT();
   const appId = isSessionAppId(session.providerId) ? session.providerId : null;
   // <FILEBOX_SPECIFIC_CODE> Deleted unused isCodex flag after external resume removal. // </FILEBOX_SPECIFIC_CODE>
   const command = session.resumeCommand;
-  const deletable = canDeleteSession(session);
-  // 只能在原软件里删的会话：说明去哪里删（与列表项的提示同一来源）
-  const deleteHintKey = nativeDeleteHintKey(session);
+  // <FILEBOX_SPECIFIC_CODE> Deleted provider deletion eligibility and native app hint. // </FILEBOX_SPECIFIC_CODE>
 
 // <FILEBOX_SPECIFIC_CODE>
 // Deleted all launch-in-app/terminal resume UI: launchLabel, split Play Resume button, terminal dropdown,
 // onLaunch menu item, change-terminal item, codex resume note, and launchTerminal icon fallback.
 // Retained below: clipboard-only Copy resume command button.
+const compact = useCompactSessions();
 const copyResume = () =>
   command &&
   onCopy(command, t("sessionManager.resumeCommandCopied", { defaultValue: "Resume command copied" }));
 
-const resume: ReactNode = command ? (
+const resume: ReactNode = command && !compact ? (
   <Button variant="neutral" size="regular" onClick={copyResume} style={{ flexShrink: 0 }}>
     <Copy style={{ width: 14, height: 14 }} strokeWidth={1.8} />
     {t("sessionManager.copyResumeCommand", { defaultValue: "Copy resume command" })}
@@ -159,6 +158,13 @@ const resume: ReactNode = command ? (
         align="end"
         /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"width": "230px", "borderRadius": radius.lg, "padding": 4, "boxShadow": shadow.md})}/* </FILEBOX_SPECIFIC_CODE> */
       >
+        {/* <FILEBOX_SPECIFIC_CODE> */}
+        {compact && command && (
+          <DropdownMenuItem onSelect={copyResume}>
+            {t("sessionManager.copyResumeCommand", { defaultValue: "Copy resume command" })}
+          </DropdownMenuItem>
+        )}
+        {/* </FILEBOX_SPECIFIC_CODE> */}
         <DropdownMenuItem
           /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({})}/* </FILEBOX_SPECIFIC_CODE> */
           disabled={!canCopyMarkdown}
@@ -176,8 +182,7 @@ const resume: ReactNode = command ? (
           {rt("exportMarkdown")}
         </DropdownMenuItem>
         <DropdownMenuCheckboxItem
-          // 左边留出勾选标记的位置，避免和文字重叠
-          /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({}), ...({"paddingInlineStart": 32})})}/* </FILEBOX_SPECIFIC_CODE> */
+          /* <FILEBOX_SPECIFIC_CODE> Deleted leading padding for the upstream absolute checkmark. </FILEBOX_SPECIFIC_CODE> */
           checked={includeThinking}
           onCheckedChange={(value) => onIncludeThinkingChange(value === true)}
           onSelect={(event) => event.preventDefault()}
@@ -217,19 +222,7 @@ const resume: ReactNode = command ? (
         <DropdownMenuItem /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({})}/* </FILEBOX_SPECIFIC_CODE> */ onSelect={onReload}>
           {t("sessionManager.reload", { defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Reload" /* </FILEBOX_SPECIFIC_CODE> */ })}
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({}), ...((deletable ? {"color": c.danger} : {"color": c.textMuted}))})}/* </FILEBOX_SPECIFIC_CODE> */
-          disabled={!deletable}
-          onSelect={onDelete}
-        >
-          {t("sessionManager.deleteEllipsis", { defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Delete" /* </FILEBOX_SPECIFIC_CODE> */ })}
-        </DropdownMenuItem>
-        {!deletable && deleteHintKey && (
-          <p /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"paddingLeft": 10, "paddingRight": 10, "paddingBottom": 6, "fontSize": 12, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */>
-            {t(deleteHintKey)}
-          </p>
-        )}
+        {/* <FILEBOX_SPECIFIC_CODE> Deleted session deletion UI (read-only filebox): separator, Delete action and native app hint. </FILEBOX_SPECIFIC_CODE> */}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -450,12 +443,15 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
     session.createdAt,
     session.lastActiveAt,
   );
+  // <FILEBOX_SPECIFIC_CODE>
+  const compact = useCompactSessions();
+  // </FILEBOX_SPECIFIC_CODE>
   const toolCount = turnIndex.reduce((sum, item) => sum + item.stepCount, 0);
 
   return (
-    <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "flexShrink": 0, "flexDirection": 'column', "gap": 6, "borderBottomWidth": 1, "borderBottomStyle": 'solid', "borderColor": c.border, "paddingTop": 8, "paddingBottom": 8, "paddingInlineEnd": 16, "paddingInlineStart": 24})}/* </FILEBOX_SPECIFIC_CODE> */>
-      <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minHeight": 32, "flexWrap": 'wrap', "alignItems": 'center', "columnGap": 16, "rowGap": 8})}/* </FILEBOX_SPECIFIC_CODE> */>
-        <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "flex": '1 1 0%', "flexBasis": 288})}/* </FILEBOX_SPECIFIC_CODE> */>
+    <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "flexShrink": 0, "flexDirection": 'column', "gap": 6, "borderBottomWidth": 1, "borderBottomStyle": 'solid', "borderColor": c.border, "paddingTop": 8, "paddingBottom": 8, "paddingInlineEnd": compact ? 12 : 16, "paddingInlineStart": compact ? 12 : 24})}/* </FILEBOX_SPECIFIC_CODE> */>
+      <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minHeight": 32, "flexWrap": 'wrap', "alignItems": 'center', "columnGap": 16, "rowGap": compact ? 4 : 8})}/* </FILEBOX_SPECIFIC_CODE> */>
+        <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "flex": '1 1 0%', "flexBasis": compact ? 210 : 288})}/* </FILEBOX_SPECIFIC_CODE> */>
           {session.projectDir ? (
             <PathChip path={session.projectDir} /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"maxWidth": '100%'})}/* </FILEBOX_SPECIFIC_CODE> */ />
           ) : (
@@ -468,7 +464,7 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
         </div>
 
         {!failed && (
-          <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "flexShrink": 0, "alignItems": 'center', "gap": 2})}/* </FILEBOX_SPECIFIC_CODE> */>
+          <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "flexShrink": 0, "alignItems": 'center', "gap": compact ? 6 : 2, "flexWrap": "wrap"})}/* </FILEBOX_SPECIFIC_CODE> */>
             <HoverTip content={rt("outlineToggle")}>
               <button
                 type="button"
@@ -507,11 +503,10 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
               </HoverTip>
               <DropdownMenuContent
                 align="end"
-                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"width": "220px", "borderRadius": radius.lg, "padding": 4, "boxShadow": shadow.md})}/* </FILEBOX_SPECIFIC_CODE> */
+                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"width": "max-content", "borderRadius": radius.lg, "padding": 4, "boxShadow": shadow.md})}/* </FILEBOX_SPECIFIC_CODE> */
               >
                 <DropdownMenuCheckboxItem
-                  // 左边留出勾选标记的位置，避免和文字重叠
-                  /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({}), ...({"paddingInlineStart": 32})})}/* </FILEBOX_SPECIFIC_CODE> */
+                  /* <FILEBOX_SPECIFIC_CODE> Deleted leading padding for the upstream absolute checkmark. </FILEBOX_SPECIFIC_CODE> */
                   checked={expandAll}
                   onCheckedChange={(value) => onExpandAllChange(value === true)}
                   onSelect={(event) => event.preventDefault()}
@@ -519,8 +514,7 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
                   {rt("expandAllTimelines")}
                 </DropdownMenuCheckboxItem>
                 <DropdownMenuCheckboxItem
-                  // 左边留出勾选标记的位置，避免和文字重叠
-                  /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({}), ...({"paddingInlineStart": 32})})}/* </FILEBOX_SPECIFIC_CODE> */
+                  /* <FILEBOX_SPECIFIC_CODE> Deleted leading padding for the upstream absolute checkmark. </FILEBOX_SPECIFIC_CODE> */
                   checked={showInjected}
                   onCheckedChange={(value) =>
                     onShowInjectedChange(value === true)
@@ -531,17 +525,22 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
                 </DropdownMenuCheckboxItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            <HoverTip content={rt("exportMarkdown")}>
-              <button
-                type="button"
-                aria-label={rt("exportMarkdown")}
-                disabled={!canExportMarkdown}
-                onClick={onExportMarkdown}
-                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...((readerIconButton)), ...({"height": 32, "width": 32})})}/* </FILEBOX_SPECIFIC_CODE> */
-              >
-                <Download /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"height": 16, "width": 16})}/* </FILEBOX_SPECIFIC_CODE> */ strokeWidth={1.5} />
-              </button>
-            </HoverTip>
+            {/* <FILEBOX_SPECIFIC_CODE> */}
+            {/* Export stays in the More menu on narrow screens. */}
+            {!compact && (
+              <HoverTip content={rt("exportMarkdown")}>
+                <button
+                  type="button"
+                  aria-label={rt("exportMarkdown")}
+                  disabled={!canExportMarkdown}
+                  onClick={onExportMarkdown}
+                  /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...((readerIconButton)), ...({"height": 32, "width": 32})})}/* </FILEBOX_SPECIFIC_CODE> */
+                >
+                  <Download /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"height": 16, "width": 16})}/* </FILEBOX_SPECIFIC_CODE> */ strokeWidth={1.5} />
+                </button>
+              </HoverTip>
+            )}
+            {/* </FILEBOX_SPECIFIC_CODE> */}
             {!find.open && (
               <HoverTip
                 content={t("sessionManager.findShort", {
@@ -570,7 +569,7 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
             aria-label={t("sessionManager.findInSession", {
               defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Find in session" /* </FILEBOX_SPECIFIC_CODE> */,
             })}
-            /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "flexShrink": 0, "alignItems": 'center', "gap": 2})}/* </FILEBOX_SPECIFIC_CODE> */
+            /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minWidth": 0, "width": compact ? "100%" : undefined, "alignItems": 'center', "gap": 2})}/* </FILEBOX_SPECIFIC_CODE> */
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.stopPropagation();
@@ -581,10 +580,10 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
               }
             }}
           >
-            <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"position": 'relative', "width": "148px"})}/* </FILEBOX_SPECIFIC_CODE> */>
+            <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"position": 'relative', "minWidth": 0, "flex": compact ? "1 1 0%" : "0 1 148px"})}/* </FILEBOX_SPECIFIC_CODE> */>
               <Search
                 aria-hidden="true"
-                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"pointerEvents": 'none', "position": 'absolute', "insetInlineStart": 8, "top": "50%", "height": 14, "width": 14, "color": c.textMuted})}/* </FILEBOX_SPECIFIC_CODE> */
+                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"pointerEvents": 'none', "position": 'absolute', "insetInlineStart": 8, "top": "50%", "transform": "translateY(-50%)", "height": 14, "width": 14, "color": c.textMuted})}/* </FILEBOX_SPECIFIC_CODE> */
                 strokeWidth={1.5}
               />
               <input
@@ -602,12 +601,12 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
-                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({}), ...({"height": 28, "paddingInlineEnd": 8, "paddingInlineStart": 28, "fontSize": 12})})}/* </FILEBOX_SPECIFIC_CODE> */
+                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({}), ...({"height": 28, "width": "100%", "boxSizing": "border-box", "border": "1px solid " + c.border, "borderRadius": radius.sm, "background": c.surface, "paddingInlineEnd": 8, "paddingInlineStart": 28, "fontSize": 12})})}/* </FILEBOX_SPECIFIC_CODE> */
               />
             </div>
             <span
               role="status"
-              /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 48, "textAlign": 'center', "fontSize": 12, "fontVariantNumeric": 'tabular-nums', "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */
+              /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 48, "whiteSpace": "nowrap", "textAlign": 'center', "fontSize": 12, "fontVariantNumeric": 'tabular-nums', "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */
             >
               {find.query.trim() ? `${find.current} / ${find.total}` : ""}
             </span>
