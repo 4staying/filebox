@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use crate::error::AppError;
 
@@ -19,6 +20,11 @@ pub struct PersistedSessionSettings {
     pub session_content_search_enabled: bool,
     #[serde(default)]
     pub provider_config_dirs: BTreeMap<String, String>,
+}
+
+fn settings_cache() -> &'static Mutex<Option<(PathBuf, Instant, PersistedSessionSettings)>> {
+    static CACHE: OnceLock<Mutex<Option<(PathBuf, Instant, PersistedSessionSettings)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
 }
 
 #[derive(Debug)]
@@ -45,6 +51,24 @@ impl SessionManagerStorage {
     pub fn data_dir(&self) -> &Path { &self.data_dir }
     pub fn root_dir(&self) -> &Path { &self.root_dir }
 
+    /// Directory for SQLite cache databases. Honors FILEBOX_SESSION_CACHE_DIR (and
+    /// FILEBOX_AGENT_SESSION_CACHE_DIR) so HPC nodes can place caches on node-local disk.
+    pub fn cache_dir(&self) -> PathBuf {
+        for key in ["FILEBOX_SESSION_CACHE_DIR", "FILEBOX_AGENT_SESSION_CACHE_DIR"] {
+            if let Some(dir) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+                let p = PathBuf::from(dir);
+                if !p.as_os_str().is_empty() { return p; }
+            }
+        }
+        self.root_dir.clone()
+    }
+
+    pub fn ensure_cache_dir(&self) -> Result<PathBuf, AppError> {
+        let dir = self.cache_dir();
+        crate::fs_probe::create_private_dir(&dir).map_err(AppError::Io)?;
+        Ok(dir)
+    }
+
     pub fn ensure_root_dir(&self) -> Result<&Path, AppError> {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
@@ -57,11 +81,23 @@ impl SessionManagerStorage {
         Ok(&self.root_dir)
     }
 
-    pub fn index_path(&self) -> PathBuf { self.root_dir.join("session-index.db") }
+    pub fn index_path(&self) -> PathBuf { self.cache_dir().join("session-index.db") }
+    pub fn catalog_path(&self) -> PathBuf { self.cache_dir().join("session-catalog.db") }
     pub fn settings_path(&self) -> PathBuf { self.root_dir.join("settings.json") }
 
     pub fn load_settings(&self) -> PersistedSessionSettings {
-        self.try_load_settings().unwrap_or_default()
+        let path = self.settings_path();
+        {
+            let cache = settings_cache().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_path, at, settings)) = cache.as_ref() {
+                if *cached_path == path && at.elapsed().as_secs() < 2 {
+                    return settings.clone();
+                }
+            }
+        }
+        let loaded = self.try_load_settings().unwrap_or_default();
+        *settings_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some((path, Instant::now(), loaded.clone()));
+        loaded
     }
 
     // Discovery may fall back to defaults, but a failed read must never
@@ -88,6 +124,7 @@ impl SessionManagerStorage {
             fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o600))?;
         }
         tmp.persist(self.settings_path()).map_err(|e| AppError::Io(e.error))?;
+        *settings_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(())
     }
 }

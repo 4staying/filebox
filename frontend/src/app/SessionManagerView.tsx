@@ -8,8 +8,9 @@ import { createFileboxSessionTransport } from './sessionTransport';
 export const SessionManagerView = memo(function SessionManagerView({ agent }: { agent: AgentInfo }) {
   // On reconnect retire the old request/cache scope, keeping the reader
   // selection and filters for the same Agent. WorkspaceContent keys Agent changes.
-  const transport = useMemo(() => createFileboxSessionTransport(agent.id, agent.registration_id),
-    [agent.id, agent.registration_id]);
+  const scanTasks = Boolean(agent.capabilities?.session_scan_tasks);
+  const transport = useMemo(() => createFileboxSessionTransport(agent.id, agent.registration_id, scanTasks),
+    [agent.id, agent.registration_id, scanTasks]);
 
   if (!agent.capabilities?.session_manager) {
     return (
@@ -39,4 +40,5 @@ export const SessionManagerView = memo(function SessionManagerView({ agent }: { 
   );
 }, (prev, next) => prev.agent.id === next.agent.id &&
   prev.agent.capabilities?.session_manager === next.agent.capabilities?.session_manager &&
+  prev.agent.capabilities?.session_scan_tasks === next.agent.capabilities?.session_scan_tasks &&
   prev.agent.registration_id === next.agent.registration_id);

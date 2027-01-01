@@ -15,8 +15,10 @@ use crate::session_manager::SessionMeta;
 
 /// Completeness belongs to one scan, never to the cached result of a previous scan.
 /// Missing paths are a successful empty scan; other I/O errors must not authorize pruning.
-#[derive(Default)]
-pub(crate) struct ScanStatus {
+// <FILEBOX_SPECIFIC_CODE>
+#[derive(Debug, Default)]
+pub struct ScanStatus {
+// </FILEBOX_SPECIFIC_CODE>
     pub incomplete: bool,
 }
 
@@ -33,6 +35,12 @@ impl ScanStatus {
     }
 
     pub fn metadata(&mut self, path: &Path) -> Option<std::fs::Metadata> {
+        // <FILEBOX_SPECIFIC_CODE>
+        if !crate::filebox_hooks::before_fs_op(false) {
+            self.incomplete = true;
+            return None;
+        }
+        // </FILEBOX_SPECIFIC_CODE>
         match std::fs::metadata(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             result => self.record(result),
@@ -40,6 +48,12 @@ impl ScanStatus {
     }
 
     pub fn entries(&mut self, path: &Path) -> Vec<std::fs::DirEntry> {
+        // <FILEBOX_SPECIFIC_CODE>
+        if !crate::filebox_hooks::before_fs_op(true) {
+            self.incomplete = true;
+            return Vec::new();
+        }
+        // </FILEBOX_SPECIFIC_CODE>
         let entries = match std::fs::read_dir(path) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
@@ -48,6 +62,9 @@ impl ScanStatus {
                 return Vec::new();
             }
         };
+        // <FILEBOX_SPECIFIC_CODE>
+        crate::filebox_hooks::on_dir_listed();
+        // </FILEBOX_SPECIFIC_CODE>
         entries.filter_map(|entry| self.record(entry)).collect()
     }
 
@@ -108,32 +125,55 @@ impl FileParseCache {
             }
         };
 
+        // <FILEBOX_SPECIFIC_CODE>
+        // Cooperative scheduling: newest-first paths, pause/throttle gates, persistent catalog
+        // fingerprint reuse across restarts, progressive batch emission, and bounded CPU duty cycle.
+        // Replaces the unmarked loop below while keeping CachedParse layout unchanged.
+        // </FILEBOX_SPECIFIC_CODE>
         let mut next = HashMap::with_capacity(files.len());
         let mut sessions = Vec::new();
+        // <FILEBOX_SPECIFIC_CODE>
+        let mut files = files;
+        crate::filebox_hooks::prioritize_files(&mut files);
+        let mut completed_all = true;
         for path in files {
+            if !crate::filebox_hooks::before_file(&path) {
+                completed_all = false;
+                status.incomplete = true;
+                break;
+            }
+            let file_started = std::time::Instant::now();
             let (modified, len) = match std::fs::metadata(&path) {
                 Ok(meta) => (meta.modified().ok(), meta.len()),
                 Err(error) => {
+                    crate::filebox_hooks::after_file(None, false, 0, None, true, file_started.elapsed().as_secs_f64() * 1000.0);
                     status.record::<(), _>(Err(error));
                     continue;
                 }
             };
-            let meta = match previous.remove(&path) {
-                Some(entry) if entry.modified == modified && entry.len == len => entry.meta,
-                _ => match parse(&path) {
+            let mtime_ns = crate::filebox_hooks::mtime_ns(modified);
+            let mut unchanged = false;
+            let from_memory = previous.remove(&path).and_then(|entry| {
+                if entry.modified == modified && entry.len == len { entry.meta } else { None }
+            });
+            let meta = if let Some(hit) = from_memory.or_else(|| crate::filebox_hooks::fingerprint_for(&path, len, mtime_ns)) {
+                unchanged = true;
+                Some(hit)
+            } else {
+                match parse(&path) {
                     Ok(meta) => meta,
-                    // 读不了（权限、被占用等）不缓存：否则恢复读取后文件没变，
-                    // 会一直命中「没有会话」，直到文件改动或重启
                     Err(err) => {
                         status.incomplete = true;
-                        log::debug!(/* <FILEBOX_SPECIFIC_CODE> */ "Session file temporarily unreadable (will retry next pass): {}: {err}" /* </FILEBOX_SPECIFIC_CODE> */, path.display());
+                        log::debug!("Session file temporarily unreadable (will retry next pass): {}: {err}", path.display());
+                        crate::filebox_hooks::after_file(None, false, len, mtime_ns, true, file_started.elapsed().as_secs_f64() * 1000.0);
                         continue;
                     }
-                },
+                }
             };
             if let Some(meta) = &meta {
                 sessions.push(meta.clone());
             }
+            crate::filebox_hooks::after_file(meta.as_ref(), unchanged, len, mtime_ns, false, file_started.elapsed().as_secs_f64() * 1000.0);
             next.insert(
                 path,
                 CachedParse {
@@ -143,6 +183,11 @@ impl FileParseCache {
                 },
             );
         }
+        if !completed_all {
+            next.extend(previous);
+        }
+        crate::filebox_hooks::flush_buffer();
+        // </FILEBOX_SPECIFIC_CODE>
 
         let mut guard = self.entries.lock().unwrap_or_else(|poisoned| {
             self.entries.clear_poison();

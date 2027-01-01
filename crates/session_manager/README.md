@@ -26,8 +26,9 @@
 
 ## 存储：全部改用 filebox 存储
 - 自有模块根目录：**<data_dir>/session_manager/**。其中 <data_dir> 解析规则与 crates/agent/src/config.rs 完全一致：优先环境变量 FILEBOX_AGENT_DATA_DIR，否则 dirs::data_local_dir()/filebox。推荐 Agent 启动时调用 SessionManagerService::with_data_dir(config.data_dir) 显式传入 Agent 配置目录。
-- 全文搜索 SQLite 索引：**<data_dir>/session_manager/session-index.db**（替代上游 ~/.cc-switch/session-index.db）。
-- 模块设置 JSON：**<data_dir>/session_manager/settings.json**（保存 sessionContentSearchEnabled 与 provider 目录覆盖 providerConfigDirs）。不读写 cc-switch 的 settings.json。
+- 元数据缓存 SQLite 数据库：**<cache_dir>/session-catalog.db**（Filebox 新增，仅存标题/路径/时间/指纹/解析版本/批次等元数据，不存正文、图片或工具输出）。默认 `<cache_dir>` 等于 `<data_dir>/session_manager`，可通过 `FILEBOX_SESSION_CACHE_DIR` 或 `FILEBOX_AGENT_SESSION_CACHE_DIR` 指定 HPC 节点本地持久盘；目录权限 0700，DB 文件权限 0600。本地文件系统用 WAL，NFS/Lustre/SMB 等网络文件系统改用 DELETE journal，只读/损坏且重建失败时降级为纯内存缓存并在 `cacheState` / `storageWarning` 中提示，绝不阻塞基础浏览。
+- 全文搜索 SQLite 索引：**<cache_dir>/session-index.db**（替代上游 ~/.cc-switch/session-index.db，默认关闭，仅用户主动开启正文搜索时构建）。
+- 模块设置 JSON：**<data_dir>/session_manager/settings.json**（保存 sessionContentSearchEnabled 与 provider 目录覆盖 providerConfigDirs，仍留在 data_dir 下不受缓存目录覆盖影响）。不读写 cc-switch 的 settings.json。
 - 代码不访问 ~/.cc-switch，也不读取任何 CC_SWITCH_* 环境变量（test_home_override 恒为 None，agy.rs 的 CC_SWITCH_TEST_HOME 分支已删除）。
 - 被浏览的数据源：各 AI 工具自身的会话记录目录（如 ~/.claude/projects、~/.codex/sessions、~/.dsh/sessions、~/.gemini 等）是原生会话数据，继续只读扫描，不属于 cc-switch 存储。
 
@@ -42,6 +43,22 @@
 - Hub 和 Agent 的能力字段 `session_manager_data` 表示双方使用独立连接，浏览器看到的字段仍为 `session_manager`。滚动升级时，两端都更新后才开放 Sessions。网络要求和故障处理见 [Hub 与 Agent 安全模型](../../docs/hub-agent-security-model.md)。
 - 分页响应的 `snapshot` 沿用上游缓存的源修改时间和长度。浏览器在版本变化时要求重新加载，避免混合不同版本的消息。该标识与缓存一样无法区分时间和长度均不变的改写。序列化消息总量超过上游缓存容量 96 MiB 时，阅读器会提示直接查看源文件，避免逐页重复解析全文。此限制只作用于会话分页。
 - Agent 先保存关闭正文搜索的设置，再在同一个阻塞任务中清理 Filebox 索引。成功后以 `indexCleared` 确认清理，客户端断线不影响已开始的清理。写入和清理是两个磁盘操作，清理失败会报告错误。
+
+## 后台扫描调度与 session_scan_tasks 能力（Filebox 定制）
+- **零启动开销与懒加载**：Agent 启动和 `SessionManagerService` 构造都不扫描会话、不建目录或 SQLite 文件。首次 `start_session_scan` / `list_session_page` / `get_session_scan_status` 才懒启动调度器。
+- **能力协商与兼容**：新版 Agent 在握手 capabilities 中上报 `session_scan_tasks: true`（Hub `AgentCapabilitiesInfo` 透传给前端）。旧 Agent 不带该字段时前端自动回退到原有 `list_sessions` 路径。
+- **新增异步任务协议**：`start_session_scan`、`get_session_scan_status`、`list_session_page`（首批 50、常规 100、上限 200）、`pause_session_scan`、`resume_session_scan`、`cancel_session_scan`、`retry_session_provider`、`skip_session_provider`、`get_session_cache_info`、`clear_session_cache`、`control_session_index`，以及扩展 `SessionIndexStatus`（`state`/`indexedMessages`/`indexedSources`/`indexBytes`/`estimatedRemainingSecs`/`throttleReason` 等）。
+- **快路径内存预算**：`get_session_scan_status`、`list_session_page`（命中 32 MiB 内存镜像时）、暂停/恢复/取消/跳过/重试、缓存信息、索引控制全部只读内存快照或纯内存镜像，不占 `session_mgr_workers` / `session_mgr_scans` 信号量，Hub 侧使用独立的 `fast_admission`(24) 和 `fast_lanes`(`MAX_TOTAL_LANES - MAX_LANES` = 4) 通道，保证元数据扫描或正文读取堵塞时取消和状态查询仍在毫秒级响应。
+- **并发与慢存储隔离**：后台全局元数据任务 1 个（多浏览器共享同一任务与刷新恢复），固定 8 线程有界 OS 池（卡死线程计入 `in_flight` 永不超额补线程），同时扫描来源 ≤2、单来源单文件顺序读取；无进度 8s 慢提示、30s `waiting_storage`、60s 隔离该来源（`quarantined`，`lingering_workers` 记录残留内核阻塞线程），其他来源继续直至 `partial`（Completed with warnings）或 `completed`。暂停与前台让路期间不计无进度超时；绝不按绝对运行时长判失败。
+- **增量与中断恢复**：指纹 `(size, mtime_ns)` + `PARSE_VERSION` 跨重启跳过未变化文件；小批量事务（每批 64 条）写库后再推进检查点，扫描结束先排空 `WorkerEvent` 通道再提交裁剪；仅对干净完成（未取消/未隔离/未部分失败）的来源删除旧 `scan_generation` 行，NFS 暂时不可访问绝不批量误删缓存。
+- **资源让路**：`ResourceGovernor` 接收 `SessionBandwidth::foreground_bps()`、`fs_workers` 占用、正文搜索在飞数和重连状态，带 6 样本/2s 滞回恢复，驱动扫描降速（CPU 占用目标约 15%–20%）和 FTS 暂停；会话文件打开/转录分页继续保持独立优先级。
+- **运维开关（环境变量）**：
+  - `FILEBOX_AGENT_SESSIONS=off`：关闭后台扫描调度（不影响直接正文读取）。
+  - `FILEBOX_AGENT_SESSIONS_SCAN=off`：关闭后台元数据扫描；已缓存目录仍可通过 `list_session_page` 提供。
+  - `FILEBOX_AGENT_SESSIONS_FTS=off`：关闭 FTS 构建与同步（元数据列表不受影响）。
+  - `FILEBOX_SESSION_FTS_MAX_BYTES`：FTS 数据库容量上限（默认 1 GiB），达到上限时以 `partial` 状态停止新增正文索引并保留可搜索的部分结果。
+  - `FILEBOX_SESSION_CACHE_DIR` / `FILEBOX_AGENT_SESSION_CACHE_DIR`：覆盖 SQLite 缓存所在目录。
+- **测试覆盖**：`tests/scheduler_catalog.rs`（10 个故障注入与协议不变量测试）和 `tests/scheduler_soak.rs`（6,000 会话多浏览器并发读取延迟、多轮中断/重启恢复、FTS 损坏降级）。注：正式发布前仍需在目标 HPC/网络文件系统环境执行 24–72 小时真实墙钟连续 soak（计划 §14.5），本仓库自动化测试提供压缩故障注入与恢复验证。
 
 ## 只读安全边界（遵循根 AGENTS.md 硬规则）
 - **会话文件删除被禁用**：公开 delete_session / delete_sessions 直接返回错误；config::write_json_file / atomic_write* 返回拒绝错误；protocol 无删除会话、启动终端请求。provider 内同名删除辅助函数仅为上游同步 diff 保留源码，但公开入口已截断不可达。

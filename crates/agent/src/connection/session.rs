@@ -68,6 +68,22 @@ impl<'a> ConnectionSession<'a> {
         let (control_tx, control_rx) = mpsc::channel(CONTROL_QUEUE_CAPACITY);
         let (wiring_tx, wiring_rx) = mpsc::channel(1);
         let bandwidth = Arc::new(SessionBandwidth::new());
+        // <FILEBOX_SPECIFIC_CODE>
+        // Register foreground load probes with the session resource governor (zero scan work).
+        {
+            let bw = bandwidth.clone();
+            let fs_workers = runtime.fs_workers.clone();
+            let search_inflight = runtime.search_inflight.clone();
+            runtime.session_mgr_service.set_foreground_probe(std::sync::Arc::new(move || {
+                ::session_manager::governor::ForegroundSample {
+                    uplink_rate_bps: bw.foreground_bps(),
+                    fs_workers_busy: fs_workers.available_permits() == 0,
+                    search_inflight: search_inflight.load(std::sync::atomic::Ordering::Relaxed) > 0,
+                    reconnecting: false,
+                }
+            }));
+        }
+        // </FILEBOX_SPECIFIC_CODE>
         let writer = ConnectionWriter(tokio::spawn(run_connection_writer_with_framed(
             write,
             control_rx,
@@ -304,6 +320,14 @@ impl<'a> ConnectionSession<'a> {
 
 impl Drop for ConnectionSession<'_> {
     fn drop(&mut self) {
+        // <FILEBOX_SPECIFIC_CODE>
+        self.runtime.session_mgr_service.set_foreground_probe(std::sync::Arc::new(|| {
+            ::session_manager::governor::ForegroundSample {
+                reconnecting: true,
+                ..Default::default()
+            }
+        }));
+        // </FILEBOX_SPECIFIC_CODE>
         self.cancel_work();
         self.writer.0.abort();
     }

@@ -96,10 +96,11 @@ pub(crate) struct SessionScan {
     pub complete_providers: HashSet<String>,
 }
 
-type Scanner = fn(&mut providers::utils::ScanStatus) -> Vec<SessionMeta>;
+// <FILEBOX_SPECIFIC_CODE>
+pub(crate) type Scanner = fn(&mut providers::utils::ScanStatus) -> Vec<SessionMeta>;
 
 /// 各应用的会话扫描器。来源 ID 就是应用 ID（`AppType::as_str`）。
-fn scanners() -> [(&'static str, Scanner); 19] {
+pub(crate) fn scanners() -> [(&'static str, Scanner); 19] {
     [
         ("codex", codex::scan_sessions_with_status),
         ("claude", claude::scan_sessions_with_status),
@@ -124,15 +125,18 @@ fn scanners() -> [(&'static str, Scanner); 19] {
         ("zcode", |_| zcode::scan_sessions()),
     ]
 }
+// </FILEBOX_SPECIFIC_CODE>
 
 /// 停用的应用不扫、会话功能关着时全都不扫：不读它的会话文件。它也不进 `complete_providers`，正文索引里已有的条目
 /// 原样留着，重新启用后的下一次扫描再对账。
-fn provider_enabled(provider: &str) -> bool {
+// <FILEBOX_SPECIFIC_CODE>
+pub(crate) fn provider_enabled(provider: &str) -> bool {
     provider
         .parse::<crate::app_config::AppType>()
         .map(|app| crate::scope::Feature::Sessions.enabled_for(&app))
         .unwrap_or(true)
 }
+// </FILEBOX_SPECIFIC_CODE>
 
 pub(crate) fn scan_sessions_with_status() -> SessionScan {
     use providers::utils::ScanStatus;

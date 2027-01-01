@@ -33,8 +33,12 @@ impl ConnectionSession<'_> {
         let agent = self.runtime.stable_agent_id.clone();
         let failures = self.session_failures.clone();
         let service = self.runtime.session_mgr_service.clone();
-        let workers = self.runtime.session_mgr_workers.clone();
-        let scans = self.runtime.session_mgr_scans.clone();
+        let perms = SessionExecPerms {
+            workers: self.runtime.session_mgr_workers.clone(),
+            scans: self.runtime.session_mgr_scans.clone(),
+            memory: self.runtime.session_mgr_memory.clone(),
+            control: self.runtime.session_mgr_control.clone(),
+        };
         let bandwidth = self.bandwidth.clone();
         self.tasks.spawn(async move {
             let _lane = lane;
@@ -54,7 +58,7 @@ impl ConnectionSession<'_> {
                 let result = tokio::select! {
                     biased;
                     _ = socket.next() => break, // browser cancellation / Hub timeout
-                    result = execute(service.clone(), request, workers.clone(), scans.clone()) => result,
+                    result = execute(service.clone(), request, perms.clone()) => result,
                 };
                 match result {
                     Ok(bytes) => {
@@ -125,10 +129,84 @@ impl Drop for CancelOnDrop {
     }
 }
 
+/// Requests served purely from in-memory snapshots/mirror on the Agent. They must never queue
+/// behind transcript reads, metadata scans or blocking worker semaphores.
+#[derive(Clone)]
+struct SessionExecPerms {
+    workers: Arc<Semaphore>,
+    scans: Arc<Semaphore>,
+    memory: Arc<Semaphore>,
+    control: Arc<Semaphore>,
+}
+
+fn is_memory_only_request(request: &SessionReq) -> bool {
+    use SessionReq as R;
+    matches!(request,
+        R::GetSessionScanStatus | R::ListSessionPage { .. }
+        | R::PauseSessionScan | R::ResumeSessionScan | R::CancelSessionScan
+        | R::RetrySessionProvider { .. } | R::SkipSessionProvider { .. }
+        | R::GetSessionCacheInfo | R::ControlSessionIndex { .. } | R::GetSessionIndexStatus
+        | R::CancelSessionContentSearch { .. }
+    )
+}
+
+fn encode_response(response: SessionResp) -> Result<Vec<u8>, String> {
+    let mut bytes = LimitedReply(Vec::new());
+    serde_json::to_writer(&mut bytes, &response).map_err(|e| e.to_string())?;
+    Ok(bytes.0)
+}
+
+fn run_memory_request(service: &sm_crate::SessionManagerService, request: SessionReq) -> Result<SessionResp, String> {
+    use SessionReq as R;
+    match &request {
+        R::ListSessionPage { offset, limit, provider_ids } => {
+            if provider_ids.as_ref().is_some_and(|ids| ids.len() > 32 || ids.iter().any(|id| !valid_text(id, 64))) {
+                return Err("Invalid provider filter".into());
+            }
+            if limit.is_some_and(|l| l == 0 || l > 200) || offset.unwrap_or(0) > 10_000_000 {
+                return Err("Invalid page bounds".into());
+            }
+        }
+        R::CancelSessionContentSearch { request_id } => {
+            if !valid_token(request_id) {
+                return Err("Invalid search request id".into());
+            }
+        }
+        R::RetrySessionProvider { provider_id } | R::SkipSessionProvider { provider_id } => {
+            if !valid_text(provider_id, 64) { return Err("Invalid provider id".into()); }
+        }
+        _ => {}
+    }
+    Ok(service.handle_request(request))
+}
+
 async fn execute(
     service: sm_crate::SessionManagerService, mut request: SessionReq,
-    workers: Arc<Semaphore>, scans: Arc<Semaphore>,
+    perms: SessionExecPerms,
 ) -> Result<Vec<u8>, String> {
+    // Fast path: scan status, pages, pause/resume/cancel/skip/retry/index-control, search cancel.
+    // Run on blocking threads with a dedicated bounded permit set (moved into the closure so
+    // even a browser disconnect detaching the task cannot accumulate threads beyond 16).
+    // Never blocks Tokio lane threads on SQLite/catalog mutexes and never starves behind transcript reads.
+    if is_memory_only_request(&request) {
+        let permit = perms.memory.clone().acquire_owned().await.map_err(|_| "Session memory workers closed".to_string())?;
+        return tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            run_memory_request(&service, request).and_then(encode_response)
+        }).await.map_err(|_| "Session memory request interrupted".to_string())?;
+    }
+    // StartSessionScan coordinates in memory and never reads provider directories on the caller.
+    // ClearSessionCache touches only Filebox's own local SQLite cache files; run both without
+    // consuming heavy transcript worker permits and with bounded blocking threads (4).
+    if matches!(request, SessionReq::StartSessionScan { .. } | SessionReq::ClearSessionCache) {
+        let svc = service.clone();
+        let permit = perms.control.clone().acquire_owned().await.map_err(|_| "Session control workers closed".to_string())?;
+        return tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let flag = Arc::new(AtomicBool::new(false));
+            run_request(&svc, request, &flag).and_then(encode_response)
+        }).await.map_err(|_| "Session control task interrupted".to_string())?;
+    }
     let mut cancel = CancelOnDrop { flag: Arc::new(AtomicBool::new(false)), search: None };
     if let SessionReq::SearchSessionContent { request_id, .. } = &mut request {
         if !request_id.as_deref().is_some_and(valid_token) {
@@ -137,9 +215,9 @@ async fn execute(
         cancel.search = Some((service.clone(), request_id.clone().unwrap()));
     }
     let scan = if matches!(request, SessionReq::ListSessions { .. }) {
-        Some(scans.try_acquire_owned().map_err(|_| "agent_busy: session scan already running")?)
+        Some(perms.scans.try_acquire_owned().map_err(|_| "agent_busy: session scan already running")?)
     } else { None };
-    let worker = workers.try_acquire_owned().map_err(|_| "agent_busy: session workers busy")?;
+    let worker = perms.workers.try_acquire_owned().map_err(|_| "agent_busy: session workers busy")?;
     let flag = cancel.flag.clone();
     let result = tokio::task::spawn_blocking(move || {
         // Native calls may outlive the async wrapper across multiple reconnects.

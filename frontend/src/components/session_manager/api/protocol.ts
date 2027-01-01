@@ -47,6 +47,90 @@ export type PiSessionDiscovery =
   | { status: "requires_project_context"; configuredPath: string }
   | { status: "unavailable"; reason: string };
 
+// <FILEBOX_SPECIFIC_CODE>
+export type SessionIndexControl = "pause" | "resume" | "cancel";
+
+export type SessionScanState =
+  | "idle" | "preparing" | "discovering" | "scanning" | "indexing"
+  | "throttled" | "waiting_storage" | "paused" | "cancelling" | "cancelled"
+  | "partial" | "completed" | "failed";
+
+export type SessionScanPhase =
+  | "idle" | "preparing" | "discovering" | "metadata" | "updating_catalog"
+  | "indexing" | "verifying" | "completed";
+
+export type SessionProviderStatus =
+  | "waiting" | "discovering" | "scanning" | "completed" | "waiting_storage"
+  | "throttled" | "paused" | "quarantined" | "unavailable" | "failed"
+  | "skipped" | "cancelled";
+
+export interface ProviderScanProgress {
+  providerId: string;
+  status: SessionProviderStatus;
+  discovered: number;
+  processed: number;
+  total?: number | null;
+  lastProgressAt?: number | null;
+  error?: string | null;
+}
+
+export interface SessionScanSnapshot {
+  taskId: string;
+  generation: number;
+  revision: number;
+  phase: SessionScanPhase;
+  state: SessionScanState;
+  discovered: number;
+  total?: number | null;
+  processed: number;
+  indexed: number;
+  unchanged: number;
+  skipped: number;
+  failed: number;
+  indexedMessages: number;
+  currentProvider?: string | null;
+  providers: ProviderScanProgress[];
+  startedAt?: number | null;
+  lastProgressAt?: number | null;
+  completedAt?: number | null;
+  estimatedRemainingSecs?: number | null;
+  ratePerSec?: number | null;
+  throttleReason?: string | null;
+  indexBytes: number;
+  error?: string | null;
+  cacheState: string;
+  cacheUpdatedAt?: number | null;
+  parseVersion: number;
+  noProgressMs: number;
+  lingeringWorkers: number;
+}
+
+export interface SessionPage {
+  sessions: SessionMeta[];
+  nextOffset: number;
+  total: number;
+  hasMore: boolean;
+  generation: number;
+  revision: number;
+  cacheState: string;
+  cacheUpdatedAt?: number | null;
+}
+
+export interface SessionCacheInfo {
+  catalogBytes: number;
+  indexBytes: number;
+  catalogSessions: number;
+  indexedSources: number;
+  lastUpdatedAt?: number | null;
+  catalogStorage: string;
+  cacheDir: string;
+  networkFilesystem: boolean;
+  storageWarning?: string | null;
+  scanEnabled: boolean;
+  ftsEnabled: boolean;
+}
+// </FILEBOX_SPECIFIC_CODE>
+
 export type SessionManagerRequest =
   | { type: "list_sessions"; providerIds?: string[] }
   | { type: "get_session_messages"; providerId: string; sourcePath: string }
@@ -64,7 +148,21 @@ export type SessionManagerRequest =
   | { type: "export_session_markdown"; defaultName: string; content: string }
   | { type: "get_settings" }
   | { type: "update_settings"; settings: SessionManagerSettingsUpdate }
-  | { type: "get_pi_session_discovery" };
+  | { type: "get_pi_session_discovery" }
+  // <FILEBOX_SPECIFIC_CODE>
+  | { type: "start_session_scan"; providerIds?: string[]; force?: boolean }
+  | { type: "get_session_scan_status" }
+  | { type: "list_session_page"; offset?: number; limit?: number; providerIds?: string[] }
+  | { type: "pause_session_scan" }
+  | { type: "resume_session_scan" }
+  | { type: "cancel_session_scan" }
+  | { type: "retry_session_provider"; providerId: string }
+  | { type: "skip_session_provider"; providerId: string }
+  | { type: "get_session_cache_info" }
+  | { type: "clear_session_cache" }
+  | { type: "control_session_index"; action: SessionIndexControl }
+  // </FILEBOX_SPECIFIC_CODE>
+  ;
 
 export type SessionManagerResponse =
   | { type: "sessions"; sessions: SessionMeta[] }
@@ -82,5 +180,11 @@ export type SessionManagerResponse =
   | { type: "settings"; settings: SessionManagerSettings }
   | { type: "pi_session_discovery"; discovery: PiSessionDiscovery }
   | { type: "ack" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  // <FILEBOX_SPECIFIC_CODE>
+  | { type: "session_scan"; status: SessionScanSnapshot }
+  | { type: "session_page"; page: SessionPage }
+  | { type: "cache_info"; info: SessionCacheInfo }
+  // </FILEBOX_SPECIFIC_CODE>
+  ;
 // </FILEBOX_SPECIFIC_CODE>

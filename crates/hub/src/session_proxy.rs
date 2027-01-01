@@ -9,7 +9,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use filebox_protocol::message::HubMessage;
-use filebox_protocol::session_manager::{SessionManagerRequest, SessionTurn, MAX_LANES, MAX_REQUEST_BYTES, MAX_TRANSFER_BYTES, TICKET_PREFIX};
+use filebox_protocol::session_manager::{SessionManagerRequest, SessionTurn, MAX_LANES, MAX_REQUEST_BYTES, MAX_TOTAL_LANES, MAX_TRANSFER_BYTES, TICKET_PREFIX};
 use filebox_protocol::tunnel::{self, Frame};
 use tokio::sync::{oneshot, Semaphore};
 use tokio_util::sync::CancellationToken;
@@ -29,6 +29,40 @@ const TIMEOUT_SEARCH: Duration = Duration::from_secs(60);
 const TIMEOUT_TRANSCRIPT: Duration = Duration::from_secs(45);
 const TIMEOUT_BLOCK_CONTENT: Duration = Duration::from_secs(30);
 const TIMEOUT_DEFAULT: Duration = Duration::from_secs(20);
+const TIMEOUT_SCAN_MEMORY: Duration = Duration::from_secs(15);
+
+/// Requests answered by the Agent's in-memory scheduler snapshot / catalog
+/// mirror (or spawning a task without scanning inline). They use their own
+/// bounded lane budget so slow metadata/transcript requests never starve
+/// status, cancel or page queries.
+/// New async-scan protocol variants only sent to Agents advertising `session_scan_tasks`.
+fn requires_scan_tasks(request: &SessionManagerRequest) -> bool {
+    use SessionManagerRequest as R;
+    matches!(request,
+        R::StartSessionScan { .. } | R::GetSessionScanStatus | R::ListSessionPage { .. }
+        | R::PauseSessionScan | R::ResumeSessionScan | R::CancelSessionScan
+        | R::RetrySessionProvider { .. } | R::SkipSessionProvider { .. }
+        | R::GetSessionCacheInfo | R::ClearSessionCache | R::ControlSessionIndex { .. })
+}
+
+fn is_fast_request(request: &SessionManagerRequest) -> bool {
+    matches!(
+        request,
+        SessionManagerRequest::GetSessionScanStatus
+            | SessionManagerRequest::ListSessionPage { .. }
+            | SessionManagerRequest::PauseSessionScan
+            | SessionManagerRequest::ResumeSessionScan
+            | SessionManagerRequest::CancelSessionScan
+            | SessionManagerRequest::RetrySessionProvider { .. }
+            | SessionManagerRequest::SkipSessionProvider { .. }
+            | SessionManagerRequest::GetSessionCacheInfo
+            | SessionManagerRequest::ClearSessionCache
+            | SessionManagerRequest::ControlSessionIndex { .. }
+            | SessionManagerRequest::StartSessionScan { .. }
+            | SessionManagerRequest::GetSessionIndexStatus
+            | SessionManagerRequest::CancelSessionContentSearch { .. }
+    )
+}
 
 /// Validate a session-manager request against the Hub allowlist and field
 /// bounds, returning the bounded wait for that request kind.
@@ -86,6 +120,32 @@ fn validate_request(request: &SessionManagerRequest) -> Result<Duration, &'stati
             }
             Ok(TIMEOUT_SEARCH)
         }
+        SessionManagerRequest::StartSessionScan { provider_ids, .. } => {
+            validate_provider_ids(provider_ids.as_deref())?;
+            Ok(TIMEOUT_DEFAULT)
+        }
+        SessionManagerRequest::ListSessionPage { offset, limit, provider_ids } => {
+            if *limit == Some(0) || limit.unwrap_or_default() > filebox_protocol::session_manager::MAX_PAGE_LIMIT {
+                return Err("limit must be between 1 and 200");
+            }
+            if offset.unwrap_or(0) > 10_000_000 {
+                return Err("offset exceeds 10000000");
+            }
+            validate_provider_ids(provider_ids.as_deref())?;
+            Ok(TIMEOUT_SCAN_MEMORY)
+        }
+        SessionManagerRequest::RetrySessionProvider { provider_id }
+        | SessionManagerRequest::SkipSessionProvider { provider_id } => {
+            validate_provider_id(provider_id)?;
+            Ok(TIMEOUT_SCAN_MEMORY)
+        }
+        SessionManagerRequest::GetSessionScanStatus
+        | SessionManagerRequest::PauseSessionScan
+        | SessionManagerRequest::ResumeSessionScan
+        | SessionManagerRequest::CancelSessionScan
+        | SessionManagerRequest::GetSessionCacheInfo
+        | SessionManagerRequest::ClearSessionCache
+        | SessionManagerRequest::ControlSessionIndex { .. } => Ok(TIMEOUT_SCAN_MEMORY),
         SessionManagerRequest::CancelSessionContentSearch { request_id } => {
             validate_request_id(request_id)?;
             Ok(TIMEOUT_DEFAULT)
@@ -183,6 +243,8 @@ pub(crate) struct SessionPool {
     idle: Mutex<Vec<Handoff>>,
     admission: Semaphore,
     lanes: Arc<Semaphore>,
+    fast_admission: Semaphore,
+    fast_lanes: Arc<Semaphore>,
     closed: CancellationToken,
 }
 
@@ -198,6 +260,8 @@ impl SessionPool {
             idle: Mutex::new(Vec::new()),
             admission: Semaphore::new(8),
             lanes: Arc::new(Semaphore::new(MAX_LANES)),
+            fast_admission: Semaphore::new(24),
+            fast_lanes: Arc::new(Semaphore::new(MAX_TOTAL_LANES.saturating_sub(MAX_LANES).max(1))),
             closed: CancellationToken::new(),
         }
     }
@@ -308,9 +372,14 @@ pub async fn session_manager_handler(
             return error_response(StatusCode::NOT_IMPLEMENTED, "unsupported",
                 "This Agent does not support session browsing; update the Agent.", false);
         }
+        if requires_scan_tasks(&body) && !agent.capabilities.session_scan_tasks {
+            return error_response(StatusCode::NOT_IMPLEMENTED, "unsupported",
+                "This Agent does not support session scan tasks; update the Agent.", false);
+        }
         (agent.session_pool.clone(), agent.sender.clone(), agent.connection_id)
     };
-    let Ok(_admission) = pool.admission.try_acquire() else { return busy(); };
+    let fast = is_fast_request(&body);
+    let Ok(_admission) = (if fast { pool.fast_admission.try_acquire() } else { pool.admission.try_acquire() }) else { return busy(); };
     // Consult the bounded registry only on Sessions requests. A contended
     // registry means yield, never wait for a file read or its response.
     let foreground_busy = state.activity.recent_download(&agent_id) || state.pending_binary_chunks.try_lock().map_or(true, |pending| {
@@ -324,12 +393,14 @@ pub async fn session_manager_handler(
     tokio::select! {
         biased;
         _ = closed.cancelled() => offline(),
-        response = relay(&pool, &sender, request, timeout) => response,
+        response = relay(&pool, &sender, request, timeout, fast) => response,
     }
 }
 
-async fn relay(pool: &Arc<SessionPool>, sender: &AgentSender, request: String, timeout: Duration) -> Response {
-    let Ok(Ok(permit)) = tokio::time::timeout(Duration::from_secs(10), pool.lanes.clone().acquire_owned()).await else {
+async fn relay(pool: &Arc<SessionPool>, sender: &AgentSender, request: String, timeout: Duration, fast: bool) -> Response {
+    let lanes = if fast { pool.fast_lanes.clone() } else { pool.lanes.clone() };
+    let lane_wait = if fast { Duration::from_secs(5) } else { Duration::from_secs(10) };
+    let Ok(Ok(permit)) = tokio::time::timeout(lane_wait, lanes.acquire_owned()).await else {
         return busy();
     };
     let mut socket = match pool.socket(sender).await {
@@ -739,6 +810,75 @@ mod tests {
         assert!(v["message"].as_str().is_some_and(|m| m.contains("missing-agent")));
     }
 
+    #[test]
+    fn scan_request_bounds_are_enforced() {
+        assert!(validate_request(&SessionManagerRequest::ListSessionPage {
+            offset: Some(0), limit: Some(200), provider_ids: None,
+        }).is_ok());
+        assert!(validate_request(&SessionManagerRequest::ListSessionPage {
+            offset: None, limit: Some(201), provider_ids: None,
+        }).is_err());
+        assert!(validate_request(&SessionManagerRequest::RetrySessionProvider {
+            provider_id: "x".repeat(65),
+        }).is_err());
+        assert!(validate_request(&SessionManagerRequest::StartSessionScan {
+            provider_ids: Some(vec!["a".to_string(); 33]), force: false,
+        }).is_err());
+        assert_eq!(
+            validate_request(&SessionManagerRequest::GetSessionScanStatus).unwrap(),
+            TIMEOUT_SCAN_MEMORY
+        );
+        assert!(is_fast_request(&SessionManagerRequest::CancelSessionScan));
+        assert!(!is_fast_request(&SessionManagerRequest::ListSessions { provider_ids: None }));
+    }
+
+    #[tokio::test]
+    async fn scan_memory_requests_bypass_saturated_heavy_lanes() {
+        let state = AppState::new(&test_config(), true);
+        let (tx, mut rx) = mpsc::channel::<HubMessage>(8);
+        register_agent(&state, "a1", tx, true).await;
+        // <FILEBOX_SPECIFIC_CODE>
+        state.inner.write().await.agents.get_mut("a1").unwrap().capabilities.session_scan_tasks = true;
+        // </FILEBOX_SPECIFIC_CODE>
+        let (url, server) = serve(state.clone()).await;
+        let mock = tokio::spawn(async move {
+            let mut tasks = Vec::new();
+            for _ in 0..3 {
+                let Some(HubMessage::SessionManagerOpen { ticket }) = rx.recv().await else { break; };
+                let url = url.clone();
+                tasks.push(tokio::spawn(async move {
+                    let (mut ws, _) = tokio_tungstenite::connect_async(upgrade_request(&url, &ticket)).await.unwrap();
+                    let payload = serde_json::to_vec(&SessionManagerResponse::SessionScan {
+                        status: Default::default(),
+                    }).unwrap();
+                    while matches!(ws.next().await, Some(Ok(ClientMessage::Text(_)))) {
+                        ws.send(ClientMessage::Binary(tunnel::encode_data(&payload, true).unwrap().into())).await.unwrap();
+                        ws.send(ClientMessage::Binary(tunnel::encode_eof().into())).await.unwrap();
+                    }
+                }));
+            }
+            for task in tasks { let _ = task.await; }
+        });
+        let pool = state.inner.read().await.agents.get("a1").unwrap().session_pool.clone();
+        let heavy_lanes = pool.lanes.clone().acquire_many_owned(MAX_LANES as u32).await.unwrap();
+        let heavy_admission = pool.admission.try_acquire_many(8).unwrap();
+
+        for request in [
+            SessionManagerRequest::GetSessionScanStatus,
+            SessionManagerRequest::CancelSessionScan,
+            SessionManagerRequest::ListSessionPage { offset: None, limit: Some(50), provider_ids: None },
+        ] {
+            let (status, v) = body_json(call(state.clone(), "a1", request).await).await;
+            assert_eq!(status, StatusCode::OK, "{v}");
+            assert_eq!(v["type"], "session_scan");
+        }
+        assert_eq!(pool.lanes.available_permits(), 0);
+        drop(heavy_admission);
+        drop(heavy_lanes);
+        mock.abort();
+        server.abort();
+    }
+
     #[tokio::test]
     async fn offline_and_unsupported_agents_are_rejected() {
         let state = AppState::new(&test_config(), true);
@@ -840,5 +980,22 @@ mod tests {
             assert_eq!(v["error"], expected_error);
             assert_eq!(v["retryable"], expected_retryable);
         }
+    }
+}
+
+#[cfg(test)]
+mod scan_capability_tests {
+    use super::*;
+
+    #[test]
+    fn scan_tasks_capability_and_limit_zero_rules() {
+        assert!(requires_scan_tasks(&SessionManagerRequest::StartSessionScan { provider_ids: None, force: false }));
+        assert!(requires_scan_tasks(&SessionManagerRequest::ControlSessionIndex { action: filebox_protocol::session_manager::SessionIndexControl::Pause }));
+        assert!(requires_scan_tasks(&SessionManagerRequest::ClearSessionCache));
+        assert!(!requires_scan_tasks(&SessionManagerRequest::GetSessionIndexStatus));
+        assert!(!requires_scan_tasks(&SessionManagerRequest::CancelSessionContentSearch { request_id: "abc".into() }));
+        assert!(validate_request(&SessionManagerRequest::ListSessionPage { offset: None, limit: Some(0), provider_ids: None }).is_err());
+        assert!(validate_request(&SessionManagerRequest::ListSessionPage { offset: None, limit: Some(200), provider_ids: None }).is_ok());
+        assert!(validate_request(&SessionManagerRequest::ListSessionPage { offset: None, limit: Some(201), provider_ids: None }).is_err());
     }
 }

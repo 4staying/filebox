@@ -54,6 +54,17 @@ impl SessionBandwidth {
         Some((bytes * 1000 / span / 32).max(Self::MIN_RATE))
     }
 
+    /// Raw recent foreground send rate in bytes/sec over the current rolling window.
+    pub(crate) fn foreground_bps(&self) -> u64 {
+        let tick = self.tick();
+        let bytes: u64 = self.recent.iter()
+            .map(|slot| slot.load(Ordering::Relaxed))
+            .filter(|v| tick.saturating_sub(v >> 32) < BUCKETS as u64)
+            .map(|v| v as u32 as u64)
+            .sum();
+        bytes * 1000 / (BUCKET_MS * (BUCKETS as u64 - 1))
+    }
+
     pub(super) async fn pace(&self, bytes: usize, rate: u64) {
         let mut next = self.next.lock().await;
         if *next > Instant::now() {

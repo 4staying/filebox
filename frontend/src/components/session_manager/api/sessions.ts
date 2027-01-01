@@ -21,8 +21,12 @@ import { decodeBase64ToArrayBuffer, getSessionTransport, useSessionTransport, ty
 import type {
   BlockContent,
   PiSessionDiscovery,
+  SessionCacheInfo,
+  SessionIndexControl,
   SessionManagerSettings,
   SessionManagerSettingsUpdate,
+  SessionPage,
+  SessionScanSnapshot,
 } from "./protocol";
 
 export interface BlockContentPage {
@@ -51,6 +55,85 @@ export function useSessionsApi() {
 function createSessionsApi(getSessionTransport: () => SessionManagerTransport) {
   const sessionsApi = {
     get pagedOnly() { return getSessionTransport().pagedOnly; },
+    get supportsScanTasks() { return getSessionTransport().supportsScanTasks === true; },
+
+    async startScan(options: { providerIds?: string[]; force?: boolean } = {}, signal?: AbortSignal): Promise<SessionScanSnapshot> {
+      const res = await getSessionTransport().send({
+        type: "start_session_scan",
+        providerIds: options.providerIds,
+        force: options.force,
+      }, signal);
+      if (res.type !== "session_scan") throw new Error("Unexpected start_session_scan response");
+      return res.status;
+    },
+
+    async getScanStatus(signal?: AbortSignal): Promise<SessionScanSnapshot> {
+      const res = await getSessionTransport().send({ type: "get_session_scan_status" }, signal);
+      if (res.type !== "session_scan") throw new Error("Unexpected get_session_scan_status response");
+      return res.status;
+    },
+
+    async listPage(
+      options: { offset?: number; limit?: number; providerIds?: string[] } = {},
+      signal?: AbortSignal,
+    ): Promise<SessionPage> {
+      const res = await getSessionTransport().send({
+        type: "list_session_page",
+        offset: options.offset,
+        limit: options.limit,
+        providerIds: options.providerIds,
+      }, signal);
+      if (res.type !== "session_page") throw new Error("Unexpected list_session_page response");
+      return res.page;
+    },
+
+    async pauseScan(): Promise<SessionScanSnapshot> {
+      const res = await getSessionTransport().send({ type: "pause_session_scan" });
+      if (res.type !== "session_scan") throw new Error("Unexpected pause_session_scan response");
+      return res.status;
+    },
+
+    async resumeScan(): Promise<SessionScanSnapshot> {
+      const res = await getSessionTransport().send({ type: "resume_session_scan" });
+      if (res.type !== "session_scan") throw new Error("Unexpected resume_session_scan response");
+      return res.status;
+    },
+
+    async cancelScan(): Promise<SessionScanSnapshot> {
+      const res = await getSessionTransport().send({ type: "cancel_session_scan" });
+      if (res.type !== "session_scan") throw new Error("Unexpected cancel_session_scan response");
+      return res.status;
+    },
+
+    async retryProvider(providerId: string): Promise<SessionScanSnapshot> {
+      const res = await getSessionTransport().send({ type: "retry_session_provider", providerId });
+      if (res.type !== "session_scan") throw new Error("Unexpected retry_session_provider response");
+      return res.status;
+    },
+
+    async skipProvider(providerId: string): Promise<SessionScanSnapshot> {
+      const res = await getSessionTransport().send({ type: "skip_session_provider", providerId });
+      if (res.type !== "session_scan") throw new Error("Unexpected skip_session_provider response");
+      return res.status;
+    },
+
+    async getCacheInfo(): Promise<SessionCacheInfo> {
+      const res = await getSessionTransport().send({ type: "get_session_cache_info" });
+      if (res.type !== "cache_info") throw new Error("Unexpected get_session_cache_info response");
+      return res.info;
+    },
+
+    async clearCache(): Promise<boolean> {
+      const res = await getSessionTransport().send({ type: "clear_session_cache" });
+      if (res.type === "error") throw new Error(res.message);
+      return res.type === "ack";
+    },
+
+    async controlIndex(action: SessionIndexControl): Promise<SessionIndexStatus> {
+      const res = await getSessionTransport().send({ type: "control_session_index", action });
+      if (res.type !== "index_status") throw new Error("Unexpected control_session_index response");
+      return res.status;
+    },
     async list(signal?: AbortSignal): Promise<SessionMeta[]> {
       const res = await getSessionTransport().send({ type: "list_sessions" }, signal);
       if (res.type !== "sessions") throw new Error("Unexpected list_sessions response");

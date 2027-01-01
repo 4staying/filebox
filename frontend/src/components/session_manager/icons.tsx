@@ -50,6 +50,8 @@ export const LayoutGrid = (p: IconProps) => <Svg {...p}><rect width="7" height="
 export const Loader2 = (p: IconProps) => <Svg {...p}><path d="M21 12a9 9 0 1 1-6.219-8.56" /></Svg>;
 export const Maximize2 = (p: IconProps) => <Svg {...p}><polyline points="15 3 21 3 21 9" /><polyline points="9 21 3 21 3 15" /><line x1="21" x2="14" y1="3" y2="10" /><line x1="3" x2="10" y1="21" y2="14" /></Svg>;
 export const Minimize2 = (p: IconProps) => <Svg {...p}><polyline points="4 14 10 14 10 20" /><polyline points="20 10 14 10 14 4" /><line x1="14" x2="21" y1="10" y2="3" /><line x1="3" x2="10" y1="21" y2="14" /></Svg>;
+export const Pause = (p: IconProps) => <Svg {...p}><path d="M8 5v14M16 5v14" /></Svg>;
+export const RefreshCw = (p: IconProps) => <Svg {...p}><path d="M21 12a9 9 0 0 1-15.5 6.3M3 12a9 9 0 0 1 15.5-6.3" /><path d="M3 21v-5h5M21 3v5h-5" /></Svg>;
 export const MoreHorizontal = (p: IconProps) => <Svg {...p}><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" /></Svg>;
 export const PanelRight = (p: IconProps) => <Svg {...p}><rect width="18" height="18" x="3" y="3" rx="2" /><line x1="15" x2="15" y1="3" y2="21" /></Svg>;
 export const Play = (p: IconProps) => <Svg {...p}><polygon points="6 3 20 12 6 21 6 3" /></Svg>;

@@ -36,7 +36,10 @@ use super::model::{SessionBlock, SessionMessage};
 
 const INDEX_FILE: &str = "session-index.db";
 /// 索引格式版本；表结构或收录规则变了就加一，旧索引整体重建
-const INDEX_VERSION: i64 = 4;
+// <FILEBOX_SPECIFIC_CODE>
+// Bump from upstream 4 to 5 so legacy rows lacking message_count are indexed with counts once.
+const INDEX_VERSION: i64 = 5;
+// </FILEBOX_SPECIFIC_CODE>
 /// rowid 里留给消息序号的位数（单个会话最多 1600 万条消息，超出部分不收）
 const ROW_SHIFT: u32 = 24;
 const MAX_MESSAGES_PER_SOURCE: usize = 1 << ROW_SHIFT;
@@ -297,10 +300,19 @@ pub struct SessionIndex {
 
 impl SessionIndex {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        // <FILEBOX_SPECIFIC_CODE>
+        if let Some(dir) = path.parent() {
+            let _ = crate::fs_probe::create_private_dir(dir);
+        }
         let conn = Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        crate::fs_probe::set_private_permissions(path, 0o600);
+        conn.busy_timeout(std::time::Duration::from_millis(2000))?;
+        // WAL only on local filesystems; journal_mode DELETE on NFS/Lustre/SMB.
+        conn.pragma_update(None, "journal_mode", crate::fs_probe::sqlite_journal_mode(path))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        crate::fs_probe::set_private_permissions(path, 0o600);
         Self::init(conn)
+        // </FILEBOX_SPECIFIC_CODE>
     }
 
     fn open_reader(path: &Path) -> rusqlite::Result<Self> {
@@ -344,6 +356,13 @@ impl SessionIndex {
                  grams, content='', contentless_delete=1, detail=none, tokenize='ascii');",
         )?;
         conn.pragma_update(None, "user_version", INDEX_VERSION)?;
+        // <FILEBOX_SPECIFIC_CODE>
+        // Track per-source message counts for accurate index progress without re-counting FTS rows.
+        if !conn.prepare("PRAGMA table_info(indexed_sources)")?.query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(Result::ok).any(|name| name == "message_count") {
+            conn.execute("ALTER TABLE indexed_sources ADD COLUMN message_count INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+        // </FILEBOX_SPECIFIC_CODE>
         Ok(Self {
             conn,
             generation: Arc::new(()),
@@ -371,12 +390,14 @@ impl SessionIndex {
     }
 
     /// 用新解析的正文替换一个会话的全部索引行
+    // <FILEBOX_SPECIFIC_CODE>
     pub fn replace_source(
         &mut self,
         provider_id: &str,
         source_path: &str,
         fingerprint: StoredFingerprint,
         rows: &[(usize, String)],
+        message_count: i64,
     ) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
         let existing: Option<i64> = tx
@@ -422,8 +443,13 @@ impl SessionIndex {
                 short_insert.execute(params![rowid, short_grams(&normalized)])?;
             }
         }
+        tx.execute(
+            "UPDATE indexed_sources SET message_count = ?1 WHERE id = ?2",
+            params![message_count, id],
+        )?;
         tx.commit()
     }
+    // </FILEBOX_SPECIFIC_CODE>
 
     /// 合并 FTS 段并 VACUUM（会持锁数秒，只在大批量重建后调用）
     pub fn compact(&self) -> rusqlite::Result<()> {
@@ -785,12 +811,180 @@ static STATUS: LazyLock<Mutex<IndexStatus>> = LazyLock::new(|| Mutex::new(IndexS
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static RERUN: AtomicBool = AtomicBool::new(false);
 
+// <FILEBOX_SPECIFIC_CODE>
+use std::sync::atomic::AtomicU64;
+use std::time::{Duration, Instant};
+
+static SYNC_PAUSE: AtomicBool = AtomicBool::new(false);
+// <FILEBOX_SPECIFIC_CODE>
+static SYNC_CANCEL: AtomicBool = AtomicBool::new(false);
+static CLEAR_EPOCH: AtomicU64 = AtomicU64::new(0);
+// </FILEBOX_SPECIFIC_CODE>
+static INDEX_BYTES_CACHED: AtomicU64 = AtomicU64::new(0);
+
+pub type CatalogSourcesFn = Arc<dyn Fn() -> (Vec<(String, String)>, Vec<String>) + Send + Sync>;
+static SYNC_SOURCES_HOOK: LazyLock<RwLock<Option<CatalogSourcesFn>>> = LazyLock::new(|| RwLock::new(None));
+static GOVERNOR_HOOK: LazyLock<RwLock<Option<Arc<crate::governor::ResourceGovernor>>>> = LazyLock::new(|| RwLock::new(None));
+
+struct DetailState {
+    state: String,
+    indexed_messages: u64,
+    current_provider: Option<String>,
+    started_at: Option<i64>,
+    last_progress_at: Option<i64>,
+    estimated_remaining_secs: Option<f64>,
+    throttle_reason: Option<String>,
+    error: Option<String>,
+    indexed_sources: usize,
+    window_start: Instant,
+    busy_ms: f64,
+}
+
+impl Default for DetailState {
+    fn default() -> Self {
+        Self {
+            state: "idle".into(),
+            indexed_messages: 0,
+            current_provider: None,
+            started_at: None,
+            last_progress_at: None,
+            estimated_remaining_secs: None,
+            throttle_reason: None,
+            error: None,
+            indexed_sources: 0,
+            window_start: Instant::now(),
+            busy_ms: 0.0,
+        }
+    }
+}
+
+static DETAIL: LazyLock<Mutex<DetailState>> = LazyLock::new(|| Mutex::new(DetailState::default()));
+
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+pub fn set_sync_context(
+    sources_fn: Option<CatalogSourcesFn>,
+    governor: Option<Arc<crate::governor::ResourceGovernor>>,
+) {
+    *SYNC_SOURCES_HOOK.write().unwrap_or_else(|e| e.into_inner()) = sources_fn;
+    *GOVERNOR_HOOK.write().unwrap_or_else(|e| e.into_inner()) = governor;
+}
+
+pub fn detailed_status() -> filebox_protocol::session_manager::SessionIndexStatus {
+    let st = *STATUS.lock_recover();
+    let d = DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+    let running = matches!(d.state.as_str(), "indexing" | "throttled");
+    filebox_protocol::session_manager::SessionIndexStatus {
+        running,
+        processed: st.processed,
+        total: st.total,
+        state: Some(d.state.clone()),
+        indexed_messages: Some(d.indexed_messages),
+        current_provider: d.current_provider.clone(),
+        index_bytes: Some(INDEX_BYTES_CACHED.load(Ordering::Relaxed)),
+        started_at: d.started_at,
+        last_progress_at: d.last_progress_at,
+        estimated_remaining_secs: if running { d.estimated_remaining_secs } else { None },
+        throttle_reason: d.throttle_reason.clone(),
+        error: d.error.clone(),
+        indexed_sources: Some(d.indexed_sources),
+    }
+}
+
+pub fn control_sync(action: filebox_protocol::session_manager::SessionIndexControl) -> filebox_protocol::session_manager::SessionIndexStatus {
+    use filebox_protocol::session_manager::SessionIndexControl as Ctl;
+    // <FILEBOX_SPECIFIC_CODE>
+    {
+        let mut d = DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+        match action {
+            Ctl::Pause => {
+                SYNC_PAUSE.store(true, Ordering::Relaxed);
+                if matches!(d.state.as_str(), "indexing" | "throttled") {
+                    d.state = "paused".into();
+                    d.throttle_reason = Some("Paused by user".into());
+                    d.estimated_remaining_secs = None;
+                }
+            }
+            Ctl::Resume => {
+                SYNC_PAUSE.store(false, Ordering::Relaxed);
+                if d.state == "paused" && RUNNING.load(Ordering::SeqCst) {
+                    d.state = "indexing".into();
+                    d.throttle_reason = None;
+                }
+            }
+            Ctl::Cancel => {
+                SYNC_CANCEL.store(true, Ordering::Relaxed);
+                SYNC_PAUSE.store(false, Ordering::Relaxed);
+                if matches!(d.state.as_str(), "indexing" | "throttled" | "paused") {
+                    d.state = "cancelling".into();
+                    d.estimated_remaining_secs = None;
+                }
+            }
+        }
+        let running_now = matches!(d.state.as_str(), "indexing" | "throttled");
+        let mut st = STATUS.lock_recover();
+        st.running = running_now;
+    }
+    // </FILEBOX_SPECIFIC_CODE>
+    detailed_status()
+}
+
+pub fn fts_index_enabled_env() -> bool {
+    std::env::var("FILEBOX_AGENT_SESSIONS_FTS")
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+        .unwrap_or(true)
+}
+
+fn reset_detail_idle() {
+    *DETAIL.lock().unwrap_or_else(|e| e.into_inner()) = DetailState::default();
+    SYNC_PAUSE.store(false, Ordering::Relaxed);
+    INDEX_BYTES_CACHED.store(0, Ordering::Relaxed);
+}
+
+fn update_detail_stats(index: &SessionIndex, d: &mut DetailState) {
+    if let Ok((msgs, srcs)) = index.conn.query_row(
+        "SELECT COALESCE(SUM(message_count), 0), COUNT(*) FROM indexed_sources",
+        [],
+        |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, i64>(1)?.max(0) as usize)),
+    ) {
+        d.indexed_messages = msgs;
+        d.indexed_sources = srcs;
+    }
+    INDEX_BYTES_CACHED.store(current_index_bytes(), Ordering::Relaxed);
+}
+// </FILEBOX_SPECIFIC_CODE>
+
 /// [`with_index_in`] 在持锁后再次检查开关时返回的哨兵：功能被关掉不是失败。
 const DISABLED: &str = "Session content search is disabled";
 
+// <FILEBOX_SPECIFIC_CODE>
 pub fn index_path() -> PathBuf {
-    crate::config::get_app_config_dir().join(INDEX_FILE)
+    crate::storage::global_storage().index_path()
 }
+
+pub fn current_index_bytes() -> u64 {
+    let p = index_path();
+    let main = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+    let wal = fs::metadata(format!("{}-wal", p.display())).map(|m| m.len()).unwrap_or(0);
+    main.saturating_add(wal)
+}
+
+pub fn refresh_idle_index_bytes() {
+    if !RUNNING.load(Ordering::Relaxed) {
+        let bytes = current_index_bytes();
+        INDEX_BYTES_CACHED.store(bytes, Ordering::Relaxed);
+        if bytes == 0 {
+            let mut d = DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(d.state.as_str(), "" | "idle" | "completed" | "cancelled") {
+                d.indexed_sources = 0;
+                d.indexed_messages = 0;
+            }
+        }
+    }
+}
+// </FILEBOX_SPECIFIC_CODE>
 
 pub fn enabled() -> bool {
     crate::settings::get_settings().session_content_search_enabled
@@ -804,6 +998,13 @@ pub fn status() -> IndexStatus {
 fn with_index<T>(f: impl FnOnce(&mut SessionIndex) -> rusqlite::Result<T>) -> Result<T, String> {
     with_index_in(&INDEX, &index_path(), enabled, f)
 }
+
+// <FILEBOX_SPECIFIC_CODE>
+/// Background sync/index writes: never reopen or recreate the index after cancel/clear/disable.
+fn with_sync_index<T>(f: impl FnOnce(&mut SessionIndex) -> rusqlite::Result<T>) -> Result<T, String> {
+    with_index_in(&INDEX, &index_path(), || enabled() && !SYNC_CANCEL.load(Ordering::Relaxed), f)
+}
+// </FILEBOX_SPECIFIC_CODE>
 
 /// [`with_index`] 的实现，索引槽、路径、开关可替换（测试用）。
 ///
@@ -838,7 +1039,9 @@ fn with_index_in<T>(
     }
     if guard.is_none() {
         if let Some(dir) = path.parent() {
-            let _ = fs::create_dir_all(dir);
+            // <FILEBOX_SPECIFIC_CODE>
+            let _ = crate::fs_probe::create_private_dir(dir);
+            // </FILEBOX_SPECIFIC_CODE>
         }
         let open =
             || SessionIndex::open(path).map_err(|e| format!("Failed to open session index: {e}"));
@@ -946,6 +1149,11 @@ fn release_idle_connection_in(
 
 /// 删除整个索引文件（关闭功能时调用）
 pub fn clear() -> Result<(), String> {
+    // <FILEBOX_SPECIFIC_CODE>
+    CLEAR_EPOCH.fetch_add(1, Ordering::SeqCst);
+    SYNC_CANCEL.store(true, Ordering::Relaxed);
+    SYNC_PAUSE.store(false, Ordering::Relaxed);
+    // </FILEBOX_SPECIFIC_CODE>
     for task in SEARCH_REQUESTS.lock_recover().active.values() {
         task.cancel();
     }
@@ -964,6 +1172,10 @@ fn clear_in(
     *guard = None;
     let result = remove_index_files(path);
     *status.lock_recover() = IndexStatus::default();
+    // <FILEBOX_SPECIFIC_CODE>
+    // clear() only resets DETAIL when clear() itself is called (reset_detail_idle also called below for clear_in callers).
+    reset_detail_idle();
+    // </FILEBOX_SPECIFIC_CODE>
     result.map_err(|e| e.to_string())
 }
 
@@ -1074,8 +1286,15 @@ fn search_in_with_task(
     Ok(ContentSearchResult { hits, status })
 }
 
-/// 在后台线程里把索引同步到当前的会话列表；已经在跑时只记一次「跑完再来一遍」。
-/// `on_status` 在开始、每处理一批、结束时各调用一次。
+// <FILEBOX_SPECIFIC_CODE>
+// Replaces upstream start_sync, run_sync and index_source (upstream spawned per-file 19-provider
+// scan_for_index inside FTS sync, lacked pause/cancel/throttle/detailed progress and unconditional
+// disk-full handling). Thread start/count is still bounded to at most one by RUNNING/RERUN.
+fn detailed_legacy_from_detail() -> IndexStatus {
+    let st = *STATUS.lock_recover();
+    let d = DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+    IndexStatus { running: matches!(d.state.as_str(), "indexing" | "throttled"), processed: st.processed, total: st.total }
+}
 pub fn start_sync<F>(on_status: F) -> IndexStatus
 where
     F: Fn(IndexStatus) + Send + 'static,
@@ -1083,25 +1302,33 @@ where
     if !enabled() {
         return status();
     }
+    SYNC_CANCEL.store(false, Ordering::Relaxed);
+    SYNC_PAUSE.store(false, Ordering::Relaxed);
+    {
+        let mut d = DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(d.state.as_str(), "paused" | "cancelled" | "failed" | "completed" | "idle") {
+            d.state = "indexing".into();
+            d.throttle_reason = None;
+        }
+    }
     if RUNNING.swap(true, Ordering::SeqCst) {
         RERUN.store(true, Ordering::SeqCst);
-        return status();
+        return detailed_legacy_from_detail();
     }
     std::thread::spawn(move || loop {
         RERUN.store(false, Ordering::SeqCst);
         run_sync(&on_status);
-        if RERUN.load(Ordering::SeqCst) {
+        if RERUN.load(Ordering::SeqCst) && !SYNC_CANCEL.load(Ordering::Relaxed) {
             continue;
         }
         RUNNING.store(false, Ordering::SeqCst);
-        // 收尾的这一刻又有人请求同步：自己接着跑，别把请求丢掉
         if RERUN.load(Ordering::SeqCst) && !RUNNING.swap(true, Ordering::SeqCst) {
             continue;
         }
         release_idle_connection();
         break;
     });
-    status()
+    detailed_legacy_from_detail()
 }
 
 fn set_status(status: IndexStatus, on_status: &dyn Fn(IndexStatus)) {
@@ -1109,125 +1336,313 @@ fn set_status(status: IndexStatus, on_status: &dyn Fn(IndexStatus)) {
     on_status(status);
 }
 
-fn run_sync(on_status: &dyn Fn(IndexStatus)) {
-    let mut seen = HashSet::new();
-    let scan = super::scan_for_index();
-    let sources: Vec<(String, String)> = scan
-        .sessions
-        .into_iter()
-        .filter_map(|session| Some((session.provider_id, session.source_path?)))
-        .filter(|key| seen.insert(key.clone()))
-        .collect();
-    let total = sources.len();
-    let mut status = IndexStatus {
-        running: true,
-        processed: 0,
-        total,
-    };
+fn publish_detail(
+    status: IndexStatus,
+    state: &str,
+    throttle_reason: Option<String>,
+    error: Option<String>,
+    on_status: &dyn Fn(IndexStatus),
+) {
+    {
+        let mut d = DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+        d.state = state.to_string();
+        d.throttle_reason = throttle_reason;
+        if error.is_some() || !matches!(state, "indexing" | "throttled") {
+            d.error = error;
+        }
+        d.last_progress_at = Some(now_unix_ms());
+        if state != "indexing" {
+            d.estimated_remaining_secs = None;
+            d.current_provider = None;
+        }
+    }
     set_status(status, on_status);
+}
 
-    let initially_empty = with_index(|index| {
-        index.conn.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM indexed_sources)",
-            [],
-            |row| row.get(0),
-        )
-    })
-    .unwrap_or(false);
-    if let Err(e) = with_index(|index| index.retain_sources(&seen, &scan.complete_providers)) {
-        log::warn!(/* <FILEBOX_SPECIFIC_CODE> */ "Failed to clear session content index: {e}" /* </FILEBOX_SPECIFIC_CODE> */);
+fn run_sync(on_status: &dyn Fn(IndexStatus)) {
+    let from_catalog = SYNC_SOURCES_HOOK.read().unwrap_or_else(|e| e.into_inner()).is_some();
+    let (sources, complete_providers): (Vec<(String, String)>, HashSet<String>) =
+        if let Some(hook) = SYNC_SOURCES_HOOK.read().unwrap_or_else(|e| e.into_inner()).clone() {
+            let (src, cp) = hook();
+            (src, cp.into_iter().collect())
+        } else {
+            // Legacy direct FTS callers without scheduler: keep upstream scan_for_index fallback.
+            let scan = super::scan_for_index();
+            let mut seen = HashSet::new();
+            let sources = scan.sessions.into_iter()
+                .filter_map(|session| Some((session.provider_id, session.source_path?)))
+                .filter(|key| seen.insert(key.clone()))
+                .collect();
+            (sources, scan.complete_providers)
+        };
+    let total = sources.len();
+    let start_clear_epoch = CLEAR_EPOCH.load(Ordering::SeqCst);
+    let started_ms = now_unix_ms();
+    {
+        let mut d = DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+        let keep_error_free = DetailState {
+            state: "indexing".into(),
+            started_at: Some(started_ms),
+            last_progress_at: Some(started_ms),
+            window_start: Instant::now(),
+            ..DetailState::default()
+        };
+        // Preserve indexed_messages/indexed_sources baseline from previous index until refreshed.
+        d.state = keep_error_free.state;
+        d.started_at = keep_error_free.started_at;
+        d.last_progress_at = keep_error_free.last_progress_at;
+        d.estimated_remaining_secs = None;
+        d.throttle_reason = None;
+        d.error = None;
+        d.current_provider = None;
+        d.window_start = Instant::now();
+        d.busy_ms = 0.0;
     }
 
-    let mut changed = 0;
+    let mut status = IndexStatus { running: true, processed: 0, total };
+    set_status(status, on_status);
+
+    let initially_empty = with_sync_index(|index| {
+        index.conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM indexed_sources)", [], |row| row.get(0))
+    }).unwrap_or(false);
+
+    let mut seen: HashSet<(String, String)> = sources.iter().cloned().collect();
+    if !from_catalog {
+        if let Err(e) = with_sync_index(|index| index.retain_sources(&seen, &complete_providers)) {
+            log::warn!("Failed to clear stale session content index entries: {e}");
+        }
+    } else if !complete_providers.is_empty() {
+        // Only reconcile providers verified complete by catalog; partial provider results never prune FTS.
+        if let Err(e) = with_sync_index(|index| index.retain_sources(&seen, &complete_providers)) {
+            log::warn!("Failed to reconcile session content index entries: {e}");
+        }
+    }
+
+    let mut changed = 0usize;
     let mut revisions = super::search_revision::SqliteRevisions::default();
+    let mut cancelled = false;
+    let mut disabled = false;
+    let mut fatal_error: Option<String> = None;
+    let mut last_fts_progress = Instant::now();
+    let fts_max_bytes: u64 = std::env::var("FILEBOX_SESSION_FTS_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(1024 * 1024 * 1024);
+    let mut size_limit_hit = false;
+
     for (provider_id, source_path) in &sources {
-        if !enabled() {
+        if SYNC_CANCEL.load(Ordering::Relaxed) || CLEAR_EPOCH.load(Ordering::SeqCst) != start_clear_epoch {
+            cancelled = true;
             break;
         }
-        if index_source(provider_id, source_path, &mut revisions) {
-            changed += 1;
+        if status.processed % 8 == 0 {
+            if let Ok(()) = with_sync_index(|index| {
+                update_detail_stats(index, &mut DETAIL.lock().unwrap_or_else(|e| e.into_inner()));
+                Ok(())
+            }) {
+                if INDEX_BYTES_CACHED.load(Ordering::Relaxed) >= fts_max_bytes {
+                    size_limit_hit = true;
+                    cancelled = true;
+                    break;
+                }
+            }
         }
+        if !enabled() || !fts_index_enabled_env() {
+            disabled = true;
+            break;
+        }
+        if SYNC_CANCEL.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        // Pause gate (cooperative, responsive to cancel).
+        while SYNC_PAUSE.load(Ordering::Relaxed) && !SYNC_CANCEL.load(Ordering::Relaxed) && enabled() {
+            publish_detail(IndexStatus { running: false, processed: status.processed, total }, "paused", Some("Paused by user".into()), None, on_status);
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        if SYNC_CANCEL.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        if !enabled() {
+            disabled = true;
+            break;
+        }
+        // Yield to foreground traffic and reconnects.
+        if let Some(gov) = GOVERNOR_HOOK.read().unwrap_or_else(|e| e.into_inner()).clone() {
+            loop {
+                if SYNC_CANCEL.load(Ordering::Relaxed) || SYNC_PAUSE.load(Ordering::Relaxed) { break; }
+                match gov.pause_fts() {
+                    Some(reason) => {
+                        publish_detail(IndexStatus { running: true, processed: status.processed, total }, "throttled", Some(reason), None, on_status);
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                    None => break,
+                }
+            }
+            if let Some(reason) = gov.pause_fts() {
+                if SYNC_PAUSE.load(Ordering::Relaxed) {
+                    // handled above on next tick
+                }
+                publish_detail(IndexStatus { running: true, processed: status.processed, total }, "throttled", Some(reason), None, on_status);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        if SYNC_CANCEL.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        if SYNC_PAUSE.load(Ordering::Relaxed) {
+            continue;
+        }
+
+        let item_start = Instant::now();
+        match index_source(provider_id, source_path, &mut revisions) {
+            Ok(true) => changed += 1,
+            Ok(false) => {}
+            Err(e) => {
+                let lower = e.to_ascii_lowercase();
+                if lower.contains("disk is full") || lower.contains("database or disk is full") || lower.contains("sqlite_full") {
+                    fatal_error = Some("Insufficient disk space for full-text index; indexing stopped (browsing unaffected).".into());
+                    cancelled = true; // stop quickly without compact/VACUUM
+                    break;
+                }
+                if e == DISABLED && (SYNC_CANCEL.load(Ordering::Relaxed) || CLEAR_EPOCH.load(Ordering::SeqCst) != start_clear_epoch) {
+                    cancelled = true;
+                    break;
+                }
+                // Non-fatal per-source errors are recorded on detail but never abort browsing.
+                let mut d = DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+                d.error = Some(format!("Last index error on {provider_id}: {e}"));
+            }
+        }
+        let item_ms = item_start.elapsed().as_secs_f64() * 1000.0;
         status.processed += 1;
-        if status.processed % PROGRESS_EVERY == 0 {
-            set_status(status, on_status);
+
+        let every = status.processed % PROGRESS_EVERY == 0 || last_fts_progress.elapsed() >= Duration::from_secs(2) || status.processed == total;
+        if every {
+            if let Ok(()) = with_sync_index(|index| {
+                update_detail_stats(index, &mut DETAIL.lock().unwrap_or_else(|e| e.into_inner()));
+                Ok(())
+            }) {
+                let mut d = DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+                if total > 0 && status.processed < total {
+                    let elapsed = d.started_at.map(|s| (now_unix_ms() - s).max(1) as f64 / 1000.0).unwrap_or(0.0);
+                    if elapsed > 0.5 {
+                        let rate = status.processed as f64 / elapsed;
+                        d.estimated_remaining_secs = Some(((total - status.processed) as f64 / rate).min(86400.0));
+                    }
+                }
+                d.current_provider = Some(provider_id.clone());
+            }
+            last_fts_progress = Instant::now();
+            publish_detail(IndexStatus { running: true, processed: status.processed, total }, "indexing", None, None, on_status);
+        }
+
+        // Target ~15% of one logical core for background indexing (pacing based on measured work time).
+        {
+            let mut d = DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+            d.busy_ms += item_ms.max(1.0);
+            let window_ms = d.window_start.elapsed().as_secs_f64() * 1000.0;
+            if window_ms >= 500.0 {
+                let duty = d.busy_ms / window_ms.max(1.0);
+                if duty > 0.18 {
+                    let sleep_ms = ((duty / 0.15 - 1.0) * window_ms).clamp(10.0, 400.0);
+                    d.window_start = Instant::now() + Duration::from_millis(sleep_ms as u64);
+                    drop(d);
+                    std::thread::sleep(Duration::from_millis(sleep_ms as u64));
+                    let mut d2 = DETAIL.lock().unwrap_or_else(|e| e.into_inner());
+                    d2.window_start = Instant::now();
+                    d2.busy_ms = 0.0;
+                    continue;
+                }
+                d.window_start = Instant::now();
+                d.busy_ms = 0.0;
+            }
         }
     }
 
-    let tidy = if should_compact(initially_empty, changed) {
-        with_index(|index| index.compact())
-    } else {
-        with_index(|index| index.checkpoint())
-    };
-    if let Err(e) = tidy {
-        log::warn!(/* <FILEBOX_SPECIFIC_CODE> */ "Failed to compact session content index: {e}" /* </FILEBOX_SPECIFIC_CODE> */);
+    if CLEAR_EPOCH.load(Ordering::SeqCst) != start_clear_epoch {
+        // Cache/index was cleared while this run was winding down: never recreate files or
+        // overwrite the clean cleared idle status with stale counters.
+        return;
+    }
+    if let Ok(()) = with_sync_index(|index| {
+        update_detail_stats(index, &mut DETAIL.lock().unwrap_or_else(|e| e.into_inner()));
+        Ok(())
+    }) {
+        let _ = &mut seen;
     }
 
-    status.running = false;
-    set_status(status, on_status);
+    // Never run expensive VACUUM compaction when cancelled, paused, throttled or failed.
+    if !cancelled && !disabled {
+        let tidy = if should_compact(initially_empty, changed) {
+            with_sync_index(|index| index.compact())
+        } else {
+            with_sync_index(|index| index.checkpoint())
+        };
+        if let Err(e) = tidy {
+            log::warn!("Failed to compact session content index: {e}");
+        }
+    } else if !cancelled {
+        let _ = with_sync_index(|index| index.checkpoint());
+    }
+
+    let final_status = IndexStatus { running: false, processed: status.processed, total };
+    if size_limit_hit {
+        publish_detail(final_status, "partial", Some(format!("Full-text index reached its size limit ({} MB); search covers partial history", fts_max_bytes / (1024 * 1024))), None, on_status);
+    } else if let Some(err) = fatal_error {
+        publish_detail(final_status, "failed", None, Some(err), on_status);
+    } else if cancelled || SYNC_CANCEL.load(Ordering::Relaxed) {
+        publish_detail(final_status, "cancelled", None, None, on_status);
+    } else if disabled {
+        publish_detail(final_status, "partial", Some("Full-text index disabled or search turned off".into()), None, on_status);
+    } else {
+        publish_detail(final_status, "completed", None, None, on_status);
+    }
+    if CLEAR_EPOCH.load(Ordering::SeqCst) != start_clear_epoch { return; }
+    INDEX_BYTES_CACHED.store({
+        let p = index_path();
+        let main = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        let wal = fs::metadata(format!("{}-wal", p.display())).map(|m| m.len()).unwrap_or(0);
+        main + wal
+    }, Ordering::Relaxed);
 }
 
-/// 仅首次批量建库后压缩，常规增量同步不触发全库 VACUUM。
-fn should_compact(initially_empty: bool, changed: usize) -> bool {
-    initially_empty && changed >= COMPACT_AFTER_CHANGES
-}
-
-/// 指纹没变就跳过；变了（或从没收录过）就重新解析并替换。返回是否重建过
+/// Fingerprints unchanged sessions are skipped; changed sessions are parsed and replaced.
+/// Errors carry messages upward so disk-full stops indexing cleanly instead of looping forever.
 fn index_source(
     provider_id: &str,
     source_path: &str,
     revisions: &mut super::search_revision::SqliteRevisions,
-) -> bool {
-    let Ok(source) = content::validate_source(provider_id, source_path) else {
-        return false;
-    };
+) -> Result<bool, String> {
+    let source = content::validate_source(provider_id, source_path)?;
     let fingerprint = match &source.location {
         content::SourceLocation::Sqlite { .. } => revisions.fingerprint(&source),
         _ => cache::source_fingerprint(&source)
             .map(StoredFingerprint::from)
             .map_err(|e| e.to_string()),
-    };
-    let Ok(fingerprint) = fingerprint else {
-        return false;
-    };
-    let stored = with_index(|index| index.stored_fingerprint(provider_id, source_path))
-        .ok()
-        .flatten();
-    index_changed_source(
-        stored,
-        fingerprint,
-        || super::load_messages(&source.provider_id, &source.load_path()),
-        |rows| {
-            with_index(|index| index.replace_source(provider_id, source_path, fingerprint, rows))
-        },
-    )
+    }?;
+    let stored = with_sync_index(|index| index.stored_fingerprint(provider_id, source_path))?;
+    if stored == Some(fingerprint) {
+        return Ok(false);
+    }
+    let messages = super::load_messages(&source.provider_id, &source.load_path())
+        .map_err(|e| e.to_string())?;
+    let rows = message_rows(&messages);
+    let msg_count = rows.len() as i64;
+    with_sync_index(|index| {
+        index.replace_source(provider_id, source_path, fingerprint, &rows, msg_count)?;
+        Ok(())
+    })?;
+    Ok(true)
 }
 
-fn index_changed_source(
-    stored: Option<StoredFingerprint>,
-    fingerprint: StoredFingerprint,
-    load: impl FnOnce() -> Result<Vec<SessionMessage>, String>,
-    replace: impl FnOnce(&[(usize, String)]) -> Result<(), String>,
-) -> bool {
-    if stored == Some(fingerprint) {
-        return false;
-    }
-    // 读取失败可能只是暂时的：保留旧索引和指纹，让下次同步重试。
-    let messages = match load() {
-        Ok(messages) => messages,
-        Err(e) => {
-            log::warn!(/* <FILEBOX_SPECIFIC_CODE> */ "Failed to read session source for content index: {e}" /* </FILEBOX_SPECIFIC_CODE> */);
-            return false;
-        }
-    };
-    let rows = message_rows(&messages);
-    match replace(&rows) {
-        Ok(()) => true,
-        Err(e) => {
-            log::warn!(/* <FILEBOX_SPECIFIC_CODE> */ "Failed to write session content index: {e}" /* </FILEBOX_SPECIFIC_CODE> */);
-            false
-        }
-    }
+fn should_compact(initially_empty: bool, changed: usize) -> bool {
+    initially_empty && changed >= COMPACT_AFTER_CHANGES
 }
+// </FILEBOX_SPECIFIC_CODE>
 
 // <FILEBOX_SPECIFIC_CODE>
 // Deleted upstream #[cfg(test)] block(s): 1251 source lines of cc-switch test modules/helpers (test harness and Chinese test fixtures omitted).

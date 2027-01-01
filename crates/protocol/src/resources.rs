@@ -177,6 +177,11 @@ pub struct Capabilities {
     /// must not send multi-MiB session replies on the main WebSocket.
     #[serde(default, rename = "session_manager_data")]
     pub session_manager: bool,
+    /// Whether this agent supports async session scan tasks, persistent metadata
+    /// catalog paging, and scan control requests. Defaults to false so hubs never
+    /// send unknown request variants to older agents during rolling upgrades.
+    #[serde(default, rename = "session_scan_tasks")]
+    pub session_scan_tasks: bool,
 }
 
 impl Default for Capabilities {
@@ -204,6 +209,7 @@ impl Default for Capabilities {
             binary_file_chunks: false,
             tunnel_mux: false,
             session_manager: false,
+            session_scan_tasks: false,
         }
     }
 }

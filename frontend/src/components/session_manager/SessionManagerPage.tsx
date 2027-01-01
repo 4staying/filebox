@@ -77,6 +77,7 @@ import { getSessionRowHeight, SessionItem } from "./SessionItem";
 import { SessionReader } from "./reader/SessionReader";
 // <FILEBOX_SPECIFIC_CODE>
 import { useSessionTranscript } from "./query/sessions";
+import { ScanProgress } from "./ScanProgress";
 // </FILEBOX_SPECIFIC_CODE>
 /* <FILEBOX_SPECIFIC_CODE> */import { SessionSourcesDialog } from "./SessionDialogs";/* </FILEBOX_SPECIFIC_CODE> */
 import {
@@ -186,10 +187,12 @@ export function SessionManagerPage({
   const queryClient = useQueryClient();
   // <FILEBOX_SPECIFIC_CODE>
   const sessionsApi = useSessionsApi();
+  const supportsScanTasks = sessionsApi.supportsScanTasks;
   // </FILEBOX_SPECIFIC_CODE>
   // <FILEBOX_SPECIFIC_CODE>
+  const readingDeferRef = useRef(false);
   const { data, dataUpdatedAt, isSuccess, isLoading, error: listError, refetch } =
-    useSessionsQuery();
+    useSessionsQuery({ deferRef: readingDeferRef });
   // </FILEBOX_SPECIFIC_CODE>
   const sessions = useMemo(() => data ?? [], [data]);
   const { data: settings } = useSettingsQuery();
@@ -222,6 +225,11 @@ export function SessionManagerPage({
   const [groupMode, setGroupMode] = useState<GroupMode>(readGroupMode);
   const [expanded, setExpanded] = useState<Set<string>>(readExpanded);
   const [readerKey, setReaderKey] = useState<string | null>(null);
+  // <FILEBOX_SPECIFIC_CODE>
+  useEffect(() => {
+    readingDeferRef.current = Boolean(readerKey);
+  }, [readerKey]);
+  // </FILEBOX_SPECIFIC_CODE>
   // 点了行下方某条摘录打开的：跳到那条消息，而不是最相关的那条
   const [readerJump, setReaderJump] = useState<{
     key: string;
@@ -320,6 +328,9 @@ export function SessionManagerPage({
     isSearching: isSearchingContent,
     error: contentSearchError,
     retry: retryContentSearch,
+    // <FILEBOX_SPECIFIC_CODE>
+    controlIndex: controlContentIndex,
+    // </FILEBOX_SPECIFIC_CODE>
   } = useSessionContentSearch({
     query,
     enabled: contentSearchEnabled,
@@ -417,7 +428,8 @@ export function SessionManagerPage({
     [groupMode, projectGroups, matches],
   );
 
-  const readerSession = useMemo(
+  // <FILEBOX_SPECIFIC_CODE>
+  const foundReaderSession = useMemo(
     () =>
       readerKey
         ? (sessions.find((session) => getSessionKey(session) === readerKey) ??
@@ -425,21 +437,27 @@ export function SessionManagerPage({
         : null,
     [sessions, readerKey],
   );
+  const lastKnownReaderRef = useRef<{ key: string; session: SessionMeta } | null>(null);
+  useEffect(() => {
+    if (readerKey && foundReaderSession) {
+      lastKnownReaderRef.current = { key: readerKey, session: foundReaderSession };
+    }
+  }, [readerKey, foundReaderSession]);
+  const readerSession =
+    foundReaderSession ??
+    (readerKey && lastKnownReaderRef.current?.key === readerKey
+      ? lastKnownReaderRef.current.session
+      : null);
+  // </FILEBOX_SPECIFIC_CODE>
   const readerIndex = readerSession
     ? orderedSessions.findIndex(
         (session) => getSessionKey(session) === readerKey,
       )
     : -1;
 
-  // 阅读中的会话被删掉（或刷新后消失）就回到列表
   // <FILEBOX_SPECIFIC_CODE>
-  useEffect(() => {
-    // A failed first list after reconnect says nothing about whether the
-    // selected session still exists. Let Retry restore the reader.
-    if (readerKey && isSuccess && !readerSession) {
-      setReaderKey(null);
-    }
-  }, [readerKey, readerSession, isSuccess]);
+  // Keep an open reader stable across background catalog pagination and 10k
+  // window drift; navigation closes only via explicit back / next / prev.
   // </FILEBOX_SPECIFIC_CODE>
 
   // 从正文命中打开的会话：阅读页带上查询词，并跳到摘录所在的那条消息
@@ -525,6 +543,9 @@ export function SessionManagerPage({
 
   const refreshList = async () => {
     // <FILEBOX_SPECIFIC_CODE>
+    if (supportsScanTasks) {
+      try { await sessionsApi.startScan({ force: false }); } catch { /* listPage still refreshes cache */ }
+    }
     const result = await refetch();
     if (result.error) {
       toast.error(extractErrorMessage(result.error));
@@ -1040,6 +1061,11 @@ export function SessionManagerPage({
       )}
 
       <div id="main-content" /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minHeight": 0, "flex": '1 1 0%', "flexDirection": 'column'})}/* </FILEBOX_SPECIFIC_CODE> */>
+        {/* <FILEBOX_SPECIFIC_CODE> */}
+        {supportsScanTasks && (
+          <ScanProgress compact={compact} readerOpen={Boolean(readerSession)} />
+        )}
+        {/* </FILEBOX_SPECIFIC_CODE> */}
         {readerSession && (
           <SessionReader
             key={readerKey}
@@ -1287,19 +1313,69 @@ export function SessionManagerPage({
               </div>
             )}
 
-          {trimmedQuery && indexStatus?.running && (
+          {/* <FILEBOX_SPECIFIC_CODE> */}
+          {trimmedQuery && contentSearchEnabled && indexStatus && (() => {
+            const indexedSources = indexStatus.indexedSources;
+            const coverageTotal = Math.max(indexStatus.total || 0, sessions.length);
+            const incompleteCoverage = coverageTotal > 0 && (
+              (indexedSources != null && indexedSources < coverageTotal) ||
+              (indexStatus.state != null && indexStatus.state !== "completed" && indexStatus.state !== "idle") ||
+              (indexStatus.state == null && indexStatus.running)
+            );
+            const st = indexStatus.state;
+            const cancelled = st === "cancelled";
+            const failed = st === "failed" || (!st && Boolean(indexStatus.error) && !indexStatus.running);
+            const ftsBusy = indexStatus.running || st === "throttled" || st === "paused";
+            if (!indexStatus.running && !incompleteCoverage && st !== "paused" && !cancelled && !failed) return null;
+            const runControl = (action: "pause" | "resume" | "cancel") => {
+              void controlContentIndex(action)
+                .then(() => queryClient.invalidateQueries({ queryKey: ["sessionContentSearch"] }))
+                .catch((error) => toast.error(extractErrorMessage(error)));
+            };
+            return (
+              <div
+                role="status"
+                style={{ marginLeft: gutter, marginRight: gutter, marginTop: 8, flexShrink: 0, display: "flex", flexDirection: "column", gap: 4, fontSize: 12, color: c.textSecondary }}
+              >
+                {cancelled ? (
+                  <span>Message text indexing was stopped; results cover already-indexed sessions only.</span>
+                ) : failed ? (
+                  <span>Message text indexing failed{indexStatus.error ? `: ${indexStatus.error}` : "."}</span>
+                ) : incompleteCoverage ? (
+                  <span>
+                    Search results currently cover {indexedSources ?? Math.min(indexStatus.processed, coverageTotal)} of {coverageTotal} sessions.
+                    {indexStatus.running ? ` Indexing message text (${indexStatus.processed}/${indexStatus.total || coverageTotal}).` : ""}
+                  </span>
+                ) : null}
+                {indexStatus.throttleReason && st !== "paused" && <span>{indexStatus.throttleReason}</span>}
+                {(ftsBusy || cancelled || failed) && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    {st === "paused" || cancelled || failed ? (
+                      <Button size="compact" variant="quiet" onClick={() => runControl("resume")}>{failed ? "Retry text indexing" : "Resume text indexing"}</Button>
+                    ) : st != null ? (
+                      <Button size="compact" variant="quiet" onClick={() => runControl("pause")}>Pause text indexing</Button>
+                    ) : null}
+                    {ftsBusy && st !== "paused" && st != null && (
+                      <Button size="compact" variant="quiet" onClick={() => runControl("cancel")}>Cancel</Button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+          {trimmedQuery && !supportsScanTasks && indexStatus?.running && (
             <p
               role="status"
-              /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"margin": 0, "marginLeft": gutter, "marginRight": gutter, "marginTop": 8, "flexShrink": 0, "fontSize": 12, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */
+              style={{ margin: 0, marginLeft: gutter, marginRight: gutter, marginTop: 8, flexShrink: 0, fontSize: 12, color: c.textSecondary }}
             >
               {t("sessionManager.contentIndexing", {
-                defaultValue:
-                  /* <FILEBOX_SPECIFIC_CODE> */ "Indexing message text ({{processed}}/{{total}}). Text matches may be incomplete" /* </FILEBOX_SPECIFIC_CODE> */,
+                defaultValue: "Indexing message text ({{processed}}/{{total}}). Text matches may be incomplete",
                 processed: indexStatus.processed,
                 total: indexStatus.total,
               })}
             </p>
           )}
+          {/* </FILEBOX_SPECIFIC_CODE> */}
 
           {fromApp === "claude-desktop" && appFilter === "claude" && (
             <p /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"margin": 0, "marginLeft": gutter, "marginRight": gutter, "marginTop": 8, "flexShrink": 0, "fontSize": 12, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */>

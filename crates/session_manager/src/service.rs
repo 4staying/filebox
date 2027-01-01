@@ -13,15 +13,19 @@
 //   - session_manager_tests.rs upstream Tauri command tests
 
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::Engine;
 use filebox_protocol::session_manager::{
-    MAX_TRANSFER_BYTES, PiSessionDiscovery as ProtoPiDiscovery, SessionBlockContent, SessionContentHit, SessionContentSearchResult,
-    SessionContentSnippet, SessionIndexStatus, SessionManagerRequest, SessionManagerResponse, SessionManagerSettings,
-    SessionManagerSettingsUpdate, SessionMarkdownExportResult, SessionMeta, SessionTextRange, SessionTranscriptChunk,
+    MAX_TRANSFER_BYTES, PiSessionDiscovery as ProtoPiDiscovery, SessionBlockContent, SessionCacheInfo,
+    SessionContentHit, SessionContentSearchResult, SessionContentSnippet, SessionIndexControl, SessionIndexStatus,
+    SessionManagerRequest, SessionManagerResponse, SessionManagerSettings, SessionManagerSettingsUpdate,
+    SessionMarkdownExportResult, SessionMeta, SessionPage, SessionScanSnapshot, SessionTextRange, SessionTranscriptChunk,
 };
 use serde_json::Value;
 
+use crate::governor::ForegroundProbe;
+use crate::scheduler::SessionTaskScheduler;
 use crate::session_manager::cache::chunk_ranges;
 use crate::session_manager::model::{ContentRef, ImageRef};
 use crate::session_manager::providers::pi::PiSessionDiscovery;
@@ -31,20 +35,115 @@ use crate::session_manager::{self, content, search};
 /// An individual message can exceed the target to keep the cursor moving.
 pub const MIN_TRANSCRIPT_PAGE_BYTES: usize = 32 * 1024;
 
-#[derive(Debug, Clone, Default)]
-pub struct SessionManagerService;
+struct ServiceInner {
+    data_dir: std::path::PathBuf,
+    scheduler: OnceLock<Arc<SessionTaskScheduler>>,
+    /// Latest foreground probe registered by a live connection. Stored without initializing
+    /// the scheduler so Agent startup/connection does zero session scheduler work.
+    foreground_probe: Mutex<Option<ForegroundProbe>>,
+}
+
+pub struct SessionManagerService {
+    inner: Arc<ServiceInner>,
+}
+
+impl std::fmt::Debug for SessionManagerService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionManagerService").field("data_dir", &self.inner.data_dir).finish()
+    }
+}
+
+impl Clone for SessionManagerService {
+    fn clone(&self) -> Self {
+        Self { inner: self.inner.clone() }
+    }
+}
+
+impl Default for SessionManagerService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl SessionManagerService {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        let data_dir = crate::storage::global_storage().data_dir().to_path_buf();
+        Self { inner: Arc::new(ServiceInner { data_dir, scheduler: OnceLock::new(), foreground_probe: Mutex::new(None) }) }
+    }
 
     /// Bind module storage to the Agent's configured data_dir (defaults to $FILEBOX_AGENT_DATA_DIR or filebox data dir).
     pub fn with_data_dir(data_dir: impl Into<std::path::PathBuf>) -> Self {
-        crate::storage::set_global_storage(crate::storage::SessionManagerStorage::new(data_dir));
-        Self
+        let data_dir = data_dir.into();
+        crate::storage::set_global_storage(crate::storage::SessionManagerStorage::new(data_dir.clone()));
+        Self { inner: Arc::new(ServiceInner { data_dir, scheduler: OnceLock::new(), foreground_probe: Mutex::new(None) }) }
     }
 
     pub fn data_dir(&self) -> std::path::PathBuf {
-        crate::storage::global_storage().data_dir().to_path_buf()
+        self.inner.data_dir.clone()
+    }
+
+    /// Lazily initializes scan scheduler on first use. Agent startup does zero session scanning or disk work.
+    pub fn scheduler(&self) -> Arc<SessionTaskScheduler> {
+        self.inner.scheduler.get_or_init(|| {
+            let sched = SessionTaskScheduler::new(self.inner.data_dir.clone());
+            if let Some(probe) = self.inner.foreground_probe.lock().ok().and_then(|g| g.clone()) {
+                sched.set_foreground_probe(probe);
+            }
+            sched
+        }).clone()
+    }
+
+    pub fn set_foreground_probe(&self, probe: ForegroundProbe) {
+        if let Ok(mut slot) = self.inner.foreground_probe.lock() {
+            *slot = Some(probe.clone());
+        }
+        if let Some(sched) = self.inner.scheduler.get() {
+            sched.set_foreground_probe(probe);
+        }
+    }
+
+    pub fn start_session_scan(&self, provider_ids: Option<Vec<String>>, force: bool) -> SessionScanSnapshot {
+        self.scheduler().start_scan(provider_ids, force)
+    }
+
+    pub fn get_session_scan_status(&self) -> SessionScanSnapshot {
+        self.scheduler().status_snapshot()
+    }
+
+    pub fn list_session_page(&self, offset: Option<usize>, limit: Option<usize>, provider_ids: Option<Vec<String>>) -> SessionPage {
+        self.scheduler().list_page(offset, limit, provider_ids)
+    }
+
+    pub fn pause_session_scan(&self) -> SessionScanSnapshot { self.scheduler().pause() }
+    pub fn resume_session_scan(&self) -> SessionScanSnapshot { self.scheduler().resume() }
+    pub fn cancel_session_scan(&self) -> SessionScanSnapshot { self.scheduler().cancel() }
+
+    pub fn retry_session_provider(&self, provider_id: &str) -> SessionScanSnapshot {
+        self.scheduler().retry_provider(provider_id)
+    }
+
+    pub fn skip_session_provider(&self, provider_id: &str) -> SessionScanSnapshot {
+        self.scheduler().skip_provider(provider_id)
+    }
+
+    pub fn get_session_cache_info(&self) -> SessionCacheInfo { self.scheduler().cache_info() }
+
+    pub fn clear_session_cache(&self) -> Result<bool, String> {
+        self.scheduler().clear_cache().map(|_| true)
+    }
+
+    pub fn control_session_index(&self, action: SessionIndexControl) -> SessionIndexStatus {
+        let before = search::detailed_status();
+        let was_paused = before.state.as_deref() == Some("paused");
+        let was_active = before.state.as_deref() == Some("indexing") || before.state.as_deref() == Some("throttled");
+        if action == SessionIndexControl::Resume {
+            search::control_sync(action);
+            if !was_paused && !was_active && search::enabled() {
+                let _ = search::start_sync(|_| {});
+            }
+            return search::detailed_status();
+        }
+        search::control_sync(action)
     }
 
     pub fn list_sessions(&self, provider_ids: Option<&[String]>) -> Vec<SessionMeta> {
@@ -200,11 +299,12 @@ impl SessionManagerService {
         if let Some(enabled) = enable {
             self.update_settings(SessionManagerSettingsUpdate { session_content_search_enabled: Some(enabled) })?;
         }
-        Ok(convert_status(search::start_sync(move |st| on_status(convert_status(st)))))
+        let _ = search::start_sync(move |st| on_status(convert_status(st)));
+        Ok(search::detailed_status())
     }
 
     pub fn session_index_status(&self) -> SessionIndexStatus {
-        convert_status(search::status())
+        search::detailed_status()
     }
 
     pub fn clear_session_index(&self) -> Result<bool, String> {
@@ -342,12 +442,36 @@ impl SessionManagerService {
                 Err(message) => Resp::Error { message },
             },
             Req::GetPiSessionDiscovery => Resp::PiSessionDiscovery { discovery: self.get_pi_session_discovery() },
+            Req::StartSessionScan { provider_ids, force } => {
+                Resp::SessionScan { status: self.start_session_scan(provider_ids, force) }
+            }
+            Req::GetSessionScanStatus => Resp::SessionScan { status: self.get_session_scan_status() },
+            Req::ListSessionPage { offset, limit, provider_ids } => {
+                Resp::SessionPage { page: self.list_session_page(offset, limit, provider_ids) }
+            }
+            Req::PauseSessionScan => Resp::SessionScan { status: self.pause_session_scan() },
+            Req::ResumeSessionScan => Resp::SessionScan { status: self.resume_session_scan() },
+            Req::CancelSessionScan => Resp::SessionScan { status: self.cancel_session_scan() },
+            Req::RetrySessionProvider { provider_id } => {
+                Resp::SessionScan { status: self.retry_session_provider(&provider_id) }
+            }
+            Req::SkipSessionProvider { provider_id } => {
+                Resp::SessionScan { status: self.skip_session_provider(&provider_id) }
+            }
+            Req::GetSessionCacheInfo => Resp::CacheInfo { info: self.get_session_cache_info() },
+            Req::ClearSessionCache => match self.clear_session_cache() {
+                Ok(_) => Resp::Ack,
+                Err(message) => Resp::Error { message },
+            },
+            Req::ControlSessionIndex { action } => {
+                Resp::IndexStatus { status: self.control_session_index(action) }
+            }
         }
     }
 }
 
 fn convert_status(st: search::IndexStatus) -> SessionIndexStatus {
-    SessionIndexStatus { running: st.running, processed: st.processed, total: st.total }
+    SessionIndexStatus { running: st.running, processed: st.processed, total: st.total, ..Default::default() }
 }
 
 fn build_transcript_page(

@@ -29,6 +29,15 @@ Filebox 宿主把请求绑定到当前 Agent 注册，包括队列中的操作�
 | src/components/shell/AppGlyph.tsx、src/icons/extracted/index.ts 与 antigravity.svg | compat/AppGlyph.tsx、compat/appMarks.tsx | 按上游应用 ID 映射 19 个来源。16 像素内联 SVG 简化渐变、蒙版和模糊效果，Hermes、ZCode 依据同目录的 PNG 重绘。颜色取自 theme.ts，未知应用回退到首字。 |
 | 本地支撑模块 | ui/、compat/、icons.tsx、queryRuntime.ts、virtualizer.ts、i18n.ts、api/transport.ts、api/protocol.ts、styleUtils.ts | filebox 自写的零第三方依赖替代层（头注同样注明上游基线 commit 与版本） |
 
+## 异步扫描进度、分页列表与存储管理（Filebox 定制）
+- **能力门控**：`SessionManagerView.tsx` 将 `agent.capabilities.session_scan_tasks` 传给 `createFileboxSessionTransport(agent.id, registrationId, supportsScanTasks)`，写入 `SessionManagerTransport.supportsScanTasks` 与 `sessionsApi.supportsScanTasks`。旧 Agent（无此能力）继续使用原 `sessionsApi.list()` 全量接口，界面不显示新进度卡片。
+- **分页与增量列表**（`compat/query.ts` 的 `useSessionsQuery`）：先取 `list_session_page` 第 1 页 50 条立即展示缓存（随后触发 `ensureInitialScan()` 加入 Agent 上的共享扫描任务，按控制器生命周期去重，避免「完成 -> 刷新列表 -> 又启动新扫描」死循环），再按 100 条/页补齐剩余分页（上限 10,000 条保护内存）。`mergeStableSessions` 按 `getSessionKey` 去重并为未变化条目复用原对象引用，避免 `readerSession` 被意外置空导致阅读器关闭或列表跳动；扫描活跃时最多每 4s 合并一次列表更新，进入终态时再刷新一次。
+- **独立进度组件**：`scanProgressStore.ts`（按 transport WeakMap 共享的 `ScanProgressController`）+ `React.memo` 封装的 `ScanProgress.tsx`。轮询、动作和计时状态只更新 `ScanProgress` 自身，绝不触发 `SessionManagerPage`、`SessionReader`、Markdown 或虚拟列表的重渲染与滚动重置。活跃时每 1.2s 轮询状态，标签页隐藏时 10s，空闲/终态 12s，监听 `visibilitychange` 立即调整。
+- **无假进度**：只有 `total` 已知后才显示百分比和基于真实速率的 ETA；发现阶段显示不定进度条（`index.css` 中 `@keyframes sessionScanSlide`）与真实 `processed` 计数。桌面卡片在 `completed` 自动折叠为单行，`partial` 显示 `Completed with warnings`；慢存储显示 `waiting_storage` 与已隔离来源提示。移动端/阅读中显示单行紧凑条（`X / Y` 使用 `tabular-nums`）+ `Details` 底部抽屉（bottom sheet，无弹窗遮挡阅读）。
+- **Provider 明细与缓存管理**：明细表固定 `Application | Discovered | Processed | Status` 四列（表头与行同一网格模板），按来源状态提供 Retry / Skip；存储区展示元数据缓存与 FTS 占用、已索引会话数、最近更新时间、`Rebuild index`（强制重新扫描元数据并在 FTS 开启时触发同步）与二次确认的 `Clear local cache`（明确提示原始 AI 会话文件永不修改或删除）。
+- **快路径预算**：宿主 `sessionTransport.ts` 对扫描状态/分页/取消等请求（`FAST_SCAN_TYPES`）使用独立的 `fastActive < 4` 并发与 `fastQueue`（上限 24），不挤占原有两个重型请求槽位；首字节超时 20s、无进展超时 15s。只有幂等读取（`list_session_page`、`get_session_scan_status`）在 503 `session_unavailable` 时安全重试一次，任何变更类请求绝不自动重试。
+- **全文搜索覆盖提示与控制**：开启正文搜索后，当索引尚未覆盖全部已知会话时显示 `Search results currently cover X of Y sessions.`，并在正文搜索提示条与进度详情里提供 FTS `Pause` / `Resume` / `Cancel`（通过 `control_session_index`）。`subscribeIndexStatus` 的去重键纳入 `state` / `indexedSources` / `indexedMessages` 以免漏掉节流或暂停状态更新。
+
 ## 去中文：只保留英文文案
 - 所有 t(...) 的中文 defaultValue（约 160 处）以及 reader/i18n.ts 的 READER_DEFAULTS（117 个键）全部替换为上游 src/i18n/locales/en.json 中的官方英文。
 - 中文多语言包（zh.json 等）与 react-i18next 未引入；本地 i18n.ts 提供基于静态英文词典的 translate / useTranslation，支持 {{param}} 插值与简单复数后缀回退。

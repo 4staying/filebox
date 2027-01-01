@@ -21,6 +21,8 @@ pub(super) struct AgentRuntime {
     // <FILEBOX_SPECIFIC_CODE>
     pub(super) session_mgr_service: session_manager::SessionManagerService,
     pub(super) session_mgr_workers: Arc<Semaphore>,
+    pub(super) session_mgr_memory: Arc<Semaphore>,
+    pub(super) session_mgr_control: Arc<Semaphore>,
     pub(super) session_mgr_scans: Arc<Semaphore>,
     pub(super) session_mgr_lanes: Arc<Semaphore>,
     // </FILEBOX_SPECIFIC_CODE>
@@ -102,9 +104,11 @@ impl AgentRuntime {
             // <FILEBOX_SPECIFIC_CODE>
             session_mgr_service,
             session_mgr_workers: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_LANES)),
+            session_mgr_memory: Arc::new(Semaphore::new(16)),
+            session_mgr_control: Arc::new(Semaphore::new(4)),
             session_mgr_scans: Arc::new(Semaphore::new(1)),
             // One spare while a cancelled socket is winding down.
-            session_mgr_lanes: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_LANES + 1)),
+            session_mgr_lanes: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_TOTAL_LANES + 1)),
             // </FILEBOX_SPECIFIC_CODE>
             upload_workers: Arc::new(Semaphore::new(4)),
         }
@@ -128,9 +132,11 @@ impl AgentRuntime {
             // <FILEBOX_SPECIFIC_CODE>
             session_mgr_service: session_manager::SessionManagerService::new(),
             session_mgr_workers: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_LANES)),
+            session_mgr_memory: Arc::new(Semaphore::new(16)),
+            session_mgr_control: Arc::new(Semaphore::new(4)),
             session_mgr_scans: Arc::new(Semaphore::new(1)),
             // One spare while a cancelled socket is winding down.
-            session_mgr_lanes: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_LANES + 1)),
+            session_mgr_lanes: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_TOTAL_LANES + 1)),
             // </FILEBOX_SPECIFIC_CODE>
             upload_workers: Arc::new(Semaphore::new(4)),
         }

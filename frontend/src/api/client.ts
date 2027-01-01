@@ -472,6 +472,7 @@ export interface AgentCapabilities {
   collections: boolean;
   temp_upload: boolean;
   session_manager?: boolean;
+  session_scan_tasks?: boolean;
 }
 
 export interface AgentInfo {

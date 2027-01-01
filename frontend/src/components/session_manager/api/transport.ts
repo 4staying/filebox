@@ -9,6 +9,8 @@ import type { SessionManagerRequest, SessionManagerResponse } from "./protocol";
 export interface SessionManagerTransport {
   handlesDownload?: boolean;
   pagedOnly?: boolean;
+  /** Agent advertises the async scan scheduler, catalog mirror and scan-task protocol. */
+  supportsScanTasks?: boolean;
   send(request: SessionManagerRequest, signal?: AbortSignal): Promise<SessionManagerResponse>;
   streamMessages?(
     params: { providerId: string; sourcePath: string },

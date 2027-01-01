@@ -30,7 +30,14 @@ function abortError(): DOMException {
   return new DOMException('Request aborted', 'AbortError');
 }
 
-export function createFileboxSessionTransport(agentId: string, registrationId?: string): SessionManagerTransport {
+const FAST_SCAN_TYPES = new Set([
+  'start_session_scan', 'get_session_scan_status', 'list_session_page',
+  'pause_session_scan', 'resume_session_scan', 'cancel_session_scan',
+  'retry_session_provider', 'skip_session_provider', 'get_session_cache_info',
+  'control_session_index', 'get_session_index_status', 'clear_session_cache',
+]);
+
+export function createFileboxSessionTransport(agentId: string, registrationId?: string, supportsScanTasks = false): SessionManagerTransport {
   const endpoint = '/api/agents/' + encodeURIComponent(agentId) + '/session-manager';
 
   // HTTP/1.1 shares a small per-origin connection budget with file
@@ -39,16 +46,41 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
   const queue = new Set<Waiting>();
   let active = 0;
   let imageActive = false;
+  // Memory-only scan/status requests bypass the 2 heavy browser slots and have
+  // their own small bounded budget, so a slow transcript or metadata read
+  // never delays cancel, pause or progress queries.
+  const fastQueue = new Set<Waiting>();
+  let fastActive = 0;
   function drain() {
     for (const item of queue) {
       if (active >= 2) break;
       if (item.image && imageActive) continue;
       item.start();
     }
+    for (const item of fastQueue) {
+      if (fastActive >= 4) break;
+      item.start();
+    }
   }
 
   const send = (req: SessionManagerRequest, signal?: AbortSignal): Promise<SessionManagerResponse> => {
     if (signal?.aborted) return Promise.reject(abortError());
+    if (FAST_SCAN_TYPES.has(req.type)) {
+      if (fastQueue.size >= 24) return Promise.reject(new Error('Session status requests are busy. Please retry.'));
+      return new Promise((resolve, reject) => {
+        const remove = () => { fastQueue.delete(item); clearTimeout(timer); signal?.removeEventListener('abort', abort); };
+        const abort = () => { remove(); reject(abortError()); };
+        const timer = setTimeout(() => { remove(); reject(new Error('Session status request timed out. Please retry.')); }, 20_000);
+        const item = { image: false, abort, start() {
+          remove();
+          fastActive++;
+          void perform(req, signal, true, true).then(resolve, reject).finally(() => { fastActive--; drain(); });
+        } };
+        signal?.addEventListener('abort', abort, { once: true });
+        fastQueue.add(item);
+        drain();
+      });
+    }
     if (req.type === 'export_session_markdown') return perform(req, signal);
     if (req.type === 'cancel_session_content_search') {
       // A search cancelled while still queued never reached the Agent.
@@ -89,7 +121,7 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
     });
   };
 
-  const perform = async (req: SessionManagerRequest, signal?: AbortSignal, retry = true): Promise<SessionManagerResponse> => {
+  const perform = async (req: SessionManagerRequest, signal?: AbortSignal, retry = true, fast = false): Promise<SessionManagerResponse> => {
     // Markdown export never needs a server write or a >1 MiB Hub body; do it in the browser.
     if (signal?.aborted) throw abortError();
     if (req.type === 'export_session_markdown') {
@@ -103,7 +135,9 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal?.addEventListener('abort', abort, { once: true });
-    let timer = setTimeout(abort, 135_000);
+    const headerTimeoutMs = fast ? 20_000 : 135_000;
+    const stallTimeoutMs = fast ? 15_000 : 45_000;
+    let timer = setTimeout(abort, headerTimeoutMs);
     let response: Response;
     let body: LooseResponse | null;
     try {
@@ -122,7 +156,7 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
       let size = 0;
       while (reader) {
         clearTimeout(timer);
-        timer = setTimeout(abort, 45_000);
+        timer = setTimeout(abort, stallTimeoutMs);
         const chunk = await reader.read();
         if (chunk.done) break;
         size += chunk.value.length;
@@ -147,8 +181,10 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
       // a timed-out scan that may still be running on the Agent.
       if (retry && response.status === 503 && body?.error === 'session_unavailable' &&
           (req.type === 'read_session_transcript_page' || req.type === 'get_session_block_content' ||
-           req.type === 'get_session_image' || req.type === 'get_settings' || req.type === 'list_sessions')) {
-        return perform(req, signal, false);
+           req.type === 'get_session_image' || req.type === 'get_settings' || req.type === 'list_sessions' ||
+           (fast && (req.type === 'list_session_page' || req.type === 'get_session_scan_status' ||
+                     req.type === 'get_session_index_status' || req.type === 'get_session_cache_info')))) {
+        return perform(req, signal, false, fast);
       }
       if (req.type === 'read_session_transcript_page' && response.status === 409 && body?.error === 'agent_busy') {
         throw new Error('Session browsing is busy on this Agent. Please retry shortly.');
@@ -233,12 +269,15 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
     let delay = 1000;
     const poll = async () => {
       try {
-        if (document.hidden) return;
+        if (document.hidden) {
+          delay = 10_000;
+          return;
+        }
         const res = await send({ type: 'get_session_index_status' }, controller.signal);
         if (controller.signal.aborted || res.type !== 'index_status') return;
         const st = res.status;
-        const key = (st.running ? '1' : '0') + ':' + st.processed + ':' + st.total;
-        delay = st.running ? 1000 : 5000;
+        const key = (st.running ? '1' : '0') + ':' + st.processed + ':' + st.total + ':' + (st.state ?? '') + ':' + (st.indexedSources ?? '') + ':' + (st.indexedMessages ?? '') + ':' + (st.throttleReason ?? '') + ':' + (st.error ?? '') + ':' + (st.currentProvider ?? '');
+        delay = st.running ? 1500 : 5000;
         if (key !== lastKey) {
           lastKey = key;
           listener(st);
@@ -249,12 +288,21 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
         if (!controller.signal.aborted) timer = setTimeout(poll, delay);
       }
     };
+    const onVisible = () => {
+      if (!document.hidden && !controller.signal.aborted) {
+        clearTimeout(timer);
+        delay = 1000;
+        void poll();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
     void poll();
     return () => {
       controller.abort();
       clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   };
 
-  return { send, streamMessages, subscribeIndexStatus, handlesDownload: true, pagedOnly: true };
+  return { send, streamMessages, subscribeIndexStatus, handlesDownload: true, pagedOnly: true, supportsScanTasks };
 }

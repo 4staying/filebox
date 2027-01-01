@@ -37,4 +37,9 @@ pub mod services;
 pub use error::AppError;
 pub use service::SessionManagerService;
 pub use storage::SessionManagerStorage;
+pub mod fs_probe;
+pub mod governor;
+pub mod catalog;
+pub mod filebox_hooks;
+pub mod scheduler;
 // </FILEBOX_SPECIFIC_CODE>

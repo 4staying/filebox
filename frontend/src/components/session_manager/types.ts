@@ -29,6 +29,18 @@ export interface SessionIndexStatus {
   running: boolean;
   processed: number;
   total: number;
+  // <FILEBOX_SPECIFIC_CODE>
+  state?: string;
+  indexedMessages?: number;
+  currentProvider?: string | null;
+  indexBytes?: number;
+  startedAt?: number;
+  lastProgressAt?: number;
+  estimatedRemainingSecs?: number | null;
+  throttleReason?: string | null;
+  error?: string | null;
+  indexedSources?: number;
+  // </FILEBOX_SPECIFIC_CODE>
 }
 
 export interface SessionContentSearchResult {

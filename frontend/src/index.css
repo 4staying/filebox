@@ -71,6 +71,12 @@ input:focus {
   cursor: pointer;
 }
 
+/* Indeterminate scan bar for discovery phases where the total is not yet known. */
+@keyframes sessionScanSlide {
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(360%); }
+}
+
 [data-session-manager-host] input,
 [data-session-manager-host] textarea {
   color: inherit;
@@ -123,6 +129,10 @@ body.sidebar-resizing iframe {
 @media (prefers-reduced-motion: reduce) {
   .filebox-sidebar-panel {
     transition: none !important;
+  }
+  [data-session-manager-host] [style*="sessionScanSlide"] {
+    animation: none !important;
+    width: 100% !important;
   }
 }
 

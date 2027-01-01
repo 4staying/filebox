@@ -161,6 +161,7 @@ impl AgentConnection {
                 office_timeout_secs: self.capabilities.office_timeout_secs,
                 temp_upload: self.capabilities.temp_upload,
                 session_manager: self.capabilities.session_manager,
+                session_scan_tasks: self.capabilities.session_scan_tasks,
             },
         }
     }
@@ -210,6 +211,8 @@ pub struct AgentCapabilitiesInfo {
     pub temp_upload: bool,
     #[serde(default)]
     pub session_manager: bool,
+    #[serde(default)]
+    pub session_scan_tasks: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

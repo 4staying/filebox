@@ -16,7 +16,9 @@ mod opencode_blocks;
 pub mod pi;
 mod pi_blocks;
 pub mod stepcode;
-pub(crate) mod utils;
+// <FILEBOX_SPECIFIC_CODE>
+pub mod utils;
+// </FILEBOX_SPECIFIC_CODE>
 
 pub mod codebuddy;
 pub mod dsh;
