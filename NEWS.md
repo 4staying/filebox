@@ -2,6 +2,20 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v4.0.0
+
+### Sessions
+- Browse read-only session histories, search indexed conversations and page through long transcripts. Background indexing can resume after an interruption. Sessions use separate connections so a slow scan does not block file previews or port forwarding. (#178)
+
+### Web port forwarding
+- Keep the local application connection open during temporary data-path failures. Filebox replays unacknowledged data within bounded memory and time limits. (#179)
+- Use QUIC alongside WSS for Web forwards. Each application connection has independent ordering, flow control and recovery. Streaming apps can keep receiving updates while another transfer stalls. (#180)
+
+### Upgrade notes
+- Upgrade the Hub and Agents together for forwarding protocol v3, then reload the web app. Existing configuration files require no changes.
+- WSS remains required for authentication. QUIC uses UDP 443 by default and needs a direct UDP route or UDP forwarding to the Hub. When UDP is unavailable, Filebox continues over WSS.
+- Recovery requires both processes and the original application sockets to stay alive. An application timeout or process restart can end the session.
+
 ## v3.9.7
 
 ### Fixed
