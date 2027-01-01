@@ -767,8 +767,9 @@ export function SessionReader({
   } else if (loadingFirst && slowRead) {
     body = (
       <div style={{ display: "flex", flex: 1, flexDirection: "column", alignItems: "center",
-        justifyContent: "center", gap: 8, paddingInline: 24, textAlign: "center", fontSize: 13, color: c.textSecondary }}>
-        <span role="status">Still waiting for the first page from the Agent.</span>
+        justifyContent: "center", gap: 10, paddingInline: 24, textAlign: "center", fontSize: 13, color: c.textSecondary }}>
+        <span aria-hidden="true" style={{ width: 20, height: 20, borderRadius: "50%", border: `2px solid ${c.border}`, borderTopColor: c.accent, animation: "spin 0.9s linear infinite" }} />
+        <span role="status">Still loading the transcript from the Agent (receiving messages {transcript.progress.loaded}{transcript.progress.total !== null ? ` / ${transcript.progress.total}` : ""})...</span>
         <Button variant="neutral" size="regular" onClick={onBack}>Cancel and return</Button>
       </div>
     );
@@ -777,8 +778,11 @@ export function SessionReader({
     body = (
       <div
         role="status"
-        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "flex": '1 1 0%', "alignItems": 'center', "justifyContent": 'center', "fontSize": 13, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */
+        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "flex": '1 1 0%', "flexDirection": 'column', "gap": 10, "alignItems": 'center', "justifyContent": 'center', "fontSize": 13, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */
       >
+        {/* <FILEBOX_SPECIFIC_CODE> */}
+        <span aria-hidden="true" style={{ width: 20, height: 20, borderRadius: "50%", border: `2px solid ${c.border}`, borderTopColor: c.accent, animation: "spin 0.9s linear infinite" }} />
+        {/* </FILEBOX_SPECIFIC_CODE> */}
         {t("sessionManager.loadingMessages", {
           defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Loading transcript..." /* </FILEBOX_SPECIFIC_CODE> */,
         })}
@@ -898,6 +902,24 @@ export function SessionReader({
         />
         <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"display": 'flex', "minHeight": 0, "flex": '1 1 0%'})}/* </FILEBOX_SPECIFIC_CODE> */>
           <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"position": 'relative', "display": 'flex', "minHeight": 0, "minWidth": 0, "flex": '1 1 0%', "flexDirection": 'column'})}/* </FILEBOX_SPECIFIC_CODE> */>
+            {/* <FILEBOX_SPECIFIC_CODE> */}
+            {!failed && transcript.isStreaming && messages.length > 0 && (
+              <div
+                role="status"
+                style={{
+                  display: "flex", alignItems: "center", gap: 8, padding: "6px 16px",
+                  borderBottom: `1px solid ${c.border}`, background: c.bgSubtle,
+                  fontSize: 12, color: c.textSecondary, flexShrink: 0,
+                }}
+              >
+                <span aria-hidden="true" style={{ width: 12, height: 12, borderRadius: "50%", border: `2px solid ${c.border}`, borderTopColor: c.accent, animation: "spin 0.9s linear infinite", flexShrink: 0 }} />
+                <span>
+                  Loading remaining messages ({transcript.progress.loaded}
+                  {transcript.progress.total !== null ? ` / ${transcript.progress.total}` : ""})...
+                </span>
+              </div>
+            )}
+            {/* </FILEBOX_SPECIFIC_CODE> */}
             {body}
             {showLatest && (
               <Button

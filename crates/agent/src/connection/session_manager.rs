@@ -7,17 +7,17 @@ use ::session_manager as sm_crate;
 use base64::Engine;
 use filebox_protocol::{session_manager::{
     SessionManagerRequest as SessionReq, SessionManagerResponse as SessionResp, SessionTurn,
-    MAX_REQUEST_BYTES, MAX_TRANSFER_BYTES, TICKET_PREFIX,
+    MAX_REQUEST_BYTES, MAX_TRANSFER_BYTES, MAX_PAGE_LIMIT, TICKET_PREFIX,
 }, tunnel};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig};
 
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-// A request can outlive the idle period in which it started. Keep the
-// two readers from filling a slow uplink with MiBs before the next hint.
+// Keep pages bounded on a busy/slow uplink (512 KiB busy, up to 2 MiB idle); zstd
+// compression on the tunnel and Hub -> browser HTTP shrink the wire size further.
 fn page_budget(requested: Option<usize>, busy: bool) -> usize {
-    let limit = if busy { sm_crate::service::MIN_TRANSCRIPT_PAGE_BYTES } else { 256 * 1024 };
+    let limit = if busy { 512 * 1024 } else { 2 * 1024 * 1024 };
     requested.unwrap_or(limit).min(limit)
 }
 
@@ -49,7 +49,7 @@ impl ConnectionSession<'_> {
             };
             // An interrupted turn discards the socket. Never resume a partial reply.
             while let Ok(Some(Ok(Message::Text(text)))) =
-                tokio::time::timeout(Duration::from_secs(75), socket.next()).await
+                tokio::time::timeout(Duration::from_secs(180), socket.next()).await
             {
                 let Ok(SessionTurn { mut request, foreground_busy }) = serde_json::from_str(&text) else { break; };
                 if let SessionReq::ReadSessionTranscriptPage { max_bytes, .. } = &mut request {
@@ -98,13 +98,13 @@ async fn send_reply<W: SinkExt<Message> + Unpin>(
         let rate = bandwidth.rate().or_else(|| {
             (foreground_busy && start.elapsed() < Duration::from_secs(10)).then_some(SessionBandwidth::MIN_RATE)
         });
-        let size = if rate.is_some() { 4096 } else { tunnel::MAX_DATA_CHUNK };
+        let size = tunnel::MAX_DATA_CHUNK;
         let (chunk, rest) = bytes.split_at(size.min(bytes.len()));
         let data = tunnel::encode_data(chunk, true)?;
         if let Some(rate) = rate { bandwidth.pace(data.len(), rate).await; }
         bytes = rest;
         let frame = Message::Binary(data.into());
-        if !matches!(tokio::time::timeout(Duration::from_secs(25), socket.send(frame)).await, Ok(Ok(()))) {
+        if !matches!(tokio::time::timeout(Duration::from_secs(60), socket.send(frame)).await, Ok(Ok(()))) {
             return Err("Session data write stalled".into());
         }
         tokio::task::yield_now().await;
@@ -163,7 +163,7 @@ fn run_memory_request(service: &sm_crate::SessionManagerService, request: Sessio
             if provider_ids.as_ref().is_some_and(|ids| ids.len() > 32 || ids.iter().any(|id| !valid_text(id, 64))) {
                 return Err("Invalid provider filter".into());
             }
-            if limit.is_some_and(|l| l == 0 || l > 200) || offset.unwrap_or(0) > 10_000_000 {
+            if limit.is_some_and(|l| l == 0 || l > MAX_PAGE_LIMIT) || offset.unwrap_or(0) > 10_000_000 {
                 return Err("Invalid page bounds".into());
             }
         }
@@ -337,8 +337,10 @@ fn run_request(
 
 #[test]
 fn transcript_pages_limit_in_flight_bursts_and_respect_lower_budgets() {
-    assert_eq!(page_budget(None, false), 256 * 1024);
-    assert_eq!(page_budget(Some(1024 * 1024), true), 32 * 1024);
+    assert_eq!(page_budget(None, false), 2 * 1024 * 1024);
+    assert_eq!(page_budget(None, true), 512 * 1024);
+    assert_eq!(page_budget(Some(256 * 1024), true), 256 * 1024);
+    assert_eq!(page_budget(Some(4 * 1024 * 1024), true), 512 * 1024);
     assert_eq!(page_budget(Some(128 * 1024), false), 128 * 1024);
 }
 // </FILEBOX_SPECIFIC_CODE>

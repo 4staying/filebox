@@ -209,6 +209,9 @@ server {
         proxy_set_header Connection "upgrade";
         proxy_buffering off;
         proxy_cache off;
+        # Session Manager cold loads on remote/HPC hosts can exceed nginx's default 60s.
+        proxy_read_timeout 360s;
+        proxy_send_timeout 360s;
     }
 }
 ```

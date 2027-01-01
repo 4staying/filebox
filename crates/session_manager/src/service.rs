@@ -296,11 +296,39 @@ impl SessionManagerService {
     where
         F: Fn(SessionIndexStatus) + Send + 'static,
     {
-        if let Some(enabled) = enable {
-            self.update_settings(SessionManagerSettingsUpdate { session_content_search_enabled: Some(enabled) })?;
+        // <FILEBOX_SPECIFIC_CODE>
+        // Passive calls (enable is None) never run FTS sync: opening or
+        // revisiting Sessions, refreshing the list or polling index status
+        // must not reopen the FTS SQLite database, walk every session
+        // revision, clear SYNC_PAUSE, or queue a RERUN on a running sync.
+        // Only explicit actions (enable == Some(true), explicit disable, or
+        // control_session_index Resume / rebuildIndex) may trigger work.
+        if enable != Some(true) {
+            if enable == Some(false) {
+                self.update_settings(SessionManagerSettingsUpdate { session_content_search_enabled: Some(false) })?;
+            }
+            return Ok(search::detailed_status());
         }
-        let _ = search::start_sync(move |st| on_status(convert_status(st)));
+        // Persist enablement once when it changes; skip redundant writes (and the
+        // settings.json write when the user already enabled search in Settings).
+        // try_load_settings keeps malformed settings.json an explicit error.
+        let current = crate::storage::global_storage()
+            .try_load_settings()
+            .map_err(|error| error.to_string())?;
+        if !current.session_content_search_enabled {
+            self.update_settings(SessionManagerSettingsUpdate { session_content_search_enabled: Some(true) })?;
+        }
+        // Ensure the scheduler registered catalog sources as the FTS sync
+        // input so run_sync never falls back to a full-home scan_for_index().
+        let _ = self.scheduler();
+        let before = search::detailed_status();
+        let already_running = before.running
+            || matches!(before.state.as_deref(), Some("indexing") | Some("throttled"));
+        if !already_running {
+            let _ = search::start_sync(move |st| on_status(convert_status(st)));
+        }
         Ok(search::detailed_status())
+        // </FILEBOX_SPECIFIC_CODE>
     }
 
     pub fn session_index_status(&self) -> SessionIndexStatus {
@@ -343,7 +371,7 @@ impl SessionManagerService {
     }
 
     /// Bounded page of transcript chunks for progressive HTTP/WSS reading.
-    /// Each page defaults to ~1 MiB (clamped 32 KiB..=1.5 MiB) and at least one message always
+    /// Each page defaults to ~1 MiB (clamped 32 KiB..=4 MiB, max 2000 messages) and at least one message always
     /// advances the cursor so a single large message never causes an infinite loop.
     pub fn get_session_transcript_page(
         &self,
@@ -490,7 +518,7 @@ fn build_transcript_page(
     }
     let total = transcript.messages.len();
     let start = cursor.min(total);
-    let budget = max_bytes.clamp(MIN_TRANSCRIPT_PAGE_BYTES, 1536 * 1024);
+    let budget = max_bytes.clamp(MIN_TRANSCRIPT_PAGE_BYTES, 4 * 1024 * 1024);
     let mut chunks = Vec::new();
     if start == 0 {
         let turns = serde_json::to_value(&transcript.turns).map_err(|e| e.to_string())?;
@@ -504,7 +532,7 @@ fn build_transcript_page(
             return Err("cancelled".to_string());
         }
         let approx = transcript.message_bytes.get(i).copied().unwrap_or(256);
-        if count > 0 && (acc_bytes.saturating_add(approx) > budget || count >= 400) {
+        if count > 0 && (acc_bytes.saturating_add(approx) > budget || count >= 2000) {
             break;
         }
         if approx > MAX_TRANSFER_BYTES {

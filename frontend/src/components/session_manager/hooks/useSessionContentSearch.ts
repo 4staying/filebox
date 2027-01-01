@@ -1,12 +1,23 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/hooks/useSessionContentSearch.ts
-import { /* <FILEBOX_SPECIFIC_CODE> */ useCallback, /* </FILEBOX_SPECIFIC_CODE> */ useEffect, useMemo, /* <FILEBOX_SPECIFIC_CODE> */ useRef, /* </FILEBOX_SPECIFIC_CODE> */ useState } from "react";
+import { /* <FILEBOX_SPECIFIC_CODE> */ useCallback, /* </FILEBOX_SPECIFIC_CODE> */ useEffect, useMemo, useState } from "react";
 // <FILEBOX_SPECIFIC_CODE>
 // Deleted @tauri-apps/api/event listen/UnlistenFn import.
 import { useQuery, useQueryClient } from "../queryRuntime";
 import { useSessionsApi } from "../api/sessions";
+import { useSessionTransport } from "../api/transport";
 import { extractErrorMessage } from "../compat/errors";
 import type { SessionContentHit, SessionIndexStatus } from "../types";
 import type { SessionIndexControl } from "../api/protocol";
+
+// Survive view switches (Activity hide/show) and hook remounts so pausing or
+// cancelling the index once never turns back into an automatic sync on every visit.
+// Keyed by the per-Agent transport (stable across hook instances), not useSessionsApi().
+const userStoppedByTransport = new WeakMap<object, { current: boolean }>();
+function userStoppedFlag(transport: object): { current: boolean } {
+  let flag = userStoppedByTransport.get(transport);
+  if (!flag) { flag = { current: false }; userStoppedByTransport.set(transport, flag); }
+  return flag;
+}
 // </FILEBOX_SPECIFIC_CODE>
 
 /** 输入停顿多久后才查正文（毫秒） */
@@ -67,8 +78,6 @@ interface UseSessionContentSearchResult {
 export function useSessionContentSearch({
   query,
   enabled,
-  listIsSuccess,
-  listUpdatedAt,
   providerIds,
 }: UseSessionContentSearchOptions): UseSessionContentSearchResult {
   const queryClient = useQueryClient();
@@ -78,7 +87,7 @@ export function useSessionContentSearch({
   const [status, setStatus] = useState<SessionIndexStatus | null>(null);
   const [debounced, setDebounced] = useState(() => query.trim());
   // <FILEBOX_SPECIFIC_CODE>
-  const userStoppedRef = useRef(false);
+  const userStoppedRef = userStoppedFlag(useSessionTransport());
   const mergeStatus = useCallback((next: SessionIndexStatus) => {
     setStatus((prev) => {
       // Never let legacy partial statuses wipe detailed state/coverage fields.
@@ -123,26 +132,11 @@ export function useSessionContentSearch({
   }, [enabled, queryClient, sessionsApi, mergeStatus]);
   // </FILEBOX_SPECIFIC_CODE>
 
-  // 会话列表每次读取成功后同步索引；后端只处理有变化的会话，已在跑时只排一次重跑
-  useEffect(() => {
-    // 空列表也要同步，以清理已被外部删除的会话；首次读取完成前不启动。
-    // <FILEBOX_SPECIFIC_CODE>
-    if (!enabled || !listIsSuccess || listUpdatedAt === 0 || userStoppedRef.current) return;
-    // </FILEBOX_SPECIFIC_CODE>
-    // <FILEBOX_SPECIFIC_CODE>
-    const controller = new AbortController();
-    sessionsApi
-      .syncContentIndex(controller.signal)
-      .then((next) => {
-        if (!controller.signal.aborted) mergeStatus(next);
-      })
-      .catch((error) => {
-        if (!controller.signal.aborted) console.warn("Failed to sync session content index", error);
-      });
-    return () => {
-      controller.abort();
-    };
-  }, [enabled, listIsSuccess, listUpdatedAt, sessionsApi, mergeStatus]);
+  // <FILEBOX_SPECIFIC_CODE>
+  // Removed the passive auto-sync effect that fired on mount and whenever
+  // listUpdatedAt changed. Entering Sessions or clicking a session must never
+  // re-run SQLite FTS indexing; syncing starts only on explicit toggle-on,
+  // retry, Resume, or rebuildIndex.
   // </FILEBOX_SPECIFIC_CODE>
 
   const providerKey = useMemo(() => [...providerIds].sort(), [providerIds]);

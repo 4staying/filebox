@@ -321,7 +321,7 @@ export class ScanProgressController {
     return this.runAction(async () => {
       const scan = await this.transport.send({ type: "start_session_scan", force: true });
       if (scan.type === "session_scan") this.epochGenerationFloor = Math.max(this.epochGenerationFloor, scan.status.generation);
-      const idxRes = await this.transport.send({ type: "sync_session_index" });
+      const idxRes = await this.transport.send({ type: "sync_session_index", enable: true });
       if (idxRes.type === "index_status") this.patch({ indexStatus: idxRes.status });
       return scan;
     }, true);

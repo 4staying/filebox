@@ -385,6 +385,9 @@ export function SessionManagerPage({
       // follow-up for Agents that do not yet return a cleanup receipt.
       const saved = await autoSaveSettings(updates);
       if (!enabled && !saved.indexCleared) await sessionsApi.clearContentIndex();
+      // Starting indexing is only done here on an explicit toggle-on, never
+      // by mounting the page or refreshing the list.
+      if (enabled) await sessionsApi.syncContentIndex();
       // </FILEBOX_SPECIFIC_CODE>
     },
     onError: (error) =>

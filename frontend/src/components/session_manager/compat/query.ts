@@ -12,8 +12,8 @@ import type { SessionScanSnapshot } from "../api/protocol";
 export { useSettingsQuery } from "./useSettings";
 export const piKeys = { sessionDiscovery: ["sessionManager", "piSessionDiscovery"] as const };
 
-const FIRST_PAGE_LIMIT = 50;
-const PAGE_LIMIT = 100;
+const FIRST_PAGE_LIMIT = 200;
+const PAGE_LIMIT = 500;
 const MAX_CATALOG_ITEMS = 10_000;
 
 function sameSession(a: SessionMeta, b: SessionMeta): boolean {
@@ -122,11 +122,27 @@ export function useSessionsQuery(options?: { deferRef?: { readonly current: bool
       }
       let nextOffset = page.nextOffset;
       let hasMore = page.hasMore;
+      let generation = page.generation;
+      let restartedForGeneration = false;
       const visited = new Set<number>();
       while (hasMore && items.length < MAX_CATALOG_ITEMS && !signal?.aborted) {
         if (visited.has(nextOffset)) break;
         visited.add(nextOffset);
         const nextPage = await sessionsApi.listPage({ offset: nextOffset, limit: PAGE_LIMIT }, signal);
+        if (nextPage.generation !== generation) {
+          // Catalog generation advanced mid-pagination: offset pages would stitch
+          // rows from two different snapshots. Restart once from offset 0.
+          if (restartedForGeneration) break;
+          restartedForGeneration = true;
+          const fresh = await sessionsApi.listPage({ offset: 0, limit: FIRST_PAGE_LIMIT }, signal);
+          items.length = 0;
+          items.push(...fresh.sessions);
+          generation = fresh.generation;
+          nextOffset = fresh.nextOffset;
+          hasMore = fresh.hasMore;
+          visited.clear();
+          continue;
+        }
         items.push(...nextPage.sessions);
         if (nextPage.nextOffset <= nextOffset && nextPage.hasMore) break;
         nextOffset = nextPage.nextOffset;
@@ -135,7 +151,7 @@ export function useSessionsQuery(options?: { deferRef?: { readonly current: bool
       const prev = queryClient.getQueryData<SessionMeta[]>(["sessions"]);
       return mergeStableSessions(prev, items);
     },
-    staleTime: supportsScanTasks ? 5_000 : 15_000,
+    staleTime: supportsScanTasks ? 30_000 : 60_000,
   });
 }
 

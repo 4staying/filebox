@@ -106,8 +106,8 @@ it("deduplicates initial scan start and applies cancel feedback immediately", as
   unsub();
 });
 
-it("fetches paginated catalog pages (50 then 100) and refreshes without respawning scans or dropping item identity", async () => {
-  const all = Array.from({ length: 120 }, (_, i) => meta(i));
+it("fetches paginated catalog pages (200 then 500) and refreshes without respawning scans or dropping item identity", async () => {
+  const all = Array.from({ length: 520 }, (_, i) => meta(i));
   const requests: SessionManagerRequest[] = [];
   let scanRuns = 0;
   const transport: SessionManagerTransport = {
@@ -137,7 +137,7 @@ it("fetches paginated catalog pages (50 then 100) and refreshes without respawni
         };
       }
       if (req.type === "get_session_scan_status") {
-        return { type: "session_scan", status: makeSnapshot({ state: "completed", total: 120, processed: 120, revision: 9 }) };
+        return { type: "session_scan", status: makeSnapshot({ state: "completed", total: 520, processed: 520, revision: 9 }) };
       }
       return { type: "ack" };
     },
@@ -162,14 +162,14 @@ it("fetches paginated catalog pages (50 then 100) and refreshes without respawni
     );
     await new Promise((r) => setTimeout(r, 30));
   });
-  expect(el.textContent).toBe("120");
+  expect(el.textContent).toBe("520");
   const pageCalls = requests.filter((r) => r.type === "list_session_page");
-  expect(pageCalls[0]).toMatchObject({ limit: 50, offset: 0 });
-  expect(pageCalls[1]).toMatchObject({ limit: 100, offset: 50 });
+  expect(pageCalls[0]).toMatchObject({ limit: 200, offset: 0 });
+  expect(pageCalls[1]).toMatchObject({ limit: 500, offset: 200 });
   expect(scanRuns).toBe(1);
 
   const latest = snapshots[snapshots.length - 1];
-  expect(latest).toHaveLength(120);
+  expect(latest).toHaveLength(520);
   await act(async () => {
     rerenderTick();
     await Promise.resolve();
@@ -399,11 +399,11 @@ it("ScanProgress shows transport errors in compact strip, aligns narrow grid hea
   el.remove();
 });
 
-it("useSessionContentSearch suppresses auto-sync after explicit user cancel and exposes failure status", async () => {
-  const calls: string[] = [];
+it("useSessionContentSearch never auto-syncs on mount or list changes, only on explicit retry", async () => {
+  const requests: SessionManagerRequest[] = [];
   const transport: SessionManagerTransport = {
     send: async (req) => {
-      calls.push(req.type);
+      requests.push(req);
       if (req.type === "control_session_index") {
         return { type: "index_status", status: { running: false, processed: 3, total: 10, state: req.action === "cancel" ? "cancelled" : "indexing" } };
       }
@@ -416,27 +416,43 @@ it("useSessionContentSearch suppresses auto-sync after explicit user cancel and 
     subscribeIndexStatus: () => () => undefined,
   };
   let api!: ReturnType<typeof useSessionContentSearch>;
-  function Probe() {
-    api = useSessionContentSearch({ query: "hi", enabled: true, listIsSuccess: true, listUpdatedAt: 1, providerIds: ["codex"] });
+  function Probe({ version }: { version: number }) {
+    api = useSessionContentSearch({ query: "hi", enabled: true, listIsSuccess: true, listUpdatedAt: version, providerIds: ["codex"] });
     return <div>{api.status?.state}</div>;
   }
   const el = document.createElement("div");
   const root = createRoot(el);
+  const syncCalls = () => requests.filter((r) => r.type === "sync_session_index");
   await act(async () => {
     root.render(
       <SessionManagerTransportProvider transport={transport}>
-        <Probe />
+        <Probe version={1} />
       </SessionManagerTransportProvider>,
     );
     await new Promise((r) => setTimeout(r, 20));
   });
-  expect(calls.filter((t) => t === "sync_session_index")).toHaveLength(1);
+  expect(syncCalls()).toHaveLength(0);
   await act(async () => {
     await api.controlIndex("cancel");
   });
   expect(api.status?.state).toBe("cancelled");
-  // Retry/sync via user intent resets guard only on retry; auto effect must not fire on its own.
-  expect(calls.filter((t) => t === "sync_session_index")).toHaveLength(1);
+  // Mounting, cancelling and refreshing the list version never touch SQLite FTS sync.
+  await act(async () => {
+    root.render(
+      <SessionManagerTransportProvider transport={transport}>
+        <Probe version={2} />
+      </SessionManagerTransportProvider>,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(syncCalls()).toHaveLength(0);
+  // Explicit user retry is the only hook action that triggers a sync.
+  await act(async () => {
+    api.retry();
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(syncCalls()).toHaveLength(1);
+  expect(syncCalls()[0]).toMatchObject({ type: "sync_session_index", enable: true });
   act(() => root.unmount());
 });
 

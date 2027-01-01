@@ -73,8 +73,8 @@ describe('createFileboxSessionTransport', () => {
     expect(spy).toHaveBeenCalledTimes(2);
     expect(chunks.map((c) => c.type)).toEqual(['header', 'messages', 'messages', 'done']);
     const requests = spy.mock.calls.map(([, init]) => JSON.parse(String(init.body)));
-    expect(requests[0]).toMatchObject({ cursor: 0, maxBytes: 32 * 1024 });
-    expect(requests[1]).toMatchObject({ cursor: 1, maxBytes: 1024 * 1024 });
+    expect(requests[0]).toMatchObject({ cursor: 0, maxBytes: 512 * 1024 });
+    expect(requests[1]).toMatchObject({ cursor: 1, maxBytes: 2 * 1024 * 1024 });
   });
 
   it('exports Markdown locally in the browser without calling Hub fetch', async () => {
@@ -107,16 +107,60 @@ describe('Sessions network isolation', () => {
   afterEach(() => { vi.useRealTimers(); });
 
   it.each([
-    [409, 'agent_busy', 'Session browsing is busy'],
-    [504, 'request_timeout', 'A slow read may still be running'],
-  ] as const)('leaves retry to the reader after %s', async (status, error, hint) => {
-    const spy = vi.fn(async () => jsonResponse({ error, message: 'backend detail' }, status));
+    [409, 'agent_busy', 'Session browsing is busy', 2],
+    [504, 'request_timeout', 'Session request timed out', 4],
+    [503, 'session_unavailable', 'Session data connection interrupted', 4],
+  ] as const)('retries transient page %s failures up to a strict fetch cap without inline amplification', async (status, error, hint, expectedCalls) => {
+    vi.useFakeTimers();
+    const spy = vi.fn(async () => jsonResponse({ error, message: hint }, status));
     vi.stubGlobal('fetch', spy);
     const transport = createFileboxSessionTransport('a');
-    await expect(transport.streamMessages!(
+    const pending = expect(transport.streamMessages!(
       { providerId: 'codex', sourcePath: 'a' }, vi.fn(),
     )).rejects.toThrow(hint);
-    expect(spy).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await pending;
+    expect(spy.mock.calls.length).toBe(expectedCalls);
+  });
+
+  it('never retries backend_offline on transcript pages', async () => {
+    vi.useFakeTimers();
+    const spy = vi.fn(async () => jsonResponse({ error: 'backend_offline', message: 'Agent offline' }, 503));
+    vi.stubGlobal('fetch', spy);
+    const transport = createFileboxSessionTransport('a');
+    const pending = expect(transport.streamMessages!(
+      { providerId: 'codex', sourcePath: 'a' }, vi.fn(),
+    )).rejects.toThrow('Agent offline');
+    await vi.advanceTimersByTimeAsync(60_000);
+    await pending;
+    expect(spy.mock.calls.length).toBe(1);
+  });
+
+  it('recovers a stalled transcript page without discarding earlier chunks', async () => {
+    vi.useFakeTimers();
+    const page = {
+      type: 'transcript_page',
+      page: {
+        total: 1, nextCursor: 1, done: true,
+        chunks: [
+          { type: 'header', total: 1, turns: [] },
+          { type: 'messages', start: 0, messages: [{ role: 'user', content: 'hi' }] },
+          { type: 'done' },
+        ],
+      },
+    };
+    const spy = vi.fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(jsonResponse(page));
+    vi.stubGlobal('fetch', spy);
+    const chunks: TranscriptChunk[] = [];
+    const pending = createFileboxSessionTransport('a').streamMessages!(
+      { providerId: 'codex', sourcePath: 'a' }, (c) => chunks.push(c),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    await pending;
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(chunks.some((c) => c.type === 'done')).toBe(true);
   });
 
   it('bounds inflight requests, reserves capacity for non-images and removes queued cancellations', async () => {
