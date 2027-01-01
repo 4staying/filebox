@@ -1,0 +1,745 @@
+//! Hub-initiated SSH reverse-tunnel supervisor.
+//!
+//! When an Agent runs on a cluster where outbound connections to the Hub suffer
+//! high latency (or are blocked) while Hub -> cluster SSH (port 22) is fast,
+//! setting `connection_mode = "ssh"` and listing host aliases from
+//! `~/.ssh/config` in `ssh_hosts` lets the Hub spawn and supervise `ssh -N`
+//! reverse tunnels back to its own `listen_addr`.
+//!
+//! All existing WebSocket auth, registration, streaming, and forwarding logic
+//! stays completely unchanged and rides directly over the SSH connection.
+
+use std::collections::HashSet;
+use std::net::SocketAddr;
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+const STABLE_CONNECTION_THRESHOLD: Duration = Duration::from_secs(30);
+const INITIAL_BACKOFF_SECS: u64 = 1;
+const MAX_BACKOFF_SECS: u64 = 60;
+const SERVER_ALIVE_INTERVAL_SECS: u64 = 15;
+const SERVER_ALIVE_COUNT_MAX: u64 = 3;
+const SSH_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_INCLUDE_DEPTH: usize = 8;
+const MAX_STDERR_LINE_BYTES: usize = 4096;
+
+/// Running SSH reverse-tunnel supervisors owned by the Hub process.
+pub struct SshSupervisor {
+    shutdown: watch::Sender<bool>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl SshSupervisor {
+    /// Validate `hosts` against `~/.ssh/config` and start one supervised
+    /// reverse tunnel per host alias targeting `listen_addr`.
+    pub async fn start(hosts: &[String], listen_addr: SocketAddr) -> Result<Self, String> {
+        let validated = validate_ssh_hosts(hosts)?;
+        let mut specs = Vec::with_capacity(validated.len());
+        for alias in validated {
+            let has_remote_forward = ssh_config_has_remote_forward(&alias).await?;
+            specs.push((alias, has_remote_forward));
+        }
+
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let mut tasks = Vec::with_capacity(specs.len());
+        for (alias, has_remote_forward) in specs {
+            if has_remote_forward {
+                tracing::info!(
+                    host = %alias,
+                    "Starting SSH tunnel using RemoteForward from ~/.ssh/config"
+                );
+            } else {
+                tracing::info!(
+                    host = %alias,
+                    forward = %remote_forward_spec(listen_addr),
+                    "Starting SSH reverse tunnel"
+                );
+            }
+            let rx = shutdown_rx.clone();
+            tasks.push(tokio::spawn(supervise_host(
+                alias,
+                listen_addr,
+                has_remote_forward,
+                rx,
+            )));
+        }
+
+        Ok(Self { shutdown, tasks })
+    }
+
+    /// Stop all supervised SSH processes and wait briefly for clean teardown.
+    pub async fn shutdown(mut self) {
+        let _ = self.shutdown.send(true);
+        let tasks = std::mem::take(&mut self.tasks);
+        let wait_all = async move {
+            for task in tasks {
+                let _ = task.await;
+            }
+        };
+        if tokio::time::timeout(SHUTDOWN_WAIT_TIMEOUT, wait_all)
+            .await
+            .is_err()
+        {
+            tracing::warn!("Timed out waiting for SSH tunnel tasks to exit");
+        }
+    }
+}
+
+impl Drop for SshSupervisor {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+/// Validate that `hosts` is non-empty, contains only safe host alias tokens,
+/// and that every alias matches an explicit (non-catch-all) `Host` entry in
+/// `~/.ssh/config` (following `Include` directives).
+pub fn validate_ssh_hosts(hosts: &[String]) -> Result<Vec<String>, String> {
+    let home = user_home_dir().ok_or_else(|| {
+        "Cannot determine home directory to locate ~/.ssh/config".to_string()
+    })?;
+    let ssh_dir = home.join(".ssh");
+    let config_path = ssh_dir.join("config");
+    validate_ssh_hosts_in(hosts, &config_path, &ssh_dir, Some(&home))
+}
+
+fn validate_ssh_hosts_in(
+    hosts: &[String],
+    config_path: &Path,
+    ssh_dir: &Path,
+    home: Option<&Path>,
+) -> Result<Vec<String>, String> {
+    let mut cleaned = Vec::with_capacity(hosts.len());
+    for raw in hosts {
+        let alias = raw.trim();
+        validate_alias_syntax(alias)?;
+        cleaned.push(alias.to_string());
+    }
+    let deduped = dedupe_hosts(&cleaned);
+    if deduped.is_empty() {
+        return Err(
+            "connection_mode is \"ssh\" but ssh_hosts is empty; list at least one Host alias from ~/.ssh/config".to_string(),
+        );
+    }
+    if !config_path.is_file() {
+        return Err(format!(
+            "SSH config file not found at '{}'; add your remote Host entry there before using connection_mode = \"ssh\"",
+            config_path.display()
+        ));
+    }
+
+    for alias in &deduped {
+        let mut visited = HashSet::new();
+        let found = ssh_config_defines_host_in(config_path, ssh_dir, home, alias, 0, &mut visited)?;
+        if !found {
+            return Err(format!(
+                "SSH host alias '{alias}' was not found in '{}' (or its Include files); define an explicit 'Host {alias}' entry in your SSH config first",
+                config_path.display()
+            ));
+        }
+    }
+    Ok(deduped)
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+}
+
+fn validate_alias_syntax(alias: &str) -> Result<(), String> {
+    if alias.is_empty() {
+        return Err("ssh_hosts entries cannot be empty".to_string());
+    }
+    if alias.starts_with('-') {
+        return Err(format!(
+            "Invalid SSH host alias '{alias}': aliases cannot start with '-'"
+        ));
+    }
+    if alias.chars().any(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '/' | '\\' | '*' | '?' | '[' | ']')
+    }) {
+        return Err(format!(
+            "Invalid SSH host alias '{alias}': use a plain Host name from ~/.ssh/config"
+        ));
+    }
+    Ok(())
+}
+
+fn dedupe_hosts(hosts: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(hosts.len());
+    for host in hosts {
+        if seen.insert(host.clone()) {
+            out.push(host.clone());
+        } else {
+            tracing::warn!(host = %host, "Ignoring duplicate entry in ssh_hosts");
+        }
+    }
+    out
+}
+
+fn ssh_config_defines_host_in(
+    config_path: &Path,
+    ssh_dir: &Path,
+    home: Option<&Path>,
+    alias: &str,
+    depth: usize,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<bool, String> {
+    if depth > MAX_INCLUDE_DEPTH || !config_path.is_file() {
+        return Ok(false);
+    }
+    let canonical = config_path
+        .canonicalize()
+        .unwrap_or_else(|_| config_path.to_path_buf());
+    if !visited.insert(canonical) {
+        return Ok(false);
+    }
+
+    let content = std::fs::read_to_string(config_path).map_err(|error| {
+        format!(
+            "Failed to read SSH config '{}': {error}",
+            config_path.display()
+        )
+    })?;
+
+    for line in content.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((keyword, rest)) = split_config_directive(trimmed) else {
+            continue;
+        };
+        if keyword.eq_ignore_ascii_case("host") {
+            let tokens = split_ssh_tokens(rest);
+            if host_line_explicitly_matches(&tokens, alias) {
+                return Ok(true);
+            }
+        } else if keyword.eq_ignore_ascii_case("include") {
+            for pattern in split_ssh_tokens(rest) {
+                for included in expand_include_pattern(&pattern, ssh_dir, home) {
+                    if ssh_config_defines_host_in(&included, ssh_dir, home, alias, depth + 1, visited)? {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn split_config_directive(line: &str) -> Option<(&str, &str)> {
+    let mut chars = line.char_indices();
+    let split_idx = loop {
+        match chars.next() {
+            Some((idx, ch)) if ch.is_whitespace() || ch == '=' => break idx,
+            Some(_) => {}
+            None => return None,
+        }
+    };
+    let keyword = &line[..split_idx];
+    let rest = line[split_idx..].trim_start_matches(|c: char| c.is_whitespace() || c == '=');
+    if keyword.is_empty() || rest.is_empty() {
+        return None;
+    }
+    Some((keyword, rest))
+}
+
+fn split_ssh_tokens(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '#' if !in_quotes => break,
+            c if c.is_whitespace() && !in_quotes => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Returns true if a `Host` directive contains at least one non-catch-all
+/// positive pattern matching `alias` and no negated pattern matching `alias`.
+fn host_line_explicitly_matches(tokens: &[String], alias: &str) -> bool {
+    let mut matched = false;
+    for token in tokens {
+        if let Some(neg) = token.strip_prefix('!') {
+            if ssh_pattern_matches(neg, alias) {
+                return false;
+            }
+        } else if !is_catch_all_pattern(token) && ssh_pattern_matches(token, alias) {
+            matched = true;
+        }
+    }
+    matched
+}
+
+fn is_catch_all_pattern(pattern: &str) -> bool {
+    !pattern.is_empty() && pattern.chars().all(|c| c == '*' || c == '?')
+}
+
+/// OpenSSH-style case-insensitive wildcard match supporting `*` and `?`.
+fn ssh_pattern_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let t: Vec<char> = text.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(star) = star_idx {
+            pi = star + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn expand_include_pattern(pattern: &str, ssh_dir: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let expanded = if let Some(rest) = pattern.strip_prefix("~/") {
+        let Some(home) = home else {
+            return Vec::new();
+        };
+        home.join(rest)
+    } else {
+        let path = Path::new(pattern);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            ssh_dir.join(path)
+        }
+    };
+
+    if !pattern.contains('*') && !pattern.contains('?') {
+        return expanded.is_file().then_some(expanded).into_iter().collect();
+    }
+
+    let components: Vec<Component<'_>> = expanded.components().collect();
+    let mut current = vec![PathBuf::new()];
+    for comp in components {
+        match comp {
+            Component::Normal(seg) => {
+                let seg_str = seg.to_string_lossy();
+                let has_glob = seg_str.contains('*') || seg_str.contains('?');
+                let mut next = Vec::new();
+                for base in &current {
+                    if !has_glob {
+                        let candidate = base.join(seg);
+                        if candidate.exists() {
+                            next.push(candidate);
+                        }
+                        continue;
+                    }
+                    let Ok(entries) = std::fs::read_dir(base) else {
+                        continue;
+                    };
+                    let allow_hidden = seg_str.starts_with('.');
+                    let mut children = Vec::new();
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        let name_str = name.to_string_lossy();
+                        if name_str.starts_with('.') && !allow_hidden {
+                            continue;
+                        }
+                        if ssh_pattern_matches(&seg_str, &name_str) {
+                            children.push(entry.path());
+                        }
+                    }
+                    children.sort();
+                    next.extend(children);
+                }
+                current = next;
+            }
+            other => {
+                for base in &mut current {
+                    base.push(other.as_os_str());
+                }
+            }
+        }
+    }
+    current.into_iter().filter(|p| p.is_file()).collect()
+}
+
+async fn ssh_config_has_remote_forward(alias: &str) -> Result<bool, String> {
+    let output = tokio::time::timeout(
+        SSH_PROBE_TIMEOUT,
+        Command::new("ssh")
+            .args(["-G", "--", alias])
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await
+    .map_err(|_| format!("Timed out running `ssh -G -- {alias}`"))?
+    .map_err(|error| format!("Failed to run `ssh` (is OpenSSH installed?): {error}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "`ssh -G -- {alias}` failed ({}): {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(has_remote_forward_in_ssh_g(&stdout))
+}
+
+fn has_remote_forward_in_ssh_g(output: &str) -> bool {
+    output.lines().any(|line| {
+        line.trim_start()
+            .to_ascii_lowercase()
+            .starts_with("remoteforward ")
+    })
+}
+
+fn local_forward_target(listen_addr: SocketAddr) -> String {
+    let port = listen_addr.port();
+    if listen_addr.ip().is_unspecified() {
+        if listen_addr.is_ipv6() {
+            format!("[::1]:{port}")
+        } else {
+            format!("127.0.0.1:{port}")
+        }
+    } else if listen_addr.is_ipv6() {
+        format!("[{}]:{port}", listen_addr.ip())
+    } else {
+        format!("{}:{port}", listen_addr.ip())
+    }
+}
+
+fn remote_forward_spec(listen_addr: SocketAddr) -> String {
+    format!(
+        "127.0.0.1:{}:{}",
+        listen_addr.port(),
+        local_forward_target(listen_addr)
+    )
+}
+
+fn build_ssh_args(alias: &str, listen_addr: SocketAddr, has_remote_forward: bool) -> Vec<String> {
+    let mut args = vec![
+        "-N".to_string(),
+        "-T".to_string(),
+        "-o".to_string(),
+        "BatchMode=yes".to_string(),
+        "-o".to_string(),
+        "ExitOnForwardFailure=yes".to_string(),
+        "-o".to_string(),
+        format!("ServerAliveInterval={SERVER_ALIVE_INTERVAL_SECS}"),
+        "-o".to_string(),
+        format!("ServerAliveCountMax={SERVER_ALIVE_COUNT_MAX}"),
+        "-o".to_string(),
+        "ControlMaster=no".to_string(),
+        "-o".to_string(),
+        "ControlPath=none".to_string(),
+    ];
+    if !has_remote_forward {
+        args.push("-R".to_string());
+        args.push(remote_forward_spec(listen_addr));
+    }
+    args.push("--".to_string());
+    args.push(alias.to_string());
+    args
+}
+
+fn next_backoff(uptime: Duration, current_backoff: u64) -> (u64, u64) {
+    if uptime >= STABLE_CONNECTION_THRESHOLD {
+        (INITIAL_BACKOFF_SECS, INITIAL_BACKOFF_SECS)
+    } else {
+        (
+            current_backoff,
+            (current_backoff * 2).min(MAX_BACKOFF_SECS),
+        )
+    }
+}
+
+fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
+    if input.len() <= max_bytes {
+        return input;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    &input[..end]
+}
+
+async fn supervise_host(
+    alias: String,
+    listen_addr: SocketAddr,
+    has_remote_forward: bool,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    let args = build_ssh_args(&alias, listen_addr, has_remote_forward);
+    let mut backoff_secs = INITIAL_BACKOFF_SECS;
+
+    loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+
+        let started = Instant::now();
+        let mut child = match Command::new("ssh")
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(error) => {
+                tracing::warn!(host = %alias, %error, "Failed to spawn ssh tunnel");
+                if wait_for_retry(&mut shutdown_rx, backoff_secs).await {
+                    break;
+                }
+                backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
+                continue;
+            }
+        };
+
+        let stderr_task = child.stderr.take().map(|stderr| {
+            let log_alias = alias.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr);
+                let mut buf = Vec::new();
+                loop {
+                    buf.clear();
+                    match reader.read_until(b'\n', &mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let line = String::from_utf8_lossy(&buf);
+                            let trimmed = line.trim_end_matches(['\r', '\n']);
+                            if !trimmed.is_empty() {
+                                tracing::warn!(
+                                    host = %log_alias,
+                                    "ssh: {}",
+                                    truncate_utf8(trimmed, MAX_STDERR_LINE_BYTES)
+                                );
+                            }
+                        }
+                    }
+                }
+            })
+        });
+
+        let exited_normally = tokio::select! {
+            status = child.wait() => {
+                let uptime = started.elapsed();
+                match status {
+                    Ok(exit) => {
+                        tracing::warn!(
+                            host = %alias,
+                            status = %exit,
+                            uptime_secs = uptime.as_secs(),
+                            "SSH tunnel exited"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            host = %alias,
+                            %error,
+                            uptime_secs = uptime.as_secs(),
+                            "SSH tunnel wait failed"
+                        );
+                    }
+                }
+                Some(uptime)
+            }
+            _ = shutdown_rx.changed() => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                tracing::info!(host = %alias, "Stopped SSH tunnel");
+                None
+            }
+        };
+
+        if let Some(task) = stderr_task {
+            let _ = tokio::time::timeout(Duration::from_millis(200), task).await;
+        }
+
+        let Some(uptime) = exited_normally else {
+            break;
+        };
+
+        let (base, next) = next_backoff(uptime, backoff_secs);
+        backoff_secs = next;
+        tracing::info!(
+            host = %alias,
+            retry_in_secs = base,
+            "Reconnecting SSH tunnel"
+        );
+        if wait_for_retry(&mut shutdown_rx, base).await {
+            break;
+        }
+    }
+}
+
+async fn wait_for_retry(shutdown_rx: &mut watch::Receiver<bool>, base_secs: u64) -> bool {
+    let jitter = if base_secs > 1 {
+        rand::random::<u64>() % (base_secs / 2)
+    } else {
+        0
+    };
+    let sleep = tokio::time::sleep(Duration::from_secs(base_secs + jitter));
+    tokio::select! {
+        _ = sleep => false,
+        _ = shutdown_rx.changed() => *shutdown_rx.borrow(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alias_syntax_accepts_plain_ssh_config_names() {
+        assert!(validate_alias_syntax("cluster-a").is_ok());
+        assert!(validate_alias_syntax("gpu_01.internal").is_ok());
+        assert!(validate_alias_syntax("lab").is_ok());
+    }
+
+    #[test]
+    fn alias_syntax_rejects_flags_empty_and_metacharacters() {
+        for bad in ["", " ", "-oProxyCommand=id", "host name", "a/b", "gpu-*", "a\nb", "a[0]"] {
+            assert!(validate_alias_syntax(bad).is_err(), "expected '{bad}' to be rejected");
+        }
+    }
+
+    #[test]
+    fn host_matching_ignores_catch_all_and_respects_negation() {
+        assert!(!host_line_explicitly_matches(&["*".into()], "cluster-a"));
+        assert!(!host_line_explicitly_matches(&["**".into()], "cluster-a"));
+        assert!(host_line_explicitly_matches(&["cluster-a".into(), "cluster-b".into()], "cluster-b"));
+        assert!(host_line_explicitly_matches(&["cluster-*".into()], "cluster-gpu"));
+        assert!(!host_line_explicitly_matches(
+            &["cluster-*".into(), "!cluster-bastion".into()],
+            "cluster-bastion"
+        ));
+    }
+
+    #[test]
+    fn validate_ssh_hosts_reads_config_and_includes_and_rejects_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh_dir = dir.path().join(".ssh");
+        let conf_d = ssh_dir.join("config.d");
+        std::fs::create_dir_all(&conf_d).unwrap();
+        let config_path = ssh_dir.join("config");
+        std::fs::write(
+            &config_path,
+            "Host *\n  ServerAliveInterval 60\n\nInclude config.d/*.conf\n\nHost=cluster-a backup-a\n  HostName 10.0.0.1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            conf_d.join("work.conf"),
+            "Host cluster-b\n  HostName 10.0.0.2\n",
+        )
+        .unwrap();
+
+        let ok = validate_ssh_hosts_in(
+            &["cluster-a".into(), "cluster-b".into(), "cluster-a".into()],
+            &config_path,
+            &ssh_dir,
+            Some(dir.path()),
+        )
+        .unwrap();
+        assert_eq!(ok, vec!["cluster-a", "cluster-b"]);
+
+        let missing = validate_ssh_hosts_in(
+            &["not-configured".into()],
+            &config_path,
+            &ssh_dir,
+            Some(dir.path()),
+        )
+        .unwrap_err();
+        assert!(missing.contains("not-configured"));
+
+        let empty = validate_ssh_hosts_in(&[], &config_path, &ssh_dir, Some(dir.path())).unwrap_err();
+        assert!(empty.contains("empty"));
+    }
+
+    #[test]
+    fn ssh_g_remote_forward_detection_matches_configured_entries() {
+        assert!(!has_remote_forward_in_ssh_g("hostname example.com\nport 22\n"));
+        assert!(has_remote_forward_in_ssh_g(
+            "hostname example.com\nremoteforward [127.0.0.1]:18983 [127.0.0.1]:8983\n"
+        ));
+    }
+
+    #[test]
+    fn build_ssh_args_adds_reverse_forward_only_when_not_in_ssh_config() {
+        let addr: SocketAddr = "0.0.0.0:8983".parse().unwrap();
+        let with_r = build_ssh_args("cluster-a", addr, false);
+        let r_idx = with_r.iter().position(|a| a == "-R").unwrap();
+        assert_eq!(with_r[r_idx + 1], "127.0.0.1:8983:127.0.0.1:8983");
+        assert_eq!(&with_r[with_r.len() - 2..], &["--", "cluster-a"]);
+
+        let without_r = build_ssh_args("cluster-a", addr, true);
+        assert!(!without_r.iter().any(|a| a == "-R"));
+        assert_eq!(&without_r[without_r.len() - 2..], &["--", "cluster-a"]);
+    }
+
+    #[test]
+    fn local_forward_target_handles_unspecified_and_ipv6() {
+        assert_eq!(local_forward_target("0.0.0.0:8983".parse().unwrap()), "127.0.0.1:8983");
+        assert_eq!(local_forward_target("192.168.1.5:8983".parse().unwrap()), "192.168.1.5:8983");
+        assert_eq!(local_forward_target("[::]:8983".parse().unwrap()), "[::1]:8983");
+        assert_eq!(local_forward_target("[::1]:8983".parse().unwrap()), "[::1]:8983");
+    }
+
+    #[test]
+    fn next_backoff_resets_after_stable_connection_and_caps() {
+        assert_eq!(next_backoff(Duration::from_secs(30), 32), (1, 1));
+        assert_eq!(next_backoff(Duration::from_secs(5), 4), (4, 8));
+        assert_eq!(next_backoff(Duration::from_secs(5), 60), (60, 60));
+    }
+
+    #[test]
+    fn split_config_directive_supports_whitespace_and_equals() {
+        assert_eq!(split_config_directive("Host foo bar"), Some(("Host", "foo bar")));
+        assert_eq!(split_config_directive("Host=foo"), Some(("Host", "foo")));
+        assert_eq!(split_config_directive("Host = foo"), Some(("Host", "foo")));
+        assert_eq!(split_config_directive("OnlyKeyword"), None);
+    }
+}
