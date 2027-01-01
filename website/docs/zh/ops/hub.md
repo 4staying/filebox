@@ -41,13 +41,13 @@ Hub 是唯一需要被浏览器与 Agent 都可达的中心服务。生产环境
 远端 Agent（`agent.toml`）不用写 `hub`、`ws://`、`127.0.0.1` 或 `FILEBOX_ALLOW_INSECURE_HUB=1`：
 
 ```toml
-ssh_tunnel = true       # 默认使用专用端口 18983（冲突时可写 ssh_tunnel = 28983）
+ssh_tunnel_port = 28983 # 显式填写与 Hub remote_port / RemoteForward 一致的端口
 token = "..."
 name = "my-cluster"
 ```
 
 - 每个别名必须匹配 `~/.ssh/config`（或其 `Include` 文件）中明确定义的 `Host` 条目（拒绝 `Host *` 泛匹配）。主机地址、用户、端口、密钥、`ProxyJump` 和可选的 `RemoteForward` 均保留在 `~/.ssh/config` 中。
-- **与 `listen_addr` 彻底解耦**：简写 `"my-cluster"` 在 `~/.ssh/config` 配了 `RemoteForward` 时直接复用；否则默认转发到专用端口 `18983`（不再和 Hub 本地端口或 nginx 端口绑定）。撞端口时可用 `{"host": "...", "remote_port": ...}` 按机器覆盖。
+- **与 `listen_addr` 彻底解耦（无默认端口）**：必须通过 `{"host": "...", "remote_port": ...}` 显式指定远端端口，或在 `~/.ssh/config` 里写明 `RemoteForward`；两者都没有时仅告警并跳过该主机，绝不假设全局默认端口，也不绑定 Hub 的本地端口或 nginx 端口。
 - 单机故障隔离：每台机器运行在独立任务中。配置缺失、别名非法/不存在、缺少 `ssh` 或远端不可达时，只会记录警告并跳过或重试该主机，绝不会拖累 Hub、其他 SSH 主机或直连 Agent。
 - 默认使用 `BatchMode=yes`、`ConnectTimeout=15`、`ConnectionAttempts=1`、`ServerAliveInterval=15`、`ServerAliveCountMax=3`、`TCPKeepAlive=no`、`Compression=no`、`ForwardAgent=no`、`PermitLocalCommand=no`、`ControlMaster=no`、`ControlPath=none`、`ControlPersist=no`、`ExitOnForwardFailure=yes`，按 1s–60s（带抖动，稳定 30s 重置）指数退避重连，并在 Hub 退出超时时主动终止残留任务。
 

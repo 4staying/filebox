@@ -1,95 +1,19 @@
 use std::path::PathBuf;
 
-use filebox_protocol::link::DEFAULT_SSH_TUNNEL_PORT;
 use filebox_updater::{
     ensure_output_available, prompt_line, prompt_nonempty_secret, prompt_yes_no, write_private_file,
 };
 
 const DEFAULT_CONFIG_PATH: &str = "agent.toml";
 
-/// Accepts `false`, `true` (uses `DEFAULT_SSH_TUNNEL_PORT`), or an explicit
-/// remote loopback port (`1..=65535`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SshTunnelSetting {
-    Disabled,
-    EnabledDefault,
-    Port(u16),
-}
-
-impl SshTunnelSetting {
-    fn enabled_port(self) -> Option<u16> {
-        match self {
-            Self::Disabled => None,
-            Self::EnabledDefault => Some(DEFAULT_SSH_TUNNEL_PORT),
-            Self::Port(port) => Some(port),
-        }
-    }
-}
-
-impl serde::Serialize for SshTunnelSetting {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::Disabled => serializer.serialize_bool(false),
-            Self::EnabledDefault => serializer.serialize_bool(true),
-            Self::Port(port) => serializer.serialize_u16(*port),
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for SshTunnelSetting {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct Visitor;
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = SshTunnelSetting;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a boolean (true/false) or a port integer in 1..=65535")
-            }
-
-            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
-                Ok(if value {
-                    SshTunnelSetting::EnabledDefault
-                } else {
-                    SshTunnelSetting::Disabled
-                })
-            }
-
-            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
-                let port = u16::try_from(value)
-                    .ok()
-                    .filter(|&p| p > 0)
-                    .ok_or_else(|| E::custom(format!("ssh_tunnel port must be in 1..=65535, got {value}")))?;
-                Ok(SshTunnelSetting::Port(port))
-            }
-
-            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
-                let port = u16::try_from(value)
-                    .ok()
-                    .filter(|&p| p > 0)
-                    .ok_or_else(|| E::custom(format!("ssh_tunnel port must be in 1..=65535, got {value}")))?;
-                Ok(SshTunnelSetting::Port(port))
-            }
-        }
-        deserializer.deserialize_any(Visitor)
-    }
-}
-
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 struct TomlConfig {
     port_forward: Option<bool>,
     trusted_ports: Option<String>,
     hub: Option<String>,
-    /// Connect via Hub's SSH reverse tunnel without writing `ws://` or
-    /// `127.0.0.1`: `true` uses `DEFAULT_SSH_TUNNEL_PORT` (18983), or specify
-    /// a custom port integer when overriding the default.
-    ssh_tunnel: Option<SshTunnelSetting>,
-    /// Legacy alias for `ssh_tunnel = <port>`.
+    /// Explicit remote loopback port forwarded by the Hub's SSH reverse tunnel.
+    /// No hidden default port, no `ws://`, no `127.0.0.1`, and no
+    /// `FILEBOX_ALLOW_INSECURE_HUB=1` required.
     ssh_tunnel_port: Option<u16>,
     token: Option<String>,
     name: Option<String>,
@@ -135,7 +59,6 @@ impl AgentConfig {
                 port_forward: None,
                 trusted_ports: None,
                 hub: None,
-                ssh_tunnel: None,
                 ssh_tunnel_port: None,
                 token: None,
                 name: None,
@@ -147,49 +70,31 @@ impl AgentConfig {
 
         // TOML values can be overridden by env vars.
         // FILEBOX_AGENT_HUB is the documented name; FILEBOX_HUB_URL kept as a legacy alias.
-        let env_ssh_tunnel = std::env::var("FILEBOX_AGENT_SSH_TUNNEL")
+        let env_ssh_port = std::env::var("FILEBOX_AGENT_SSH_TUNNEL_PORT")
             .ok()
             .filter(|v| !v.trim().is_empty())
-            .and_then(|v| {
-                parse_ssh_tunnel_env(&v)
-                    .unwrap_or_else(|error| {
-                        eprintln!("[agent] FATAL: invalid FILEBOX_AGENT_SSH_TUNNEL: {error}");
-                        std::process::exit(1);
-                    })
-                    .enabled_port()
-            });
-        let env_ssh_port = env_ssh_tunnel.or_else(|| {
-            std::env::var("FILEBOX_AGENT_SSH_TUNNEL_PORT")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .map(|v| {
-                    parse_ssh_tunnel_port(&v).unwrap_or_else(|error| {
-                        eprintln!("[agent] FATAL: invalid FILEBOX_AGENT_SSH_TUNNEL_PORT: {error}");
-                        std::process::exit(1);
-                    })
+            .map(|v| {
+                parse_ssh_tunnel_port(&v).unwrap_or_else(|error| {
+                    eprintln!("[agent] FATAL: invalid FILEBOX_AGENT_SSH_TUNNEL_PORT: {error}");
+                    std::process::exit(1);
                 })
-        });
+            });
         let env_hub = std::env::var("FILEBOX_AGENT_HUB")
             .ok()
             .or_else(|| std::env::var("FILEBOX_HUB_URL").ok());
-        let toml_ssh_port = toml_config
-            .ssh_tunnel
-            .and_then(SshTunnelSetting::enabled_port)
-            .or_else(|| {
-                toml_config.ssh_tunnel_port.map(|port| {
-                    if port == 0 {
-                        eprintln!("[agent] FATAL: invalid ssh_tunnel_port in agent.toml: port must be 1..=65535");
-                        std::process::exit(1);
-                    }
-                    port
-                })
-            });
+        let toml_ssh_port = toml_config.ssh_tunnel_port.map(|port| {
+            if port == 0 {
+                eprintln!("[agent] FATAL: invalid ssh_tunnel_port in agent.toml: port must be 1..=65535");
+                std::process::exit(1);
+            }
+            port
+        });
 
         let (hub_url, ssh_tunnel_port) =
             resolve_hub_url(env_ssh_port, env_hub, toml_ssh_port, toml_config.hub)
                 .unwrap_or_else(|| {
-                    eprintln!("[agent] FATAL: no hub URL or ssh_tunnel configured.");
-                    eprintln!("[agent] Set 'hub = \"https://...\"' or 'ssh_tunnel = true' in agent.toml.");
+                    eprintln!("[agent] FATAL: no hub URL or ssh_tunnel_port configured.");
+                    eprintln!("[agent] Set 'hub = \"https://...\"' or 'ssh_tunnel_port = <port>' in agent.toml.");
                     std::process::exit(1);
                 });
         if let Some(port) = ssh_tunnel_port {
@@ -238,25 +143,6 @@ impl AgentConfig {
             temp_upload_name: toml_config.temp_upload_name,
         }
     }
-}
-
-fn parse_ssh_tunnel_env(raw: &str) -> Result<SshTunnelSetting, String> {
-    let value = raw.trim();
-    if value.eq_ignore_ascii_case("true")
-        || value.eq_ignore_ascii_case("on")
-    {
-        return Ok(SshTunnelSetting::EnabledDefault);
-    }
-    if value.eq_ignore_ascii_case("false")
-        || value.eq_ignore_ascii_case("off")
-        || value == "0"
-    {
-        return Ok(SshTunnelSetting::Disabled);
-    }
-    if value == "1" {
-        return Ok(SshTunnelSetting::EnabledDefault);
-    }
-    parse_ssh_tunnel_port(value).map(SshTunnelSetting::Port)
 }
 
 fn parse_ssh_tunnel_port(raw: &str) -> Result<u16, String> {
@@ -310,21 +196,15 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
         }
     };
 
-    let (hub_url, ssh_tunnel, insecure) = if mode {
-        let default_port = DEFAULT_SSH_TUNNEL_PORT.to_string();
+    let (hub_url, ssh_tunnel_port, insecure) = if mode {
         let port = loop {
-            let value = prompt_line("SSH tunnel port", Some(&default_port))?;
+            let value = prompt_line("SSH tunnel port (matches Hub remote_port / RemoteForward)", None)?;
             match parse_ssh_tunnel_port(&value) {
                 Ok(port) => break port,
                 Err(error) => eprintln!("{error}"),
             }
         };
-        let setting = if port == DEFAULT_SSH_TUNNEL_PORT {
-            SshTunnelSetting::EnabledDefault
-        } else {
-            SshTunnelSetting::Port(port)
-        };
-        (None, Some(setting), false)
+        (None, Some(port), false)
     } else {
         let (url, insecure) = loop {
             let value = prompt_line("Hub URL", Some("https://hub.example.com"))?;
@@ -363,8 +243,7 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
         port_forward: None,
         trusted_ports: None,
         hub: hub_url,
-        ssh_tunnel,
-        ssh_tunnel_port: None,
+        ssh_tunnel_port,
         token: Some(token),
         name: Some(name),
         data_dir: Some(data_dir.to_string_lossy().into_owned()),
@@ -468,8 +347,7 @@ fn allow_insecure_hub() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_loopback_hub_url, is_secure_hub_url, parse_ssh_tunnel_env, parse_ssh_tunnel_port,
-        resolve_hub_url, SshTunnelSetting, TomlConfig, DEFAULT_SSH_TUNNEL_PORT,
+        is_loopback_hub_url, is_secure_hub_url, parse_ssh_tunnel_port, resolve_hub_url, TomlConfig,
     };
 
     #[test]
@@ -528,8 +406,7 @@ mod tests {
             port_forward: None,
             trusted_ports: None,
             hub: Some("https://hub.example.com".to_string()),
-            ssh_tunnel: Some(SshTunnelSetting::EnabledDefault),
-            ssh_tunnel_port: None,
+            ssh_tunnel_port: Some(28983),
             token: Some("secret-token".to_string()),
             name: Some("Lab Server".to_string()),
             data_dir: Some("/var/lib/filebox".to_string()),
@@ -538,46 +415,14 @@ mod tests {
 
         };
         let contents = toml::to_string_pretty(&config).unwrap();
-        assert!(contents.contains("ssh_tunnel = true"));
         let reparsed: TomlConfig = toml::from_str(&contents).unwrap();
         assert_eq!(reparsed.hub.as_deref(), Some("https://hub.example.com"));
-        assert_eq!(reparsed.ssh_tunnel, Some(SshTunnelSetting::EnabledDefault));
+        assert_eq!(reparsed.ssh_tunnel_port, Some(28983));
         assert_eq!(reparsed.token.as_deref(), Some("secret-token"));
         assert_eq!(reparsed.name.as_deref(), Some("Lab Server"));
         assert_eq!(reparsed.data_dir.as_deref(), Some("/var/lib/filebox"));
         assert_eq!(reparsed.temp_dir.as_deref(), Some("/var/tmp/filebox"));
         assert_eq!(reparsed.temp_upload_name.as_deref(), Some("dropbox"));
-    }
-
-    #[test]
-    fn ssh_tunnel_setting_supports_bool_and_custom_port() {
-        let enabled: TomlConfig = toml::from_str("ssh_tunnel = true").unwrap();
-        assert_eq!(
-            enabled.ssh_tunnel.and_then(SshTunnelSetting::enabled_port),
-            Some(DEFAULT_SSH_TUNNEL_PORT)
-        );
-        let disabled: TomlConfig = toml::from_str("ssh_tunnel = false").unwrap();
-        assert_eq!(
-            disabled.ssh_tunnel.and_then(SshTunnelSetting::enabled_port),
-            None
-        );
-        let custom: TomlConfig = toml::from_str("ssh_tunnel = 28983").unwrap();
-        assert_eq!(
-            custom.ssh_tunnel.and_then(SshTunnelSetting::enabled_port),
-            Some(28983)
-        );
-        assert!(toml::from_str::<TomlConfig>("ssh_tunnel = 0").is_err());
-        assert!(toml::from_str::<TomlConfig>("ssh_tunnel = 70000").is_err());
-        assert!(toml::from_str::<TomlConfig>("ssh_tunnel = \"yes\"").is_err());
-
-        assert_eq!(
-            parse_ssh_tunnel_env("true").unwrap().enabled_port(),
-            Some(DEFAULT_SSH_TUNNEL_PORT)
-        );
-        assert_eq!(parse_ssh_tunnel_env("on").unwrap().enabled_port(), Some(DEFAULT_SSH_TUNNEL_PORT));
-        assert_eq!(parse_ssh_tunnel_env("off").unwrap().enabled_port(), None);
-        assert_eq!(parse_ssh_tunnel_env("28983").unwrap().enabled_port(), Some(28983));
-        assert!(parse_ssh_tunnel_env("70000").is_err());
     }
 
     #[test]

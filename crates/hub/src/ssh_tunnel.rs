@@ -25,8 +25,6 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use filebox_protocol::link::DEFAULT_SSH_TUNNEL_PORT;
-
 use crate::config::SshHostEntry;
 
 const STABLE_CONNECTION_THRESHOLD: Duration = Duration::from_secs(30);
@@ -578,22 +576,23 @@ fn remote_forward_spec(remote_port: u16, listen_addr: SocketAddr) -> String {
 }
 
 /// Resolve whether to pass `-R` on the CLI or reuse `RemoteForward` from
-/// `~/.ssh/config`:
-/// - Explicit `remote_port` in `hub.json` always passes `-R` for that port.
+/// `~/.ssh/config`. There is intentionally no hidden default port and no
+/// coupling to the Hub's local `listen_addr`:
+/// - Explicit `remote_port` in `hub.json` passes `-R` for that port.
 /// - Otherwise, reuse `RemoteForward` from `~/.ssh/config` if configured.
-/// - Otherwise, fall back to the dedicated `DEFAULT_SSH_TUNNEL_PORT` (18983),
-///   keeping the remote tunnel port completely decoupled from `listen_addr`.
+/// - Otherwise, return `Err` so this single host logs a clear warning and
+///   waits until the user configures a port explicitly.
 fn effective_remote_forward_port(
     configured_remote_port: Option<u16>,
     ssh_config_has_remote_forward: bool,
-) -> Option<u16> {
+) -> Result<Option<u16>, &'static str> {
     if let Some(port) = configured_remote_port {
-        return Some(port);
+        return Ok(Some(port));
     }
     if ssh_config_has_remote_forward {
-        None
+        Ok(None)
     } else {
-        Some(DEFAULT_SSH_TUNNEL_PORT)
+        Err("no remote_port in hub.json and no RemoteForward in ~/.ssh/config")
     }
 }
 
@@ -791,7 +790,28 @@ async fn supervise_host(
                 continue;
             }
         };
-        let remote_port = effective_remote_forward_port(configured_remote_port, has_remote_forward);
+        let remote_port = match effective_remote_forward_port(
+            configured_remote_port,
+            has_remote_forward,
+        ) {
+            Ok(value) => value,
+            Err(reason) => {
+                let jitter = retry_jitter_secs(backoff_secs);
+                let delay = backoff_secs + jitter;
+                tracing::warn!(
+                    host = %alias,
+                    retry_in_secs = delay,
+                    base_secs = backoff_secs,
+                    jitter_secs = jitter,
+                    "{reason}; skipping attempt until a remote port is configured"
+                );
+                if wait_for_retry(&mut shutdown_rx, delay).await {
+                    break;
+                }
+                backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
+                continue;
+            }
+        };
         if configured_remote_port.is_some() && has_remote_forward {
             tracing::warn!(
                 host = %alias,
@@ -1129,20 +1149,17 @@ mod tests {
     }
 
     #[test]
-    fn effective_remote_forward_port_decouples_from_listen_addr() {
-        assert_eq!(
-            effective_remote_forward_port(None, false),
-            Some(DEFAULT_SSH_TUNNEL_PORT)
-        );
-        assert_eq!(effective_remote_forward_port(None, true), None);
-        assert_eq!(effective_remote_forward_port(Some(28983), false), Some(28983));
-        assert_eq!(effective_remote_forward_port(Some(28983), true), Some(28983));
+    fn effective_remote_forward_port_requires_explicit_port_or_remote_forward() {
+        assert!(effective_remote_forward_port(None, false).is_err());
+        assert_eq!(effective_remote_forward_port(None, true), Ok(None));
+        assert_eq!(effective_remote_forward_port(Some(28983), false), Ok(Some(28983)));
+        assert_eq!(effective_remote_forward_port(Some(28983), true), Ok(Some(28983)));
     }
 
     #[test]
     fn build_ssh_args_adds_reverse_forward_only_when_not_in_ssh_config() {
         let addr: SocketAddr = "0.0.0.0:3000".parse().unwrap();
-        let with_default_r = build_ssh_args("cluster-a", addr, Some(DEFAULT_SSH_TUNNEL_PORT));
+        let with_custom_r = build_ssh_args("cluster-a", addr, Some(28983));
         for expected in [
             "-N",
             "-T",
@@ -1161,20 +1178,13 @@ mod tests {
             "ControlPersist=no",
         ] {
             assert!(
-                with_default_r.iter().any(|a| a == expected),
-                "missing expected ssh arg '{expected}' in {with_default_r:?}"
+                with_custom_r.iter().any(|a| a == expected),
+                "missing expected ssh arg '{expected}' in {with_custom_r:?}"
             );
         }
-        let r_idx = with_default_r.iter().position(|a| a == "-R").unwrap();
-        assert_eq!(
-            with_default_r[r_idx + 1],
-            format!("127.0.0.1:{DEFAULT_SSH_TUNNEL_PORT}:127.0.0.1:3000")
-        );
-        assert_eq!(&with_default_r[with_default_r.len() - 2..], &["--", "cluster-a"]);
-
-        let with_custom_r = build_ssh_args("cluster-a", addr, Some(28983));
         let r_idx = with_custom_r.iter().position(|a| a == "-R").unwrap();
         assert_eq!(with_custom_r[r_idx + 1], "127.0.0.1:28983:127.0.0.1:3000");
+        assert_eq!(&with_custom_r[with_custom_r.len() - 2..], &["--", "cluster-a"]);
 
         let without_r = build_ssh_args("cluster-a", addr, None);
         assert!(!without_r.iter().any(|a| a == "-R"));

@@ -41,13 +41,13 @@ When a remote machine has slow or blocked outbound connectivity to the Hub while
 And on the remote Agent (`agent.toml`), no `hub`, no `ws://`, no `127.0.0.1`, and no `FILEBOX_ALLOW_INSECURE_HUB=1`:
 
 ```toml
-ssh_tunnel = true       # default port 18983 (or e.g. ssh_tunnel = 28983)
+ssh_tunnel_port = 28983 # explicit port matching Hub remote_port / RemoteForward
 token = "..."
 name = "my-cluster"
 ```
 
 - Every alias must match an explicit `Host` entry in `~/.ssh/config` (or its `Include` files; catch-all `Host *` is rejected). Keep hostname, user, port, keys, `ProxyJump`, and optional `RemoteForward` in `~/.ssh/config`.
-- **Decoupled from `listen_addr`**: plain `"my-cluster"` reuses `RemoteForward` from `~/.ssh/config` if configured, or defaults to the dedicated port `18983` (never coupled to Hub's local `3000` or nginx port). Use `{"host": "...", "remote_port": ...}` to override per host.
+- **Decoupled from `listen_addr` (no default port)**: specify `remote_port` in `{"host": "...", "remote_port": ...}` or configure `RemoteForward` in `~/.ssh/config`. Entries with neither log a warning and wait until a port is explicitly configured — no global default port and no coupling to Hub's local `3000` or nginx port.
 - Fault-isolated: each host runs in its own task. Missing configs, bad aliases, missing `ssh`, or unreachable machines only log warnings and skip/retry that single host — they never crash the Hub or affect other hosts or direct Agents.
 - Uses `BatchMode=yes`, `ConnectTimeout=15`, `ConnectionAttempts=1`, `ServerAliveInterval=15`, `ServerAliveCountMax=3`, `TCPKeepAlive=no`, `Compression=no`, `ForwardAgent=no`, `PermitLocalCommand=no`, `ControlMaster=no`, `ControlPath=none`, `ControlPersist=no`, and `ExitOnForwardFailure=yes`, with 1s–60s jittered backoff (reset after 30s stable uptime) and bounded shutdown abort.
 

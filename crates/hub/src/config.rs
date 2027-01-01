@@ -20,8 +20,8 @@ pub struct UserConfig {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum SshHostEntry {
-    /// Host alias from ~/.ssh/config using its `RemoteForward` if present,
-    /// or `filebox_protocol::link::DEFAULT_SSH_TUNNEL_PORT` (18983) otherwise.
+    /// Host alias from ~/.ssh/config whose `RemoteForward` entry defines the
+    /// remote-to-local tunnel mapping.
     Name(String),
     /// Host alias with an explicit remote loopback port override, completely
     /// decoupled from the Hub's local `listen_addr`.
