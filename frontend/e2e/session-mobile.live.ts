@@ -10,11 +10,37 @@ test('Sessions keeps phone conversations readable and the desktop outline prefer
   const dir = resolve(cwd, '.dsh/sessions/project/conversation');
   await mkdir(dir, { recursive: true });
   const title = '重连后恢复当前会话';
+  const imageTitle = 'Wide screenshot and long command';
+  const screenshot = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 2000;
+    canvas.height = 600;
+    return canvas.toDataURL().split(',')[1];
+  });
+  const claude = resolve(cwd, '.claude/projects/sample');
+  await mkdir(claude, { recursive: true });
+  const sessionId = '11111111-2222-4333-8444-555555555555';
+  const messages = [
+    { role: 'user', content: [
+      { type: 'text', text: imageTitle },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: screenshot } },
+    ] },
+    { role: 'assistant', content: [
+      { type: 'tool_use', id: 'tool', name: 'Bash', input: { command: 'echo ' + 'x'.repeat(600) } },
+    ] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool', content: 'ok' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'Finished' }] },
+  ];
+  await writeFile(resolve(claude, sessionId + '.jsonl'), messages.map((message, i) => JSON.stringify({
+    sessionId, type: message.role, uuid: 'message-' + i, cwd: '/workspace/sample',
+    timestamp: new Date(1700000000000 + i * 1000).toISOString(), message,
+  })).join('\n') + '\n');
   const lines = [JSON.stringify({ type: 'session', id: 'mobile', cwd: '/workspace/sample' })];
   for (let i = 0; i < 50; i++) {
     const time = 1700000000000 + i * 2000;
     const prompt = { type: 'text', text: i ? 'Question ' + i : title };
     const reply = { type: 'text', text: i ? 'Reply ' + i : '预览文件与端口转发\n\n```ts\n' + 'x'.repeat(250) + '\n```' };
+    if (i === 48) reply.text += '\n\n' + 'Variable height paragraph.\n\n'.repeat(80);
     lines.push(JSON.stringify({ type: 'user/message', time, data: { content: [prompt] } }));
     lines.push(JSON.stringify({ type: 'assistant/message', time: time + 1000, data: { message: { content: [reply] } } }));
   }
@@ -91,6 +117,11 @@ test('Sessions keeps phone conversations readable and the desktop outline prefer
     await sessions.getByRole('textbox', { name: 'Find text' }).fill('预览文件');
     await expect(button('Close find')).toBeInViewport({ ratio: 1 });
     await button('Close find').tap();
+    await button('Jump to latest message').tap();
+    await expect(region.getByText('Reply 49', { exact: true })).toBeInViewport();
+    await expect.poll(() => region.evaluate(el => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop))).toBeLessThan(2);
+    await region.evaluate(el => { el.scrollTop = 0; });
+    await expect(region.getByText(title, { exact: true })).toBeInViewport();
     await outline.tap();
     await expect(dialog).toBeVisible();
     await page.keyboard.press('Escape');
@@ -112,6 +143,19 @@ test('Sessions keeps phone conversations readable and the desktop outline prefer
     await expect(nav).toHaveCount(0);
     await phone(412);
     await expect(nav).toHaveCount(0);
+    await button('Back to sessions').tap();
+    await sessions.getByPlaceholder(/Search titles/).fill(imageTitle);
+    await button(imageTitle).tap();
+    const image = region.locator('img').first();
+    await expect.poll(() => image.evaluate(el => el instanceof HTMLImageElement && el.naturalWidth)).toBe(2000);
+    const tool = region.locator('[data-row-kind="step"] button[aria-expanded]').first();
+    await expect(tool).toBeVisible();
+    for (const width of [412, 320]) {
+      await phone(width);
+      await expect.poll(() => region.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+      expect(await image.evaluate(el => el.clientWidth)).toBeLessThanOrEqual(240);
+      expect(await tool.evaluate(el => el.getBoundingClientRect().height)).toBe(32);
+    }
     expect(failures).toEqual([]);
   } finally {
     await Promise.all([stop(agent), stop(hub)]);

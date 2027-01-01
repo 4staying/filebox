@@ -592,6 +592,19 @@ export function SessionReader({
     !failed &&
     messages.length === 0 &&
     (transcript.isLoading || transcript.isStreaming);
+  // <FILEBOX_SPECIFIC_CODE>
+  // A cold read on a remote mount can take a while before page one.
+  // Leaving the reader releases the query and aborts its outstanding request.
+  const [slowRead, setSlowRead] = useState(false);
+  useEffect(() => {
+    if (!loadingFirst) return;
+    const timer = window.setTimeout(() => setSlowRead(true), 8000);
+    return () => {
+      window.clearTimeout(timer);
+      setSlowRead(false);
+    };
+  }, [loadingFirst]);
+  // </FILEBOX_SPECIFIC_CODE>
   const progress =
     transcript.isStreaming || messages !== transcript.messages
       ? transcript.progress
@@ -750,6 +763,16 @@ export function SessionReader({
         </div>
       </div>
     );
+  /* <FILEBOX_SPECIFIC_CODE> */
+  } else if (loadingFirst && slowRead) {
+    body = (
+      <div style={{ display: "flex", flex: 1, flexDirection: "column", alignItems: "center",
+        justifyContent: "center", gap: 8, paddingInline: 24, textAlign: "center", fontSize: 13, color: c.textSecondary }}>
+        <span role="status">Still waiting for the first page from the Agent.</span>
+        <Button variant="neutral" size="regular" onClick={onBack}>Cancel and return</Button>
+      </div>
+    );
+  /* </FILEBOX_SPECIFIC_CODE> */
   } else if (loadingFirst) {
     body = (
       <div

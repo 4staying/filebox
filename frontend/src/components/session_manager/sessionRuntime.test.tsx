@@ -92,6 +92,42 @@ it('scrolls a 10,000 row list without measuring all rows on each scroll', () => 
   act(() => root.unmount());
 });
 
+it('keeps a distant jump aligned through measurement and yields to manual scrolling', () => {
+  const rows = Array.from({ length: 100 }, (_, i) => i);
+  const el = document.createElement('div');
+  const root = createRoot(el);
+  el.scrollTo = vi.fn((options: ScrollToOptions) => { el.scrollTop = options.top ?? 0; }) as typeof el.scrollTo;
+  let list!: ReturnType<typeof useVirtualizer>;
+  function List() {
+    list = useVirtualizer({
+      rows, count: rows.length, getScrollElement: () => el, estimateSize: () => 20,
+      paddingEnd: 64, observeElementRect: (_, notify) => {
+        notify({ width: 412, height: 400 });
+        return () => {};
+      },
+    });
+    return null;
+  }
+  const row = document.createElement('div');
+  row.dataset.index = '97';
+  let height = 3200;
+  row.getBoundingClientRect = () => ({ height }) as DOMRect;
+  act(() => root.render(<List />));
+  list.scrollToIndex(99, { align: 'end' });
+  act(() => { el.dispatchEvent(new Event('scroll')); });
+  expect(el.scrollTop).toBe(1664);
+  act(() => { list.measureElement(row); });
+  expect(el.scrollTop).toBe(4844);
+  expect(list.range?.endIndex).toBe(99);
+  el.scrollTop = 200;
+  act(() => { el.dispatchEvent(new Event('scroll')); });
+  height += 500;
+  act(() => { list.measureElement(row); });
+  expect(el.scrollTop).toBe(200);
+  expect(list.range?.startIndex).toBe(10);
+  act(() => root.unmount());
+});
+
 it('preserves nested fences, indentation and unclosed blocks like cc-switch', () => {
   expect(splitFencedCode('  text\r\n~~~~md\r\n~~~\r\n~~~~\r\n~~~js\n x')).toEqual([
     { type: 'text', text: '  text' },

@@ -65,6 +65,19 @@ interface VirtualizerOptions {
   observeElementRect?: (instance: RectInstance, cb: (rect: { width: number; height: number }) => void) => () => void;
 }
 
+type Alignment = "start" | "center" | "end";
+function alignedOffset(
+  layout: { starts: number[]; sizes: number[] }, index: number, align: Alignment,
+  viewport: number, total: number,
+) {
+  const start = layout.starts[index];
+  const size = layout.sizes[index];
+  const max = Math.max(0, total - viewport);
+  if (align === "end" && index === layout.sizes.length - 1) return max;
+  const spare = viewport - size;
+  return Math.min(max, Math.max(0, start - (align === "end" ? spare : align === "center" ? spare / 2 : 0)));
+}
+
 export function useVirtualizer(options: VirtualizerOptions) {
   const optsRef = useRef(options);
   optsRef.current = options;
@@ -81,6 +94,10 @@ export function useVirtualizer(options: VirtualizerOptions) {
   const [, force] = useReducer((n: number) => n + 1, 0);
   const binding = useRef<{ el: HTMLElement; dispose: () => void } | null>(null);
   const observer = useRef<ResizeObserver | null>(null);
+  const jump = useRef<{
+    index: number; align: Alignment; rows: readonly unknown[]; el: HTMLElement;
+    offset: number; deadline: number; corrections: number;
+  } | null>(null);
 
   // The list or reader can mount after its first request resolves. Attach
   // once per actual scroll element, even with inline option functions.
@@ -91,6 +108,7 @@ export function useVirtualizer(options: VirtualizerOptions) {
     binding.current = null;
     if (!el) return;
     const onScroll = () => {
+      if (jump.current && Math.abs(el.scrollTop - jump.current.offset) > 1) jump.current = null;
       if (scrollOffsetRef.current === el.scrollTop) return;
       scrollOffsetRef.current = el.scrollTop;
       force();
@@ -104,6 +122,7 @@ export function useVirtualizer(options: VirtualizerOptions) {
       }
     });
     binding.current = { el, dispose: () => {
+      jump.current = null;
       el.removeEventListener("scroll", onScroll);
       stop();
     } };
@@ -132,8 +151,15 @@ export function useVirtualizer(options: VirtualizerOptions) {
   }
   layout.dirty = count;
   const totalSize = count ? starts[count - 1] + sizes[count - 1] + paddingEnd : paddingStart;
-  const scrollOffset = scrollOffsetRef.current;
   const viewport = viewportRef.current;
+  // Keep rendering the destination while its estimates are replaced. Otherwise
+  // the old offset mounts more rows above it and each one moves the target again.
+  const target = jump.current;
+  const correcting = target && target.rows === options.rows && target.index < count &&
+    target.corrections < 6 && performance.now() <= target.deadline;
+  const scrollOffset = correcting
+    ? alignedOffset(layout, target.index, target.align, viewport, totalSize)
+    : scrollOffsetRef.current;
   let startIdx = 0;
   let high = count - 1;
   while (startIdx < high) {
@@ -165,6 +191,22 @@ export function useVirtualizer(options: VirtualizerOptions) {
   itemsRef.current = items;
   const totalRef = useRef(totalSize);
   totalRef.current = totalSize;
+
+  // A distant jump initially uses estimates. When the destination mounts,
+  // measured Markdown and image heights can move it by several screens.
+  // Correct only on commits, never poll or override a subsequent user scroll.
+  useLayoutEffect(() => {
+    if (!target || jump.current !== target) return;
+    const { el } = target;
+    if (!correcting || Math.abs(el.scrollTop - target.offset) > 1) {
+      jump.current = null;
+      return;
+    }
+    if (Math.abs(scrollOffset - target.offset) <= 1) return;
+    el.scrollTo({ top: scrollOffset, behavior: "auto" });
+    target.offset = el.scrollTop;
+    target.corrections++;
+  });
 
   const controllerRef = useRef<{
     getVirtualItems: () => VirtualItem[];
@@ -215,16 +257,22 @@ export function useVirtualizer(options: VirtualizerOptions) {
       scrollToIndex: (index: number, opts?: { align?: "start" | "center" | "end" | "auto" }) => {
         const el = optsRef.current.getScrollElement();
         if (!el || index < 0 || index >= optsRef.current.count) return;
-        const align = opts?.align ?? "auto";
-        let top = layoutRef.current.starts[index];
+        jump.current = null;
+        let align = opts?.align ?? "auto";
+        const start = layoutRef.current.starts[index];
         const size = layoutRef.current.sizes[index];
-        if (align === "auto" && top >= el.scrollTop) {
-          if (top + size <= el.scrollTop + viewportRef.current) return;
-          top -= viewportRef.current - size;
+        if (align === "auto") {
+          if (start >= el.scrollTop && start + size <= el.scrollTop + viewportRef.current) return;
+          align = start >= el.scrollTop ? "end" : "start";
         }
-        if (align === "center") top = top - (viewportRef.current - size) / 2;
-        else if (align === "end") top = top - viewportRef.current + size;
-        el.scrollTo({ top: Math.max(0, top), behavior: "auto" });
+        const top = alignedOffset(layoutRef.current, index, align, viewportRef.current, totalRef.current);
+        el.scrollTo({ top, behavior: "auto" });
+        if (opts?.align && opts.align !== "auto") {
+          jump.current = {
+            index, align, el, rows: optsRef.current.rows, offset: el.scrollTop,
+            deadline: performance.now() + 750, corrections: 0,
+          };
+        }
       },
       get range() { return rangeRef.current; },
       get scrollOffset() { return scrollOffsetRef.current; },

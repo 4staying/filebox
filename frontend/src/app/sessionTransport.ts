@@ -150,6 +150,12 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
            req.type === 'get_session_image' || req.type === 'get_settings' || req.type === 'list_sessions')) {
         return perform(req, signal, false);
       }
+      if (req.type === 'read_session_transcript_page' && response.status === 409 && body?.error === 'agent_busy') {
+        throw new Error('Session browsing is busy on this Agent. Please retry shortly.');
+      }
+      if (req.type === 'read_session_transcript_page' && body?.error === 'request_timeout') {
+        throw new Error('The Agent did not return the next page in time. A slow read may still be running. Please retry shortly.');
+      }
       const detail = body && typeof body.message === 'string' && body.message
         ? body.message
         : body
@@ -180,7 +186,10 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
           providerId: params.providerId,
           sourcePath: params.sourcePath,
           cursor,
-          maxBytes: 1024 * 1024,
+          // A slow mount can outlast the idle uplink observed at request
+          // time. Bound the first burst even if foreground traffic starts
+          // during that read, then let the Agent size subsequent pages.
+          maxBytes: cursor === 0 ? 32 * 1024 : 1024 * 1024,
         },
         signal,
       );

@@ -75,7 +75,14 @@ export const SessionImage = memo(function SessionImage({
     enabled: near,
   });
 
-  // <FILEBOX_SPECIFIC_CODE> Deleted unused Tailwind sizeClass string (inline style is applied directly). // </FILEBOX_SPECIFIC_CODE>
+  // <FILEBOX_SPECIFIC_CODE>
+  // Restore upstream sizeClass limits, also bounding the button itself
+  // so the intrinsic screenshot width cannot enlarge a narrow chat row.
+  const thumb = variant === "thumb";
+  const size: CSSProperties = thumb
+    ? { height: 96, maxWidth: "min(240px, 100%)" }
+    : { maxHeight: 320, maxWidth: "100%" };
+  // </FILEBOX_SPECIFIC_CODE>
 
   if (error) {
     if (image.source.kind === "local_file") {
@@ -91,7 +98,7 @@ export const SessionImage = memo(function SessionImage({
       <span
         role="img"
         aria-label={`${alt} · ${rt("image.failed")}`}
-        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"display": 'inline-flex', "height": 96, "width": 128, "flexDirection": 'column', "alignItems": 'center', "justifyContent": 'center', "gap": 4, "borderRadius": "8px", "borderWidth": 1, "borderStyle": 'solid', "borderColor": c.border, "background": c.bgSubtle, "fontSize": 12, "color": c.textMuted}), ...((style))})}/* </FILEBOX_SPECIFIC_CODE> */
+        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"display": 'inline-flex', "height": 96, "width": 128, "maxWidth": "100%", "flexDirection": 'column', "alignItems": 'center', "justifyContent": 'center', "gap": 4, "borderRadius": "8px", "borderWidth": 1, "borderStyle": 'solid', "borderColor": c.border, "background": c.bgSubtle, "fontSize": 12, "color": c.textMuted}), ...((style))})}/* </FILEBOX_SPECIFIC_CODE> */
       >
         <ImageOff aria-hidden /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"height": 16, "width": 16})}/* </FILEBOX_SPECIFIC_CODE> */ />
         {rt("image.failed")}
@@ -106,7 +113,7 @@ export const SessionImage = memo(function SessionImage({
         role="img"
         aria-label={alt}
         aria-busy
-        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"display": 'inline-block', "borderRadius": "8px", "borderWidth": 1, "borderStyle": 'solid', "borderColor": c.border, "background": c.bgSubtle}), ...((variant === "thumb" ? {"height": 96, "width": 128} : {"height": 160, "width": '100%', "maxWidth": "420px"})), ...((style))})}/* </FILEBOX_SPECIFIC_CODE> */
+        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"display": 'inline-block', "borderRadius": "8px", "borderWidth": 1, "borderStyle": 'solid', "borderColor": c.border, "background": c.bgSubtle}), ...((thumb ? {"height": 96, "width": 128, "maxWidth": "100%"} : {"height": 160, "width": '100%', "maxWidth": "420px"})), ...((style))})}/* </FILEBOX_SPECIFIC_CODE> */
       />
     );
   }
@@ -117,14 +124,14 @@ export const SessionImage = memo(function SessionImage({
         type="button"
         aria-label={`${rt("image.open")}：${alt}`}
         onClick={() => setOpen(true)}
-        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"display": 'inline-flex', "flexShrink": 0, "overflow": 'hidden', "borderRadius": "8px", "borderWidth": 1, "borderStyle": 'solid', "borderColor": c.border, "background": c.bgSubtle}), ...((style))})}/* </FILEBOX_SPECIFIC_CODE> */
+        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"display": 'inline-flex', "flexShrink": 0, "maxWidth": "100%", "overflow": 'hidden', "borderRadius": "8px", "borderWidth": 1, "borderStyle": 'solid', "borderColor": c.border, "background": c.bgSubtle}), ...((style))})}/* </FILEBOX_SPECIFIC_CODE> */
       >
         <img
           src={url}
           alt={alt}
           loading="lazy"
           decoding="async"
-          /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"display": 'block', "width": 'auto', "objectFit": 'cover'}), ...({})})}/* </FILEBOX_SPECIFIC_CODE> */
+          /* <FILEBOX_SPECIFIC_CODE> */style={{ display: "block", width: "auto", objectFit: thumb ? "cover" : "contain", ...size }}/* </FILEBOX_SPECIFIC_CODE> */
         />
       </button>
       {open && (

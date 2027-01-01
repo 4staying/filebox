@@ -1,7 +1,7 @@
 // Source: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070), path: src/components/sessions/reader/rowStyles.tsx
 /* <FILEBOX_SPECIFIC_CODE> */import type { CSSProperties } from "react";/* </FILEBOX_SPECIFIC_CODE> */
 // <FILEBOX_SPECIFIC_CODE>
-import { c, font } from "../../../theme";
+import { c, font, radius } from "../../../theme";
 import { mergeStyles } from "../styleUtils";
 // </FILEBOX_SPECIFIC_CODE>
 import { memo, type ReactNode } from "react";
@@ -19,15 +19,17 @@ import { useReaderT } from "./i18n";
  * 阅读页各行共用的样式片段：统一行高 32、glyph 列宽 16、状态色语义（§6.6「统一的部分」）。
  */
 
-/** 可展开的一行：步骤、思考、折叠摘要 */
-export const ROW_BUTTON =
-  "group/row flex h-8 w-full min-w-0 items-center gap-2 rounded-control px-1.5 text-left text-caption transition-colors hover:bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
-
-/** 不可展开的一行（redacted 思考等） */
-export const ROW_STATIC =
-  "flex h-8 w-full min-w-0 items-center gap-2 px-1.5 text-caption";
-
 // <FILEBOX_SPECIFIC_CODE>
+// Inline equivalents of the upstream ROW_STATIC and ROW_BUTTON classes.
+// A shrinking title and a bounded row keep long tool arguments inside the reader.
+export const ROW_STATIC: CSSProperties = {
+  display: "flex", height: 32, width: "100%", minWidth: 0, alignItems: "center",
+  gap: 8, paddingInline: 6, fontSize: 12,
+};
+export const ROW_BUTTON: CSSProperties = {
+  ...ROW_STATIC, borderRadius: radius.sm, textAlign: "start", cursor: "pointer",
+};
+
 export const TONE_CLASS: Record<StatusTone, CSSProperties> = {
   success: { color: c.success },
   danger: { color: c.danger },

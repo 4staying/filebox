@@ -14,7 +14,7 @@ import { memo } from "react";
 import { useReaderContext } from "./context";
 import { useReaderT } from "./i18n";
 // <FILEBOX_SPECIFIC_CODE>
-import { GlyphCell, stripBold } from "./rowStyles";
+import { GlyphCell, ROW_BUTTON, ROW_STATIC, stripBold } from "./rowStyles";
 // </FILEBOX_SPECIFIC_CODE>
 import { BlockText } from "./SessionStepDetails";
 import { formatDuration, summarizeThinking } from "./toolSummary";
@@ -52,7 +52,7 @@ export const SessionThinkingRow = memo(function SessionThinkingRow({
 
   if (info.redacted || (!step.block.text && !step.block.full)) {
     return (
-      <div /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({})}/* </FILEBOX_SPECIFIC_CODE> */>
+      <div /* <FILEBOX_SPECIFIC_CODE> */style={ROW_STATIC}/* </FILEBOX_SPECIFIC_CODE> */>
         {glyph}
         <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"flexShrink": 0, "fontStyle": 'italic', "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */>{label}</span>
         <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "overflow": 'hidden', "textOverflow": 'ellipsis', "whiteSpace": 'nowrap', "color": c.textMuted})}/* </FILEBOX_SPECIFIC_CODE> */>
@@ -80,7 +80,7 @@ export const SessionThinkingRow = memo(function SessionThinkingRow({
         aria-expanded={expanded}
         aria-controls={expanded ? regionId : undefined}
         onClick={() => onToggle(step.id, expanded)}
-        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({})}/* </FILEBOX_SPECIFIC_CODE> */
+        /* <FILEBOX_SPECIFIC_CODE> */style={ROW_BUTTON}/* </FILEBOX_SPECIFIC_CODE> */
       >
         {glyph}
         <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"flexShrink": 0, "fontStyle": 'italic', "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */>{label}</span>

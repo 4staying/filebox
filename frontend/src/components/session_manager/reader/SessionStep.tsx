@@ -19,7 +19,8 @@ import type { AgentReaderStyle } from "./agentStyles";
 import { useReaderContext } from "./context";
 import { useReaderT } from "./i18n";
 // <FILEBOX_SPECIFIC_CODE>
-import { GlyphCell, StepMetaText, TONE_CLASS } from "./rowStyles";
+import { useCompactSessions } from "../compat/sessionLayout";
+import { GlyphCell, ROW_BUTTON, StepMetaText, TONE_CLASS } from "./rowStyles";
 // </FILEBOX_SPECIFIC_CODE>
 import { SessionEventRow } from "./SessionEventRow";
 import { SessionImage } from "./SessionImage";
@@ -98,6 +99,7 @@ const ToolRow = memo(function ToolRow({
 }: ToolRowProps) {
   const rt = useReaderT();
   const { style, projectDir, searchQuery } = useReaderContext();
+  /* <FILEBOX_SPECIFIC_CODE> */const compact = useCompactSessions();/* </FILEBOX_SPECIFIC_CODE> */
   const title = useMemo(
     () =>
       step.kind === "merged"
@@ -130,25 +132,25 @@ const ToolRow = memo(function ToolRow({
         }
         title={fullTitle}
         onClick={() => onToggle(step.id, expanded)}
-        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({})}/* </FILEBOX_SPECIFIC_CODE> */
+        /* <FILEBOX_SPECIFIC_CODE> */style={ROW_BUTTON}/* </FILEBOX_SPECIFIC_CODE> */
       >
         <GlyphCell glyph={meta.glyph} /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles((TONE_CLASS[meta.tone]))}/* </FILEBOX_SPECIFIC_CODE> */ />
         <TitleText title={title} style={style} query={searchQuery} />
         {detail && (
-          <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "maxWidth": "40%", "flexShrink": 1, "overflow": 'hidden', "textOverflow": 'ellipsis', "whiteSpace": 'nowrap', "color": c.textMuted})}/* </FILEBOX_SPECIFIC_CODE> */>
+          <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "display": compact ? "none" : "inline", "maxWidth": "40%", "flexShrink": 1, "overflow": 'hidden', "textOverflow": 'ellipsis', "whiteSpace": 'nowrap', "color": c.textMuted})}/* </FILEBOX_SPECIFIC_CODE> */>
             {detail}
           </span>
         )}
-        <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"marginInlineStart": 'auto', "display": 'flex', "flexShrink": 0, "alignItems": 'center', "gap": 6, "paddingInlineStart": 8})}/* </FILEBOX_SPECIFIC_CODE> */>
+        <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"marginInlineStart": 'auto', "display": 'flex', "maxWidth": "60%", "flexShrink": 0, "alignItems": 'center', "gap": 6, "paddingInlineStart": 8})}/* </FILEBOX_SPECIFIC_CODE> */>
           {failure && (
             <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"fontWeight": 500}), ...((TONE_CLASS[meta.tone]))})}/* </FILEBOX_SPECIFIC_CODE> */>
               {statusText}
             </span>
           )}
-          <StepMetaText meta={meta} />
+          <StepMetaText meta={meta} /* <FILEBOX_SPECIFIC_CODE> */style={{ minWidth: 0, flexShrink: 1, overflow: "hidden" }}/* </FILEBOX_SPECIFIC_CODE> */ />
           <ChevronRight
             aria-hidden
-            /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"height": 14, "width": 14, "color": c.textMuted}), ...((expanded ? {} : {}))})}/* </FILEBOX_SPECIFIC_CODE> */
+            /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"height": 14, "width": 14, "flexShrink": 0, "color": c.textMuted}), ...((expanded ? {transform: "rotate(90deg)"} : {}))})}/* </FILEBOX_SPECIFIC_CODE> */
           />
         </span>
       </button>

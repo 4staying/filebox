@@ -72,8 +72,9 @@ describe('createFileboxSessionTransport', () => {
 
     expect(spy).toHaveBeenCalledTimes(2);
     expect(chunks.map((c) => c.type)).toEqual(['header', 'messages', 'messages', 'done']);
-    const secondBody = JSON.parse(String((spy.mock.calls[1] as unknown as [string, RequestInit])[1].body));
-    expect(secondBody.cursor).toBe(1);
+    const requests = spy.mock.calls.map(([, init]) => JSON.parse(String(init.body)));
+    expect(requests[0]).toMatchObject({ cursor: 0, maxBytes: 32 * 1024 });
+    expect(requests[1]).toMatchObject({ cursor: 1, maxBytes: 1024 * 1024 });
   });
 
   it('exports Markdown locally in the browser without calling Hub fetch', async () => {
@@ -104,6 +105,19 @@ describe('createFileboxSessionTransport', () => {
 
 describe('Sessions network isolation', () => {
   afterEach(() => { vi.useRealTimers(); });
+
+  it.each([
+    [409, 'agent_busy', 'Session browsing is busy'],
+    [504, 'request_timeout', 'A slow read may still be running'],
+  ] as const)('leaves retry to the reader after %s', async (status, error, hint) => {
+    const spy = vi.fn(async () => jsonResponse({ error, message: 'backend detail' }, status));
+    vi.stubGlobal('fetch', spy);
+    const transport = createFileboxSessionTransport('a');
+    await expect(transport.streamMessages!(
+      { providerId: 'codex', sourcePath: 'a' }, vi.fn(),
+    )).rejects.toThrow(hint);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
 
   it('bounds inflight requests, reserves capacity for non-images and removes queued cancellations', async () => {
     const finish: Array<(r: Response) => void> = [];
