@@ -34,12 +34,22 @@ const SERVER_ALIVE_COUNT_MAX: u64 = 3;
 const SSH_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_INCLUDE_DEPTH: usize = 8;
+const MAX_CONFIG_FILES_VISITED: usize = 64;
+const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_STDERR_LINE_BYTES: usize = 4096;
 
 /// Running SSH reverse-tunnel supervisors owned by the Hub process.
 pub struct SshSupervisor {
     shutdown: watch::Sender<bool>,
     tasks: Vec<JoinHandle<()>>,
+}
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl SshSupervisor {
@@ -262,7 +272,7 @@ fn ssh_config_defines_host_in(
     depth: usize,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<bool, String> {
-    if depth > MAX_INCLUDE_DEPTH || !config_path.is_file() {
+    if depth > MAX_INCLUDE_DEPTH || visited.len() >= MAX_CONFIG_FILES_VISITED || !config_path.is_file() {
         return Ok(false);
     }
     let canonical = config_path
@@ -270,6 +280,21 @@ fn ssh_config_defines_host_in(
         .unwrap_or_else(|_| config_path.to_path_buf());
     if !visited.insert(canonical) {
         return Ok(false);
+    }
+    let file_len = std::fs::metadata(config_path)
+        .map_err(|error| {
+            format!(
+                "Failed to stat SSH config '{}': {error}",
+                config_path.display()
+            )
+        })?
+        .len();
+    if file_len > MAX_CONFIG_FILE_BYTES {
+        return Err(format!(
+            "SSH config '{}' exceeds {} bytes limit",
+            config_path.display(),
+            MAX_CONFIG_FILE_BYTES
+        ));
     }
 
     let content = std::fs::read_to_string(config_path).map_err(|error| {
@@ -460,12 +485,23 @@ fn expand_include_pattern(pattern: &str, ssh_dir: &Path, home: Option<&Path>) ->
     current.into_iter().filter(|p| p.is_file()).collect()
 }
 
+fn host_still_defined_in_ssh_config(alias: &str) -> Result<bool, String> {
+    let Some(home) = user_home_dir() else {
+        return Err("Cannot determine home directory to locate ~/.ssh/config".to_string());
+    };
+    let ssh_dir = home.join(".ssh");
+    let config_path = ssh_dir.join("config");
+    let mut visited = HashSet::new();
+    ssh_config_defines_host_in(&config_path, &ssh_dir, Some(&home), alias, 0, &mut visited)
+}
+
 async fn ssh_config_has_remote_forward(alias: &str) -> Result<bool, String> {
     let output = tokio::time::timeout(
         SSH_PROBE_TIMEOUT,
         Command::new("ssh")
             .args(["-G", "--", alias])
             .stdin(Stdio::null())
+            .kill_on_drop(true)
             .output(),
     )
     .await
@@ -486,9 +522,9 @@ async fn ssh_config_has_remote_forward(alias: &str) -> Result<bool, String> {
 
 fn has_remote_forward_in_ssh_g(output: &str) -> bool {
     output.lines().any(|line| {
-        line.trim_start()
-            .to_ascii_lowercase()
-            .starts_with("remoteforward ")
+        line.split_whitespace()
+            .next()
+            .is_some_and(|keyword| keyword.eq_ignore_ascii_case("remoteforward"))
     })
 }
 
@@ -589,6 +625,36 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
     &input[..end]
 }
 
+/// Read at most `max_bytes` of the next line, discarding any overflow bytes
+/// up to the newline so a misbehaving child cannot exhaust Hub memory.
+async fn read_bounded_line<R>(reader: &mut R, buf: &mut Vec<u8>, max_bytes: usize) -> std::io::Result<usize>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    buf.clear();
+    let mut total = 0usize;
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(total);
+        }
+        let (consumed, done) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (chunk.len(), false),
+        };
+        let room = max_bytes.saturating_sub(buf.len());
+        if room > 0 {
+            let take = consumed.min(room);
+            buf.extend_from_slice(&chunk[..take]);
+        }
+        reader.consume(consumed);
+        total = total.saturating_add(consumed);
+        if done {
+            return Ok(total);
+        }
+    }
+}
+
 async fn supervise_host(
     alias: String,
     listen_addr: SocketAddr,
@@ -600,6 +666,58 @@ async fn supervise_host(
     loop {
         if *shutdown_rx.borrow() {
             break;
+        }
+
+        // Re-verify the alias is still explicitly declared in ~/.ssh/config so
+        // removing a host stops further SSH attempts, and temporary unmounts or
+        // edits recover automatically without restarting the Hub. Run on the
+        // blocking pool with a timeout so a stalled NFS $HOME never blocks Hub.
+        let check_alias = alias.clone();
+        let defined_check = tokio::time::timeout(
+            SSH_PROBE_TIMEOUT,
+            tokio::task::spawn_blocking(move || host_still_defined_in_ssh_config(&check_alias)),
+        )
+        .await;
+        let defined = match defined_check {
+            Ok(Ok(result)) => result,
+            Ok(Err(join_error)) => Err(format!("SSH config check task failed: {join_error}")),
+            Err(_) => Err("Timed out reading ~/.ssh/config".to_string()),
+        };
+        match defined {
+            Ok(true) => {}
+            Ok(false) => {
+                let jitter = retry_jitter_secs(backoff_secs);
+                let delay = backoff_secs + jitter;
+                tracing::warn!(
+                    host = %alias,
+                    retry_in_secs = delay,
+                    base_secs = backoff_secs,
+                    jitter_secs = jitter,
+                    "SSH host alias is no longer defined in ~/.ssh/config; waiting before recheck"
+                );
+                if wait_for_retry(&mut shutdown_rx, delay).await {
+                    break;
+                }
+                backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
+                continue;
+            }
+            Err(error) => {
+                let jitter = retry_jitter_secs(backoff_secs);
+                let delay = backoff_secs + jitter;
+                tracing::warn!(
+                    host = %alias,
+                    %error,
+                    retry_in_secs = delay,
+                    base_secs = backoff_secs,
+                    jitter_secs = jitter,
+                    "Failed to read ~/.ssh/config for host; retrying"
+                );
+                if wait_for_retry(&mut shutdown_rx, delay).await {
+                    break;
+                }
+                backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
+                continue;
+            }
         }
 
         // Re-check effective RemoteForward inside this host's own loop so a
@@ -673,12 +791,11 @@ async fn supervise_host(
 
         let stderr_task = child.stderr.take().map(|stderr| {
             let log_alias = alias.clone();
-            tokio::spawn(async move {
+            AbortOnDrop(tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr);
-                let mut buf = Vec::new();
+                let mut buf = Vec::with_capacity(512);
                 loop {
-                    buf.clear();
-                    match reader.read_until(b'\n', &mut buf).await {
+                    match read_bounded_line(&mut reader, &mut buf, MAX_STDERR_LINE_BYTES).await {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {
                             let line = String::from_utf8_lossy(&buf);
@@ -693,7 +810,7 @@ async fn supervise_host(
                         }
                     }
                 }
-            })
+            }))
         });
 
         let exited_normally = tokio::select! {
@@ -727,8 +844,11 @@ async fn supervise_host(
             }
         };
 
-        if let Some(task) = stderr_task {
-            let _ = tokio::time::timeout(Duration::from_millis(200), task).await;
+        if let Some(mut task) = stderr_task {
+            let handle = &mut task.0;
+            let _ = tokio::time::timeout(Duration::from_millis(200), handle).await;
+            // AbortOnDrop guarantees the stderr reader never leaks if a child
+            // process inherited the pipe and keeps it open past exit/shutdown.
         }
 
         let Some(uptime) = exited_normally else {
@@ -885,6 +1005,49 @@ mod tests {
         assert!(has_remote_forward_in_ssh_g(
             "hostname example.com\nremoteforward [127.0.0.1]:18983 [127.0.0.1]:8983\n"
         ));
+        assert!(has_remote_forward_in_ssh_g(
+            "hostname example.com\nRemoteForward\t8983 localhost:8983\n"
+        ));
+    }
+
+    #[tokio::test]
+    async fn read_bounded_line_caps_memory_and_advances_to_newline() {
+        let input = b"abcdefghij\nnext\n";
+        let mut reader = BufReader::new(&input[..]);
+        let mut buf = Vec::new();
+
+        let n1 = read_bounded_line(&mut reader, &mut buf, 4).await.unwrap();
+        assert_eq!(n1, 11);
+        assert_eq!(&buf, b"abcd");
+
+        let n2 = read_bounded_line(&mut reader, &mut buf, 4).await.unwrap();
+        assert_eq!(n2, 5);
+        assert_eq!(&buf, b"next");
+
+        let n3 = read_bounded_line(&mut reader, &mut buf, 4).await.unwrap();
+        assert_eq!(n3, 0);
+    }
+
+    #[test]
+    fn oversized_ssh_config_is_rejected_without_reading_unbounded_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh_dir = dir.path().join(".ssh");
+        std::fs::create_dir_all(&ssh_dir).unwrap();
+        let config_path = ssh_dir.join("config");
+        let file = std::fs::File::create(&config_path).unwrap();
+        file.set_len(MAX_CONFIG_FILE_BYTES + 1).unwrap();
+
+        let mut visited = HashSet::new();
+        let err = ssh_config_defines_host_in(
+            &config_path,
+            &ssh_dir,
+            Some(dir.path()),
+            "cluster-a",
+            0,
+            &mut visited,
+        )
+        .unwrap_err();
+        assert!(err.contains("exceeds"));
     }
 
     #[test]
