@@ -23,6 +23,10 @@ pub struct HubConfig {
     pub listen_addr: SocketAddr,
     pub agent_token_hash: String,
     pub users: Vec<UserConfig>,
+    /// Optional Host aliases from ~/.ssh/config for Hub-initiated SSH reverse
+    /// tunnels. Direct outbound Agent connections stay active simultaneously.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_hosts: Vec<String>,
 }
 
 fn default_listen_addr() -> SocketAddr {
@@ -96,6 +100,7 @@ impl HubConfig {
                     username: "admin".to_string(),
                     password_hash: bcrypt::hash("dev-password", 10).unwrap(),
                 }],
+                ssh_hosts: Vec::new(),
             };
         }
 
@@ -114,6 +119,9 @@ impl HubConfig {
 
         eprintln!("[hub] config: {}", path.display());
         eprintln!("[hub] users: {}", config.users.iter().map(|u| u.username.as_str()).collect::<Vec<_>>().join(", "));
+        if !config.ssh_hosts.is_empty() {
+            eprintln!("[hub] ssh_hosts: {} (alongside direct connections)", config.ssh_hosts.join(", "));
+        }
 
         if config.users.is_empty() {
             eprintln!("[hub] WARNING: no users configured — nobody will be able to log in.");
@@ -157,14 +165,34 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
         prompt_nonempty_secret("Agent token")?
     };
 
+    let ssh_hosts = loop {
+        let value = prompt_line(
+            "SSH host alias(es) from ~/.ssh/config (optional, comma-separated)",
+            Some(""),
+        )?;
+        let hosts: Vec<String> = value
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect();
+        if hosts.is_empty() {
+            break Vec::new();
+        }
+        match crate::ssh_tunnel::validate_ssh_hosts(&hosts) {
+            Ok(validated) => break validated,
+            Err(error) => eprintln!("{error}"),
+        }
+    };
+
     eprintln!("Generating bcrypt hashes...");
-    let config = build_generated_config(
+    let mut config = build_generated_config(
         listen_addr,
         username.clone(),
         &password,
         &agent_token,
         BCRYPT_COST,
     )?;
+    config.ssh_hosts = ssh_hosts;
     let mut json = serde_json::to_string_pretty(&config)
         .map_err(|error| format!("failed to serialize hub config: {error}"))?;
     json.push('\n');
@@ -196,6 +224,7 @@ fn build_generated_config(
             username,
             password_hash,
         }],
+        ssh_hosts: Vec::new(),
     })
 }
 
@@ -319,5 +348,28 @@ mod tests {
         assert!(first
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'));
+    }
+
+    #[test]
+    fn hub_config_defaults_to_empty_ssh_hosts() {
+        let json = r#"{
+            "agent_token_hash": "$2b$12$abc",
+            "users": []
+        }"#;
+        let config: HubConfig = serde_json::from_str(json).unwrap();
+        assert!(config.ssh_hosts.is_empty());
+        let serialized = serde_json::to_string(&config).unwrap();
+        assert!(!serialized.contains("ssh_hosts"));
+    }
+
+    #[test]
+    fn hub_config_parses_optional_ssh_hosts() {
+        let json = r#"{
+            "agent_token_hash": "$2b$12$abc",
+            "users": [],
+            "ssh_hosts": ["cluster-a", "cluster-b"]
+        }"#;
+        let config: HubConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.ssh_hosts, vec!["cluster-a", "cluster-b"]);
     }
 }

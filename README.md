@@ -277,6 +277,45 @@ Most users never need this — see [`docs/`](docs/) for development details.
 | `listen_addr` | Address the hub listens on | `0.0.0.0:3000` |
 | `agent_token_hash` | Hash of the agent token (set during init) | required |
 | `users` | Login accounts | required |
+| `ssh_hosts` | Optional host alias names defined in `~/.ssh/config` for Hub-initiated SSH reverse tunnels (runs alongside direct outbound agents) | `[]` |
+
+#### SSH reverse-tunnel hosts (optional)
+
+When a remote machine has slow or blocked outbound connectivity to the hub
+while hub → remote SSH (port 22) is fast, list only the host alias name(s)
+that already exist in the hub user's `~/.ssh/config`. Direct outbound agents
+continue to connect normally at the same time — no mode switch is needed:
+
+```json
+{
+  "listen_addr": "127.0.0.1:8983",
+  "agent_token_hash": "...",
+  "users": [...],
+  "ssh_hosts": ["my-cluster"]
+}
+```
+
+- Every alias in `ssh_hosts` must match an explicit `Host` entry in
+  `~/.ssh/config` (or its `Include` files; catch-all `Host *` is rejected).
+  All SSH settings (hostname, user, port, key, `ProxyJump`, optional
+  `RemoteForward`) stay in `~/.ssh/config`.
+- Fault-isolated by design: each host runs in its own task. A missing
+  `~/.ssh/config`, invalid/missing alias, absent `ssh` binary, or
+  unreachable host only logs warnings and skips or retries that single host;
+  it never crashes the hub or impacts other SSH hosts or direct agents.
+- If the entry already configures `RemoteForward`, the hub reuses it;
+  otherwise the hub passes `-R 127.0.0.1:<port>:<local_target>`.
+- The hub runs `ssh` with `BatchMode=yes`, `ConnectTimeout=15`,
+  `ConnectionAttempts=1`, `ServerAliveInterval=15`,
+  `ServerAliveCountMax=3`, `TCPKeepAlive=no`, `Compression=no`,
+  `ForwardAgent=no`, `PermitLocalCommand=no`, `ControlMaster=no`,
+  `ControlPath=none`, `ControlPersist=no`, and `ExitOnForwardFailure=yes`,
+  with exponential backoff reconnect (1s–60s, reset after 30s stable
+  uptime). All existing WebSocket auth, streaming, and forwarding paths are
+  reused unchanged.
+- On the remote machine, point the agent at the forwarded loopback port (for
+  example `ws://127.0.0.1:8983`) with `FILEBOX_ALLOW_INSECURE_HUB=1` (the
+  network hop is already encrypted by SSH).
 
 ### Agent (`agent.toml`, created by `--init-config`)
 

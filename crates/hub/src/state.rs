@@ -588,6 +588,7 @@ mod tests {
                 username: "admin".to_string(),
                 password_hash: "fake-hash".to_string(),
             }],
+            ssh_hosts: vec![],
         };
         let state = AppState::new(&config, false);
         // Verify the inner state is accessible
@@ -608,6 +609,7 @@ mod tests {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
             agent_token_hash: "fake-hash".to_string(),
             users: vec![],
+            ssh_hosts: vec![],
         };
         let state = AppState::new(&config, false);
         let pending = state.inner.blocking_read().pending_responses.clone();
@@ -621,6 +623,7 @@ mod tests {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
             agent_token_hash: "fake-hash".to_string(),
             users: vec![],
+            ssh_hosts: vec![],
         };
         let state = AppState::new(&config, false);
         let (tx_a1, mut rx_a1) = mpsc::channel(1);
@@ -671,6 +674,7 @@ mod tests {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
             agent_token_hash: "fake-hash".to_string(),
             users: vec![],
+            ssh_hosts: vec![],
         };
         let state = AppState::new(&config, false);
         let (tx_old, mut rx_old) = mpsc::channel(1);
@@ -716,6 +720,7 @@ mod tests {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
             agent_token_hash: "fake-hash".to_string(),
             users: vec![],
+            ssh_hosts: vec![],
         };
         let state = AppState::new(&config, false);
         let (agent_tx, _agent_rx) = mpsc::channel(8);
@@ -780,6 +785,7 @@ mod tests {
             listen_addr: "127.0.0.1:0".parse().unwrap(),
             agent_token_hash: "fake-hash".to_string(),
             users: vec![],
+            ssh_hosts: vec![],
         };
         let state = AppState::new(&config, false);
         let first = state.lock_resource_update("a1").await;

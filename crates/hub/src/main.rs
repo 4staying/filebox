@@ -23,6 +23,7 @@ mod search_proxy;
 // <FILEBOX_SPECIFIC_CODE>
 mod session_proxy;
 // </FILEBOX_SPECIFIC_CODE>
+mod ssh_tunnel;
 mod state;
 mod temp_proxy;
 mod ws;
@@ -104,6 +105,7 @@ async fn main() {
     eprintln!("[hub] listening on {}", config.listen_addr);
     let config_path = config::resolve_config_path();
     let address = listener.local_addr().expect("bound Hub address");
+    let ssh_supervisor = ssh_tunnel::SshSupervisor::start(&config.ssh_hosts, address);
     let history_path = activity::database_path(
         config_path.is_file().then_some(config_path.as_path()),
         address,
@@ -119,6 +121,9 @@ async fn main() {
     tokio::select! {
         result = server => result.expect("server error"),
         _ = shutdown_signal() => {}
+    }
+    if let Some(supervisor) = ssh_supervisor {
+        supervisor.shutdown().await;
     }
     let _ = stop.send(());
     if tokio::time::timeout(std::time::Duration::from_secs(3), sampler).await.is_err() {

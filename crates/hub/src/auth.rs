@@ -343,6 +343,7 @@ mod tests {
                     password_hash: p.to_string(),
                 })
                 .collect(),
+            ssh_hosts: vec![],
         };
         SessionStore::from_config(&config)
     }
