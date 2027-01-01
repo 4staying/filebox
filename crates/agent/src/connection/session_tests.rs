@@ -1054,7 +1054,7 @@ async fn switchboard_ignores_disabled_web_forwarding_and_untrusted_saved_forward
     assert_eq!(persisted.forwards, saved);
     for action in [
         HubMessage::TunnelOpen { ticket: "web".into(), port, compression: false },
-        HubMessage::TunnelMuxOpen { ticket: "mux".into(), compression: false },
+        HubMessage::TunnelMuxOpen { ticket: "mux".into(), compression: false, mirror: None },
     ] {
         session.dispatch(action).unwrap();
         assert!(matches!(next_reply(&mut replies).await, AgentMessage::TunnelFailed { code, .. } if code == "disabled"));

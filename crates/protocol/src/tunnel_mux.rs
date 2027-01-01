@@ -325,6 +325,15 @@ pub fn decode_rst_code(payload: &[u8]) -> Result<u8, FrameError> {
     Ok(payload[0])
 }
 
+/// The peer can return consumed credit and grow its target window, but
+/// outstanding send credit must never exceed the negotiated mux maximum.
+pub fn grant_credit(window: &std::sync::atomic::AtomicUsize, increment: u32) -> bool {
+    use std::sync::atomic::Ordering;
+    increment != 0 && window.fetch_update(Ordering::AcqRel, Ordering::Acquire, |available| {
+        available.checked_add(increment as usize).filter(|&n| n <= MUX_MAX_WINDOW as usize)
+    }).is_ok()
+}
+
 #[inline]
 pub fn decode_window_increment(payload: &[u8]) -> Result<u32, FrameError> {
     if payload.len() != 4 {
@@ -338,6 +347,17 @@ pub fn decode_window_increment(payload: &[u8]) -> Result<u32, FrameError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flow_credit_rejects_overgrant_without_mutating_the_window() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let window = AtomicUsize::new(MUX_INITIAL_WINDOW as usize);
+        assert!(!grant_credit(&window, 0));
+        assert!(!grant_credit(&window, u32::MAX));
+        assert!(grant_credit(&window, MUX_MAX_WINDOW - MUX_INITIAL_WINDOW));
+        assert!(!grant_credit(&window, 1));
+        assert_eq!(window.load(Ordering::Relaxed), MUX_MAX_WINDOW as usize);
+    }
 
     #[test]
     fn mux_control_frames_roundtrip() {

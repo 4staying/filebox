@@ -197,6 +197,29 @@ fn maybe_compress_for_browser(
     Body::from_stream(stream)
 }
 
+fn streaming_mime(mime: &str) -> bool {
+    ["text/event-stream", "application/x-ndjson", "application/ndjson",
+        "application/json-seq", "application/stream+json"]
+        .iter().any(|kind| mime.eq_ignore_ascii_case(kind))
+}
+
+pub(super) fn streaming_request(headers: &HeaderMap) -> bool {
+    headers.get_all(header::ACCEPT).iter().filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(',')).any(|item| {
+            let mut parts = item.split(';');
+            streaming_mime(parts.next().unwrap_or_default().trim()) && !parts.any(|param| {
+                param.split_once('=').is_some_and(|(key, value)| {
+                    key.trim().eq_ignore_ascii_case("q") && value.trim().parse::<f32>() == Ok(0.0)
+                })
+            })
+        })
+}
+
+pub(super) fn streaming_response(headers: &HeaderMap) -> bool {
+    headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+        .is_some_and(|v| streaming_mime(v.split(';').next().unwrap_or_default().trim()))
+}
+
 pub(super) fn document(method: &Method, headers: &HeaderMap) -> bool {
     if *method == Method::HEAD { return false; }
     if let Some(dest) = headers.get("sec-fetch-dest") { return matches!(dest.as_bytes(), b"document" | b"iframe" | b"frame"); }
@@ -207,7 +230,7 @@ pub(super) fn document(method: &Method, headers: &HeaderMap) -> bool {
 pub(super) fn transform(body: Body, headers: &mut HeaderMap, method: &Method, status: StatusCode, request: &HeaderMap, (prefix, host, port, signer): (String, String, u16, Option<super::manifest::Signer>)) -> Body {
     if *method == Method::HEAD || status.is_informational() || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED | StatusCode::PARTIAL_CONTENT) { return body; }
     let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    if mime == "text/event-stream" {
+    if streaming_mime(&mime) {
         // A reverse proxy can otherwise hold the first events until its
         // buffer fills, longer than the client's connection watchdog.
         headers.insert("x-accel-buffering", HeaderValue::from_static("no"));

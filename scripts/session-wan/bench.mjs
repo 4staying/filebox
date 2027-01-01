@@ -12,15 +12,21 @@ const { chromium } = createRequire(resolve('frontend/package.json'))('@playwrigh
 
 const profiles = {
   jitter: [20, 50, 10, 0],
+  slow: [10, 1400, 0, 0],
   lossy: [12, 80, 15, 0.5],
   narrow: [4, 100, 20, 0],
   severe: [8, 150, 35, 1.5],
+  observed: [8, 2036, 397, 19.82],
+  third: [8, 2000, 240, 33],
+  extreme: [8, 10000, 300, 18.35],
+  extreme33: [8, 10000, 300, 33],
 };
 const [build = 'target/wan-dist/release', profile = 'jitter', mode = 'off', seed = '301',
   seconds = '30', load = 'mixed'] = process.argv.slice(2);
 assert(Number.isInteger(Number(seconds)) && Number(seconds) > 0);
 assert(Object.hasOwn(profiles, profile) && ['off', 'idle', 'read', 'heavy'].includes(mode));
-assert(['mixed', 'preview', 'file', 'forward', 'sessions'].includes(load));
+const streamTest = ['stream', 'stream-alone', 'failover', 'recovery', 'soak', 'implicit', 'control-stall', 'stream-mixed'].includes(load);
+assert(streamTest ? mode === 'off' : ['mixed', 'preview', 'file', 'forward', 'sessions'].includes(load));
 assert(Number.isSafeInteger(Number(seed)) && Number(seed) >= 0);
 assert(load !== 'sessions' || ['read', 'heavy'].includes(mode));
 const headStart = process.env.WAN_SESSIONS_FIRST === '1';
@@ -107,10 +113,12 @@ async function run() {
   const address = ip + ':' + port;
   const origin = 'http://' + address;
   const hub = start(build + '/hub', {
+    ...(process.env.WAN_TRACE ? { RUST_LOG: 'info,hub::ws=debug,hub::fwd=debug' } : {}),
     FILEBOX_DEV_MODE: '1', FILEBOX_LISTEN_ADDR: address, FILEBOX_CONFIG_PATH: resolve(cwd, 'unused.json'),
     FILEBOX_FRONTEND_DIR: resolve('frontend/dist'),
   });
-  hub.stdout.resume();
+  if (process.env.WAN_TRACE) hub.stdout.pipe(process.stderr);
+  else hub.stdout.resume();
   await waitFor(() => log.includes('[hub] listening on ' + address), 'Hub');
   execFileSync('curl', ['--noproxy', '*', '-fsS', origin + '/api/health']);
   browser = await chromium.launch({ channel: 'chrome' });
@@ -118,6 +126,7 @@ async function run() {
   await page.goto(origin);
   await page.locator('#fb-username').fill('admin');
   await page.locator('#fb-password').fill('dev-password');
+  if (load === 'soak') await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Continue' }).click();
   await waitFor(async () => (await page.context().cookies()).find(c => c.name.startsWith('filebox_csrf_')), 'login');
   const cookies = await page.context().cookies();
@@ -133,6 +142,11 @@ async function run() {
     else counters = line.split(' ').map(Number);
   });
   await waitFor(() => bridgePort, 'bridge');
+  if (streamTest) {
+    const { testForward } = await import('./forward.mjs');
+    return testForward({ cwd, ip, root, build, params, seed, load, seconds: Number(seconds), start, local, trusted,
+      listen, bridgePort, origin, headers, data, counters: () => counters });
+  }
   const agent = start(build + '/agent', {
     FILEBOX_AGENT_HUB: 'ws://' + ip + ':' + bridgePort, FILEBOX_ALLOW_INSECURE_HUB: '1',
     FILEBOX_AGENT_NAME: 'wan-benchmark', FILEBOX_AGENT_TOKEN: 'dev-token',

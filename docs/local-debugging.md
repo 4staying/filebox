@@ -21,18 +21,118 @@ silence deadline remain monitored during that pause. TCP_NODELAY avoids addition
 small-message batching delays. These changes require updating the **Agent**;
 updating only the Hub/frontend does not activate them.
 
-This does not remove TCP head-of-line blocking: bytes already sent on the same
-connection still wait for retransmission. A blocked write retains the existing
-10-second timeout, and inbound silence is measured from the last actual
-received frame (45 seconds), independent of outgoing heartbeats. Do not shorten
-these timeouts to react to a few lost packets; repeated reconnects discard
-in-flight work and can make intermittent loss worse.
+The handshake sets the initial profile. With resumable forwarding, control Pong
+round trips update the control profile. Data lanes use their own cumulative ACK
+delay, including queueing and retransmissions. A slower sample increases the
+budget immediately. Eight faster samples lower it by one level. On ordinary links the
+Agent still bounds a control write at 10 seconds and inbound silence at 45
+seconds. The first connect attempt has a 10 second budget. After a timeout the
+Agent allows 90 seconds for DNS, TCP, TLS and WebSocket upgrade. A failed
+handshake does not count as stable uptime. Outgoing heartbeats never reset the
+receive watchdog. The following budgets are in seconds.
 
-Run the transport regressions with:
+| Handshake round trip | Control write | Agent / Hub silent | Data open | Data write | Data silent | Max data chunk |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Under 1 s | 10 | 45 / 90 | 30 | 25 | 45 | 64 KiB |
+| 1 to under 6 s | 45 | 120 / 135 | 75 | 60 | 120 | 16 KiB |
+| 6 s or more | 90 | 210 / 225 | 150 | 120 | 210 | 8 KiB |
+
+### Web forwarding on high-latency links
+
+Upgrade **both Hub and Agent**. Existing configuration files, loopback-only
+dialing and trusted ports stay in place. The v2 capability is optional. An old
+peer uses the existing single-socket mux or the legacy tunnel. Upgraded peers
+reserve two independent WebSockets for streams even if the network is fast at
+registration. Ordinary traffic has two sockets under the default four-socket
+budget. A cap of two reserves one per group, and a cap of one shares a single
+lane. All v2 lanes can repair a broken socket.
+
+With separate v2 groups, the Hub permits at most 240 ordinary streams within
+the existing 256-stream limit for each Agent. Explicit and learned streaming
+requests can use the remaining 16 slots as well as any unused shared slots.
+A request that first reveals SSE in its response still counts as ordinary.
+Waiting for either quota shares one 30-second deadline. Admission only
+reserves Hub capacity. The local service or the Agent can still be busy.
+
+The pool retains live streams during a complete data outage. New requests
+prefer an attached path and can open a spare within the physical socket cap.
+If every path is being repaired and there is no spare, they wait within the
+connection deadline. Browser cancellation drops the request. Only the bounded
+shared v2 handshake may finish in the background. Before a new Open, the Hub
+rechecks the forwarding generation, port and trust, including pending removals.
+This protects queued work. An application may already have processed bytes
+sent before an outage. Never assume cancellation rolls back a committed POST.
+
+WebSocket upgrades and requests explicitly accepting SSE, NDJSON, JSON
+sequences or streaming JSON use the stream group. When only the response
+reveals streaming, the committed request stays on its original lane. A new
+download waits for a spare when capacity permits. The Hub remembers up to
+128 hashed method/path hints per forwarding generation for ten minutes,
+without retaining query parameters or bodies. The next matching request can
+start on the stream group. A non-streaming response removes the hint.
+At capacity, requests may still share a lane.
+
+#### Recovery and limits
+
+* Every new or replacement socket uses a fresh single-use ticket scoped to the
+  authenticated agent and forwarding generation. The first ready path starts
+  immediately. Each copy pulls from the same bounded log of compressed mux
+  frames. Sequence numbers cover OPEN, DATA, WINDOW_UPDATE, FIN and RST.
+  A cumulative ACK means accepted into the receiving mux queue. Both endpoints
+  discard duplicates by sequence number, including late copies after repair.
+  Only the transport retries bytes. It never redials an established application
+  connection or reissues a committed POST to restore a stream.
+* The log holds at most 4096 frames or 4 MiB per direction per logical lane.
+  Full logs apply backpressure. The mux retains byte credit and a frame limit
+  per stream. The bounded control queue fails the lane on overflow, avoiding
+  silent loss of credit or reset frames. A socket write stall or missing
+  heartbeat triggers a replacement with backoff. Rapid disconnects after
+  an upgrade also back off. A failed replacement leaves a live path in place.
+  Excess flow credit resets the offending stream. Around 300 seconds without
+  receive or outstanding ACK progress ends the logical lane. In-flight data
+  lives only in process memory.
+* When the control socket fails, the Hub marks the agent offline and declines
+  new work. Only resumable forwarding can survive for a further 180 seconds
+  after loss is detected. Rebinding requires authenticated registration by
+  the same process, unchanged forward revision and trusted list, no pending
+  forward change and a valid epoch. Each new application dial still checks
+  Agent-local policy. A new instance or expired lease discards old lanes.
+  Logout, expiry and forward removal cancel the corresponding browser scope
+  immediately. Control reconnection creates a new registration for all
+  non-forwarding work. Sessions and file requests retain normal cancellation.
+* Both sockets may share an underlying route. A full outage past the budgets,
+  application timeout or process restart can still end an established stream.
+  Use application-level reconnect and replay cursors when needed. SSE services
+  can send event IDs and honor `Last-Event-ID`. For a reverse proxy check
+  upgrades on `/ws/agent`, `/ws/agent-data` and `/_fwd/`, disable buffering
+  for streaming and allow for the longest recovery interval.
+* Enable `RUST_LOG=info,hub::ws=debug,hub::fwd=debug` on the Hub and
+  `RUST_LOG=info,agent::connection=debug,agent::tunnel_mux=debug` on the Agent.
+  Look for `Forward lease installed`, `resumed=true` and `Forward path repair`.
+  `Forward paths unavailable` records the first repair attempt with no path.
+  `Forward path available again` reports elapsed repair time in milliseconds
+  until the first successful handshake. Check both slot IDs for full redundancy.
+  `Forward ACK progress deadline expired` indicates that the replay log could
+  no longer advance. A successful handshake alone cannot prove delivery.
+  Check the actual application stream and local connection count in addition
+  to registration state.
+
+For offline forwarding checks on a workstation, run
+`python3 scripts/session-wan/memory.py` from the repository root. It uses a
+reviewed list of in-memory tests with no loopback listeners or external
+connections. See [simulation coverage and limits](../scripts/session-wan/README.md).
+
+### Additional transport checks for an isolated lab
+
+The following broader test filters include real sockets. Loopback connections
+can trigger system network filters, even when all endpoints are local.
 
 ```bash
 cargo test -p filebox-agent connection::
 cargo test -p filebox-hub temp_proxy::
+cargo test -p filebox-protocol --features tunnel-transport tunnel_pair::
+cargo test -p filebox-agent tunnel_mux::
+cargo test -p filebox-hub fwd::
 ```
 
 They cover repeated backpressure pauses, data integrity, directory/heartbeat

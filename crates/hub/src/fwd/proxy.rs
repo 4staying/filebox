@@ -144,9 +144,10 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
         (agent, port, rest)
     };
 
-    // Single shared read lock for session authentication + forward lookup.
+    // Enroll the cancellation scope before releasing this lock. Logout
+    // or port removal cannot fall between authorization and enrollment.
+    let inner = state.inner.read().await;
     let (cookie_session, session, forward_lookup) = {
-        let inner = state.inner.read().await;
         let cookie_session = sid.as_deref().and_then(|s| inner.sessions.get_session(s).cloned());
         let session = cookie_session.clone().or_else(|| {
             super::manifest::Signer::authenticate(&inner.sessions, request.method(), request.headers(), request.uri(), super::manifest::now())
@@ -155,8 +156,8 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
             parsed_port.map(|port| {
                 inner.agents.get(parsed_agent)
                     .filter(|a| a.status != crate::agent_registry::AgentStatus::Offline && a.capabilities.port_forward)
-                    .and_then(|a| a.pending_forwards.as_ref().map(|(_, forwards)| forwards).unwrap_or(&a.forwards).iter().find(|f| f.port == port))
-                    .map(|f| (f.keep_prefix, f.trusted))
+                    .and_then(|a| a.pending_forwards.as_ref().map(|(_, forwards)| forwards).unwrap_or(&a.forwards).iter().find(|f| f.port == port)
+                        .map(|f| (f.keep_prefix, f.trusted, a.forward_generation)))
             })
         } else {
             None
@@ -193,7 +194,7 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
         return Redirect::permanent(&format!("{path}/{query}")).into_response();
     }
     let prefix = format!("/_fwd/{agent}/{port}");
-    let Some((keep_prefix, trusted)) = forward_lookup.flatten() else { return failure(StatusCode::NOT_FOUND, document); };
+    let Some((keep_prefix, trusted, generation)) = forward_lookup.flatten() else { return failure(StatusCode::NOT_FOUND, document); };
     if !trusted { return failure(StatusCode::FORBIDDEN, document); }
     if !keep_prefix && document && !websocket && request.method() == Method::GET
         && rest.is_some_and(|path| path.starts_with("__filebox_spa/"))
@@ -202,6 +203,7 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
     }
     let meter = state.activity.meter(&session.principal_id, agent);
     let scope = state.tunnels.scope(state.clone(), session.principal_id.clone(), session.expires_at, agent.into(), port);
+    drop(inner);
     let base = own.join(request.uri().path_and_query().unwrap().as_str()).unwrap();
     let signer = super::manifest::Signer::new(base, prefix.clone(), session);
     if rest == Some(super::manifest::ENDPOINT) {
@@ -240,7 +242,17 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
     let forwarding: Vec<_> = headers.keys().filter(|n| n.as_str() == "forwarded" || n.as_str().starts_with("x-forwarded-") || matches!(n.as_str(), "x-real-ip" | "x-original-url" | "x-original-uri" | "x-rewrite-url" | "x-client-ip" | "true-client-ip") || n.as_str().starts_with("x-filebox-")).cloned().collect();
     for name in forwarding { headers.remove(name); }
     if let Ok(value) = HeaderValue::from_str(&prefix) { headers.insert("x-forwarded-prefix", value); }
-    if document { headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("identity")); }
+    let route: [u8; 32] = Sha256::new().chain_update(request.method().as_str())
+        .chain_update([0]).chain_update(request.uri().path()).finalize().into();
+    let hint = (port, route);
+    let owner = (agent.to_string(), generation);
+    let explicit = websocket || super::body::streaming_request(&headers);
+    let learned = !explicit && state.tunnels.streaming.lock().unwrap().get(&owner)
+        .and_then(|routes| routes.get(&hint)).is_some_and(|seen| seen.elapsed().as_secs() < 600);
+    let streaming = explicit || learned;
+    if document || (streaming && !websocket) {
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+    }
     let replayable = !websocket
         && matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS)
         && request.body().size_hint().exact() == Some(0);
@@ -250,8 +262,9 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
     let body = meter.clone().web_request(std::mem::replace(request.body_mut(), Body::empty()));
 
     let mut connection = tokio::select! {
+        biased;
         _ = scope.cancel.cancelled() => return StatusCode::UNAUTHORIZED.into_response(),
-        result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, super::pool::connect(&state, agent, port, !websocket)) => match result {
+        result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, super::pool::connect(&state, agent, generation, port, !websocket, streaming)) => match result {
             Ok(Ok(connection)) => connection, Ok(Err(status)) => return failure(status, document), Err(_) => return failure(StatusCode::GATEWAY_TIMEOUT, document),
         }
     };
@@ -261,6 +274,7 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
     };
     *upstream_req.headers_mut() = headers;
     let mut upstream = match tokio::select! {
+        biased;
         _ = scope.cancel.cancelled() => return StatusCode::UNAUTHORIZED.into_response(),
         result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, connection.sender.send_request(upstream_req)) => result,
     } {
@@ -279,8 +293,9 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
             }
             drop(connection);
             connection = tokio::select! {
+                biased;
                 _ = scope.cancel.cancelled() => return StatusCode::UNAUTHORIZED.into_response(),
-                result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, super::pool::connect(&state, agent, port, false)) => match result {
+                result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, super::pool::connect(&state, agent, generation, port, false, streaming)) => match result {
                     Ok(Ok(connection)) => connection, Ok(Err(status)) => return failure(status, document), Err(_) => return failure(StatusCode::GATEWAY_TIMEOUT, document),
                 }
             };
@@ -290,6 +305,7 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
             };
             *retry_req.headers_mut() = retry_headers.unwrap();
             match tokio::select! {
+                biased;
                 _ = scope.cancel.cancelled() => return StatusCode::UNAUTHORIZED.into_response(),
                 result = tokio::time::timeout(FIRST_BYTE_TIMEOUT, connection.sender.send_request(retry_req)) => result,
             } {
@@ -308,7 +324,28 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
     let mut headers = rewrite::response_headers(upstream.headers(), websocket, &prefix, &host, port, request_is_https(&request));
     if super::manifest::clean(request.uri()).1.is_some() { headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store")); }
     let status = upstream.status();
-    let reusable = !websocket && !status.is_client_error() && !status.is_server_error();
+    let stream_response = super::body::streaming_response(&headers);
+    if !explicit && (stream_response || learned) {
+        let inner = state.inner.read().await;
+        if inner.agents.get(agent).is_some_and(|a| a.forward_generation == generation) {
+            let mut hints = state.tunnels.streaming.lock().unwrap();
+            let routes = hints.entry(owner).or_default();
+            if stream_response {
+                if routes.len() >= 128 && !routes.contains_key(&hint) {
+                    if let Some(old) = routes.iter().min_by_key(|(_, seen)| **seen).map(|(k, _)| *k) {
+                        routes.remove(&old);
+                    }
+                }
+                routes.insert(hint, std::time::Instant::now());
+            } else {
+                routes.remove(&hint);
+            }
+        }
+    }
+    let reusable = !streaming && !stream_response && !status.is_client_error() && !status.is_server_error();
+    let protection = if stream_response && !streaming {
+        connection.affinity.as_ref().and_then(super::mux::Affinity::protect)
+    } else { None };
     if status == StatusCode::SWITCHING_PROTOCOLS {
         let Some(browser) = browser_upgrade else { return StatusCode::BAD_GATEWAY.into_response(); };
         let service = hyper::upgrade::on(&mut upstream);
@@ -335,6 +372,7 @@ pub async fn proxy(State(state): State<AppState>, mut request: Request) -> Respo
     let body = {
         let body_stream: std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>> + Send>> = Box::pin(async_stream::try_stream! {
             let scope = scope;
+            let _protection = protection;
             let mut connection = Some(connection);
             loop {
                 let item = tokio::select! {

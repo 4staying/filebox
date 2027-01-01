@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+tunnel-transport = ["dep:tokio", "dep:futures-util"]
+
 [dependencies]
+tokio = { workspace = true, optional = true }
+futures-util = { workspace = true, features = ["sink"], optional = true }
 thiserror = "2"
 zstd = "0.13"
 serde = { workspace = true }

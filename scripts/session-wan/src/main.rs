@@ -185,18 +185,27 @@ fn main() {
     let mut a = Host::new(Ipv4Address::new(10, 2, 0, 1));
     let mut b = Host::new(ip);
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    listener.set_nonblocking(true).unwrap();
     println!("{}", listener.local_addr().unwrap().port());
+    // A slow host-side connect must not stop the virtual clocks or freeze
+    // unrelated established sockets during repair. Bound pending handoffs.
+    let (pending, accepted) = std::sync::mpsc::sync_channel(16);
+    std::thread::spawn(move || {
+        for incoming in listener.incoming() {
+            let Ok(stream) = incoming else { break; };
+            let address = (std::net::Ipv4Addr::LOCALHOST, hub).into();
+            if let Ok(dst) = TcpStream::connect_timeout(&address, Duration::from_secs(30)) {
+                if pending.send((stream, dst)).is_err() { break; }
+            }
+        }
+    });
     let clock = Clock::now();
     let mut port = 1000;
     let mut report = 0;
     loop {
-        if let Ok((stream, _)) = listener.accept() {
-            if let Ok(dst) = TcpStream::connect(("127.0.0.1", hub)) {
-                port += 1;
-                a.add(stream, port, Some(ip), window);
-                b.add(dst, port, None, window);
-            }
+        if let Ok((stream, dst)) = accepted.try_recv() {
+            port += 1;
+            a.add(stream, port, Some(ip), window);
+            b.add(dst, port, None, window);
         }
         let now = clock.elapsed().as_micros() as i64;
         up.deliver(now, &mut b.nic);

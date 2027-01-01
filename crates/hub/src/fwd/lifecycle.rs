@@ -37,6 +37,9 @@ impl TunnelStore {
         if let Some((_, _, watcher)) = self.session_watchers.lock().unwrap().remove(principal) { watcher.cancel(); }
     }
     pub fn cancel_forward(&self, agent: &str, port: u16) {
+        for ((id, _), routes) in self.streaming.lock().unwrap().iter_mut() {
+            if id == agent { routes.retain(|(p, _), _| *p != port); }
+        }
         for entry in self.active.lock().unwrap().values().filter(|entry| entry.agent == agent && entry.port == port) { entry.cancel(); }
         self.idle.lock().unwrap().remove(&(agent.into(), port));
     }

@@ -4,7 +4,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt, DuplexStream}, sync::{oneshot, Semaphore, OwnedSemaphorePermit}};
 use tokio_util::sync::CancellationToken;
 use crate::{state::AppState, agent_registry::AgentStatus};
-use filebox_protocol::{message::HubMessage, tunnel::{self, Frame}, tunnel_mux};
+use filebox_protocol::{message::HubMessage, tunnel::{self, Frame}};
 
 mod rewrite;
 mod body;
@@ -26,7 +26,24 @@ pub fn router() -> Router<AppState> {
         .layer(axum::extract::DefaultBodyLimit::disable())
 }
 
-struct Generation { cancel: CancellationToken, limit: Arc<Semaphore> }
+const STREAM_LIMIT: usize = 256;
+const STREAM_RESERVE: usize = 16;
+
+struct Generation {
+    cancel: CancellationToken,
+    limit: Arc<Semaphore>,
+    ordinary: Arc<Semaphore>,
+}
+
+impl Default for Generation {
+    fn default() -> Self {
+        Self {
+            cancel: CancellationToken::new(),
+            limit: Arc::new(Semaphore::new(STREAM_LIMIT)),
+            ordinary: Arc::new(Semaphore::new(STREAM_LIMIT - STREAM_RESERVE)),
+        }
+    }
+}
 struct Ticket {
     agent: String, generation: u64, expires: Instant, port: u16,
     tx: oneshot::Sender<Result<WebSocket, StatusCode>>,
@@ -36,15 +53,18 @@ pub struct TunnelStore {
     tickets: Mutex<HashMap<String, Ticket>>,
     mux_tickets: Mutex<HashMap<String, mux::MuxTicket>>,
     generations: Mutex<HashMap<(String, u64), Generation>>,
-    mux_pools: Mutex<HashMap<(String, u64), Arc<mux::MuxPool>>>,
+    mux_pools: Mutex<HashMap<(String, u64, mux::Group), Arc<mux::MuxPool>>>,
     idle: Mutex<HashMap<(String, u16), Vec<pool::Idle>>>,
+    // Bounded route hints; never retain request paths, queries or bodies.
+    streaming: Mutex<HashMap<(String, u64), HashMap<(u16, [u8; 32]), Instant>>>,
     active: Mutex<HashMap<String, lifecycle::Active>>,
     session_watchers: Mutex<HashMap<String, (u64, u64, CancellationToken)>>,
 }
 impl TunnelStore {
     pub fn disconnect(&self, agent: &str, generation: u64) {
         if let Some(entry) = self.generations.lock().unwrap().remove(&(agent.into(), generation)) { entry.cancel.cancel(); }
-        self.mux_pools.lock().unwrap().remove(&(agent.into(), generation));
+        self.streaming.lock().unwrap().remove(&(agent.into(), generation));
+        self.mux_pools.lock().unwrap().retain(|(id, gen, _), _| id != agent || *gen != generation);
         self.tickets.lock().unwrap().retain(|_, t| t.agent != agent || t.generation != generation);
         self.mux_tickets.lock().unwrap().retain(|_, t| t.agent != agent || t.generation != generation);
         self.idle.lock().unwrap().retain(|(id, _), _| id != agent);
@@ -62,7 +82,7 @@ impl TunnelStore {
         let mut mux_tickets = self.mux_tickets.lock().unwrap();
         if mux_tickets.get(ticket).is_some_and(|t| t.agent == agent && t.generation == generation) {
             if let Some(ticket) = mux_tickets.remove(ticket) {
-                let _ = ticket.tx.send(Err(StatusCode::BAD_GATEWAY));
+                let _ = ticket.tx.send(Err(if code == "lane_gone" { StatusCode::GONE } else { StatusCode::BAD_GATEWAY }));
             }
         }
         None
@@ -77,23 +97,21 @@ impl TunnelStore {
         if !tickets.get(ticket).is_some_and(|t| t.agent == agent && t.generation == generation && t.expires > Instant::now()) { return None; }
         tickets.remove(ticket)
     }
-    pub(super) fn mux_pool(&self, agent: &str, generation: u64) -> Arc<mux::MuxPool> {
+    fn mux_pool(&self, agent: &str, generation: u64, group: mux::Group) -> Arc<mux::MuxPool> {
         self.mux_pools
             .lock()
             .unwrap()
-            .entry((agent.into(), generation))
+            .entry((agent.into(), generation, group))
             .or_default()
             .clone()
     }
-    pub(super) fn generation_and_mux_pool(&self, agent: &str, generation: u64) -> (CancellationToken, Arc<mux::MuxPool>) {
+    fn generation_and_mux_pool(&self, agent: &str, generation: u64, group: mux::Group) -> (CancellationToken, Arc<mux::MuxPool>) {
         let cancel = {
             let mut generations = self.generations.lock().unwrap();
-            let entry = generations.entry((agent.into(), generation)).or_insert_with(|| Generation {
-                cancel: CancellationToken::new(), limit: Arc::new(Semaphore::new(256)),
-            });
+            let entry = generations.entry((agent.into(), generation)).or_default();
             entry.cancel.clone()
         };
-        let pool = self.mux_pool(agent, generation);
+        let pool = self.mux_pool(agent, generation, group);
         (cancel, pool)
     }
 }
@@ -112,11 +130,11 @@ pub async fn data_socket(State(state): State<AppState>, headers: HeaderMap, ws: 
         if ticket.starts_with(filebox_protocol::session_manager::TICKET_PREFIX) {
             return connection.session_pool.upgrade(ticket, ws);
         }
-        connection.connection_id
+        connection.forward_generation
     };
     if let Some(pending) = state.tunnels.take_mux(ticket, agent, connection_id) {
-        return ws.max_message_size(tunnel_mux::MUX_MAX_WS_MESSAGE)
-            .max_frame_size(tunnel_mux::MUX_MAX_WS_MESSAGE)
+        return ws.max_message_size(filebox_protocol::tunnel_resume::MAX_MESSAGE)
+            .max_frame_size(filebox_protocol::tunnel_resume::MAX_MESSAGE)
             .write_buffer_size(512 * 1024)
             .on_upgrade(move |socket| async move { let _ = pending.tx.send(Ok(socket)); });
     }
@@ -135,49 +153,68 @@ struct Opened {
     pub received_any_data: Arc<AtomicBool>,
 }
 
-async fn open(state: &AppState, agent: &str, port: u16) -> Result<Opened, StatusCode> {
-    let (generation, use_mux, generation_cancel, cancel, limit) = {
-        let inner = state.inner.read().await;
-        let connection = inner.agents.get(agent).ok_or(StatusCode::NOT_FOUND)?;
-        if !connection.capabilities.port_forward || !connection.forwards.iter().any(|f| f.port == port) { return Err(StatusCode::NOT_FOUND); }
-        if connection.forwards.iter().any(|f| f.port == port && !f.trusted) { return Err(StatusCode::FORBIDDEN); }
-        if connection.status == AgentStatus::Offline { return Err(StatusCode::SERVICE_UNAVAILABLE); }
-        let generation = connection.connection_id;
-        let use_mux = connection.capabilities.tunnel_mux;
-        let (gen_cancel, child_cancel, limit) = {
-            let mut generations = state.tunnels.generations.lock().unwrap();
-            let entry = generations.entry((agent.into(), generation)).or_insert_with(|| Generation {
-                cancel: CancellationToken::new(), limit: Arc::new(Semaphore::new(256)),
-            });
-            (entry.cancel.clone(), entry.cancel.child_token(), entry.limit.clone())
-        };
-        (generation, use_mux, gen_cancel, child_cancel, limit)
+// A request may sit in admission, lane repair or a keep-alive pool across
+// a registration change. Only a resumed forwarding generation may continue.
+fn current_target(
+    peer: Option<&crate::agent_registry::AgentConnection>, generation: u64, port: u16,
+) -> Result<&crate::agent_registry::AgentConnection, StatusCode> {
+    let peer = peer.ok_or(StatusCode::NOT_FOUND)?;
+    if peer.forward_generation != generation || peer.status == AgentStatus::Offline {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    if !peer.capabilities.port_forward { return Err(StatusCode::NOT_FOUND); }
+    let allowed = |entries: &[filebox_protocol::forwards::ForwardConfig]| {
+        let entry = entries.iter().find(|f| f.port == port).ok_or(StatusCode::NOT_FOUND)?;
+        if entry.trusted { Ok(()) } else { Err(StatusCode::FORBIDDEN) }
     };
-    if limit.available_permits() == 0 { state.tunnels.evict_idle(agent); }
-    let permit = admission(limit, &cancel).await?;
+    allowed(&peer.forwards)?;
+    if let Some((_, desired)) = &peer.pending_forwards { allowed(desired)?; }
+    Ok(peer)
+}
+
+async fn open(state: &AppState, agent: &str, generation: u64, port: u16, streaming: bool) -> Result<Opened, StatusCode> {
+    let (use_mux, generation_cancel, cancel, limit, ordinary) = {
+        let inner = state.inner.read().await;
+        let connection = current_target(inner.agents.get(agent), generation, port)?;
+        let use_mux = connection.capabilities.tunnel_mux;
+        let (gen_cancel, child_cancel, limit, ordinary) = {
+            let mut generations = state.tunnels.generations.lock().unwrap();
+            let entry = generations.entry((agent.into(), generation)).or_default();
+            let reserve = connection.forward_instance.is_some() && !streaming
+                && matches!(mux::Group::select(connection.link,true,false), mux::Group::Ordinary(_));
+            (entry.cancel.clone(), entry.cancel.child_token(), entry.limit.clone(),
+                reserve.then(|| entry.ordinary.clone()))
+        };
+        (use_mux, gen_cancel, child_cancel, limit, ordinary)
+    };
+    if limit.available_permits() == 0 || ordinary.as_ref().is_some_and(|s| s.available_permits() == 0) {
+        state.tunnels.evict_idle(agent);
+    }
+    let (permit, ordinary_permit) = admission(limit, &cancel, ordinary).await?;
 
     if use_mux {
         // Re-check forward presence after potentially waiting on admission.
-        {
+        let selection = {
             let inner = state.inner.read().await;
-            let connection = inner.agents.get(agent).filter(|a| a.connection_id == generation && a.status != AgentStatus::Offline).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-            if !connection.forwards.iter().any(|f| f.port == port) { return Err(StatusCode::NOT_FOUND); }
-            if connection.pending_forwards.as_ref().is_some_and(|(_, forwards)| !forwards.iter().any(|f| f.port == port)) { return Err(StatusCode::NOT_FOUND); }
-        }
-        let (stream, affinity) = mux::open_stream(state, agent, generation, port, cancel.clone(), generation_cancel, permit).await?;
+            let connection = current_target(inner.agents.get(agent), generation, port)?;
+            let group = mux::Group::select(connection.link, connection.forward_instance.is_some(), streaming);
+            // Allocate under the registry read lock. A replaced registration
+            // cannot recreate an orphan pool after disconnect has swept it.
+            (group, state.tunnels.mux_pool(agent,generation,group), connection.forward_instance.is_some())
+        };
+        let (mut stream, affinity) = mux::open_stream(state, agent, generation, port, cancel.clone(), generation_cancel, permit, selection).await?;
+        stream.ordinary_permit = ordinary_permit;
         let reset_code = stream.reset_code.clone();
         let received_any_data = stream.received_any_data.clone();
         return Ok(Opened { affinity: Some(affinity), stream: mux::TunnelIo::Mux(stream), cancel, reset_code, received_any_data });
     }
 
     let inner = state.inner.read().await;
-    let connection = inner.agents.get(agent).filter(|a| a.connection_id == generation && a.status != AgentStatus::Offline).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    if !connection.forwards.iter().any(|f| f.port == port) { return Err(StatusCode::NOT_FOUND); }
-    if connection.pending_forwards.as_ref().is_some_and(|(_, forwards)| !forwards.iter().any(|f| f.port == port)) { return Err(StatusCode::NOT_FOUND); }
+    let connection = current_target(inner.agents.get(agent), generation, port)?;
     let ticket = uuid::Uuid::new_v4().to_string();
     let (tx, rx) = oneshot::channel();
     state.tunnels.tickets.lock().unwrap().insert(ticket.clone(), Ticket {
-        agent: agent.into(), generation: connection.connection_id, port,
+        agent: agent.into(), generation: connection.forward_generation, port,
         expires: Instant::now() + Duration::from_secs(300), tx,
     });
     let _cleanup = TicketCleanup { store: state.tunnels.clone(), ticket: ticket.clone() };
@@ -203,10 +240,23 @@ async fn open(state: &AppState, agent: &str, port: u16) -> Result<Opened, Status
     })
 }
 
-async fn admission(limit: Arc<Semaphore>, cancel: &CancellationToken) -> Result<OwnedSemaphorePermit, StatusCode> {
+async fn admission(
+    limit: Arc<Semaphore>, cancel: &CancellationToken, ordinary: Option<Arc<Semaphore>>,
+) -> Result<(OwnedSemaphorePermit, Option<OwnedSemaphorePermit>), StatusCode> {
+    // Take the class quota first. A waiting download never holds a global
+    // slot or stands ahead of the streaming reserve in the semaphore FIFO.
+    let acquire = async {
+        let class = match ordinary {
+            Some(slots) => Some(slots.acquire_owned().await?),
+            None => None,
+        };
+        Ok::<_, tokio::sync::AcquireError>((limit.acquire_owned().await?, class))
+    };
     tokio::select! {
+        biased;
         _ = cancel.cancelled() => Err(StatusCode::SERVICE_UNAVAILABLE),
-        permit = tokio::time::timeout(Duration::from_secs(30), limit.acquire_owned()) => permit.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?.map_err(|_| StatusCode::SERVICE_UNAVAILABLE),
+        result = tokio::time::timeout(Duration::from_secs(30), acquire) =>
+            result.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?.map_err(|_| StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 

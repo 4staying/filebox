@@ -239,7 +239,18 @@ pub enum HubMessage {
         update: Option<crate::switchboard::SwitchboardUpdate>,
     },
     TunnelOpen { ticket: String, port: u16, compression: bool },
-    TunnelMuxOpen { ticket: String, compression: bool },
+    /// Never sent unless the registration negotiated resumable mux v2.
+    TunnelProbe { measured_ms: u64 },
+    TunnelLease { epoch: uuid::Uuid },
+    TunnelStart { epoch: uuid::Uuid, lane: uuid::Uuid, ticket: String, mirror: Option<String> },
+    TunnelRepair { epoch: uuid::Uuid, lane: uuid::Uuid, slot: u8, ticket: String },
+    TunnelMuxOpen {
+        ticket: String,
+        compression: bool,
+        /// Independent single-use ticket for the second copy of this mux lane.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mirror: Option<String>,
+    },
     ForwardsSetDesired {
         req_id: String,
         desired_revision: u64,

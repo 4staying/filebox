@@ -3,6 +3,7 @@ use super::*;
 // Services and worker limits survive reconnects. Stuck blocking syscalls
 // retain permits from the same global bound after transport teardown.
 pub(super) struct AgentRuntime {
+    pub(super) forwarding: forward_runtime::ForwardRuntime,
     pub(super) port_forward: bool,
     pub(super) switchboard: mpsc::Sender<crate::switchboard::Request>,
     pub(super) wiring_workers: Arc<Semaphore>,
@@ -96,6 +97,7 @@ impl AgentRuntime {
 
         Self {
             resource_mgr, stable_agent_id, stats_cache, dir_cache, content_cache,
+            forwarding: forward_runtime::ForwardRuntime::new(),
             port_forward: config.port_forward, hub_url: config.hub_url.clone(),
             switchboard,
             wiring_workers: Arc::new(Semaphore::new(1)),
@@ -119,6 +121,7 @@ impl AgentRuntime {
         let resource_mgr = ResourceManager::new(path.to_path_buf());
         Self {
             stable_agent_id: resource_mgr.agent_id().to_string(), resource_mgr,
+            forwarding: forward_runtime::ForwardRuntime::new(),
             port_forward: true, hub_url: String::new(),
             // Some fixtures are created outside Tokio. Switchboard tests
             // install a live worker explicitly with their own local policy.

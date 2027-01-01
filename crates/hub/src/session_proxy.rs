@@ -649,7 +649,7 @@ mod tests {
             assert!(inner.pending_responses.read().await.is_empty());
             assert!(inner.agents.send_to_agent("a1", HubMessage::Ping));
             assert!(inner.agents.send_to_agent("a1", HubMessage::TunnelMuxOpen {
-                ticket: "forward".into(), compression: true,
+                ticket: "forward".into(), compression: true, mirror: None,
             }));
         }
         assert!(matches!(rx.recv().await, Some(HubMessage::Ping)));

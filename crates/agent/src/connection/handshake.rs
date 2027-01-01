@@ -5,8 +5,8 @@ type AgentReader = futures_util::stream::SplitStream<AgentSocket>;
 type AgentSink = futures_util::stream::SplitSink<AgentSocket, Message>;
 
 pub(super) async fn connect_and_register(
-    ws_url: &str, config: &AgentConfig, runtime: &AgentRuntime,
-) -> Result<(AgentSink, AgentReader, String), DisconnectReason> {
+    ws_url: &str, config: &AgentConfig, runtime: &AgentRuntime, connect_timeout: Duration,
+) -> Result<(AgentSink, AgentReader, String, LinkTiming), DisconnectReason> {
     let resource_mgr = &runtime.resource_mgr;
     let office_runtime = runtime.office_runtime.as_ref();
     let temp_store = runtime.temp_store.as_ref();
@@ -19,8 +19,9 @@ pub(super) async fn connect_and_register(
     let ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .write_buffer_size(1024 * 1024)
         .read_buffer_size(256 * 1024);
+    let started = Instant::now();
     let ws_stream = match tokio::time::timeout(
-        CONNECT_TIMEOUT,
+        connect_timeout,
         connect_async_with_config(ws_url, Some(ws_config), true),
     ).await {
         Ok(Ok((s, _))) => {
@@ -32,11 +33,13 @@ pub(super) async fn connect_and_register(
             return Err(DisconnectReason::ConnectFailed);
         }
         Err(_) => {
-            tracing::warn!("Connection timed out after {}s", CONNECT_TIMEOUT.as_secs());
+            tracing::warn!("Connection timed out after {}s", connect_timeout.as_secs());
             return Err(DisconnectReason::ConnectTimeout);
         }
     };
 
+    let setup = started.elapsed();
+    let auth_started = Instant::now();
     let (mut write, mut read) = ws_stream.split();
 
     // Step 2: Send Auth
@@ -77,6 +80,9 @@ pub(super) async fn connect_and_register(
         }
     };
 
+    let link = LinkTiming::from_round_trip(auth_started.elapsed().max(setup / 3));
+    tracing::debug!(?link, ?setup, "Hub link timing");
+
     // Step 4: Send Register with persisted resource state
     let (rev, roots) = resource_mgr.current_state();
     let (collections_rev, collections) = resource_mgr.current_collections_state();
@@ -91,6 +97,7 @@ pub(super) async fn connect_and_register(
     capabilities.port_forward = config.port_forward;
     capabilities.switchboard = true;
     capabilities.tunnel_mux = config.port_forward;
+    capabilities.tunnel_resume_v2 = config.port_forward.then_some(runtime.forwarding.instance);
     capabilities.workspace_search = true;
     capabilities.workspace_search_folders = true;
     // <FILEBOX_SPECIFIC_CODE>
@@ -137,5 +144,5 @@ pub(super) async fn connect_and_register(
         resource_mgr.resource_revision()
     );
 
-    Ok((write, read, assigned_agent_id))
+    Ok((write, read, assigned_agent_id, link))
 }

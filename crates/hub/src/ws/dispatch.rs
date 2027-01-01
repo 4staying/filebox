@@ -47,7 +47,13 @@ pub(super) async fn dispatch(context: &AgentContext, text: &str) {
     };
     match message {
         AgentMessage::TunnelFailed { ticket, code } => {
-            let port = context.state.tunnels.fail(&ticket, &context.agent_id, context.connection_id, &code);
+            let generation = {
+                let inner = context.state.inner.read().await;
+                let Some(agent) = inner.agents.get(&context.agent_id)
+                    .filter(|a| a.connection_id == context.connection_id) else { return; };
+                agent.forward_generation
+            };
+            let port = context.state.tunnels.fail(&ticket, &context.agent_id, generation, &code);
             if code == "port_not_trusted" {
                 if let Some(port) = port {
                     let mut inner = context.state.inner.write().await;
@@ -75,6 +81,9 @@ pub(super) async fn dispatch(context: &AgentContext, text: &str) {
             if agent.pending_forwards.as_ref().is_some_and(|(id, _)| id == &req_id) {
                 agent.pending_forwards = None;
             }
+            let link = agent.link;
+            let supports_pair = agent.forward_instance.is_some();
+            let generation = agent.forward_generation;
             let should_prewarm_mux = inner.agents.get(&context.agent_id).is_some_and(|agent| {
                 agent.capabilities.port_forward
                     && agent.capabilities.tunnel_mux
@@ -84,10 +93,10 @@ pub(super) async fn dispatch(context: &AgentContext, text: &str) {
                 "agent_id": context.agent_id, "forwards_revision": forwards_revision, "state": "applied",
                 "forwards": inner.agents.get(&context.agent_id).map(|agent| &agent.forwards),
             })).await;
-            drop(inner);
             if should_prewarm_mux {
-                crate::fwd::prewarm_mux(&context.state, &context.agent_id, context.connection_id);
+                crate::fwd::prewarm_mux(&context.state, &context.agent_id, generation, link, supports_pair);
             }
+            drop(inner);
         }
         AgentMessage::ForwardsRejected { req_id, error, message } => {
             let mut inner = context.state.inner.write().await;
@@ -102,7 +111,18 @@ pub(super) async fn dispatch(context: &AgentContext, text: &str) {
                 "agent_id": context.agent_id, "state": "rejected", "error": error, "message": message,
             })).await;
         }
-        AgentMessage::Pong | AgentMessage::Heartbeat => {
+        AgentMessage::Heartbeat => {
+            let mut inner = context.state.inner.write().await;
+            if let Some(agent) = inner.agents.get_mut(&context.agent_id).filter(|a| a.connection_id == context.connection_id) {
+                // Preserve heartbeat liveness without completing an RTT probe.
+                agent.last_seen = std::time::Instant::now();
+                agent.last_pong = Some(agent.last_seen);
+                if agent.status == crate::agent_registry::AgentStatus::Slow {
+                    agent.status = crate::agent_registry::AgentStatus::Online;
+                }
+            }
+        }
+        AgentMessage::Pong => {
             context.state.inner.write().await.agents.record_pong_for_connection(
                 &context.agent_id, context.connection_id,
             );

@@ -34,6 +34,11 @@ pub(super) async fn run(
     sender: mpsc::Sender<HubMessage>, mut outbound: mpsc::Receiver<HubMessage>, abort: Arc<Notify>,
 ) {
     let lease = ConnectionLease { context: context.clone(), sender, active: true };
+    let Some((timing, activity)) = context.state.inner.read().await.agents.get(&context.agent_id)
+        .filter(|a| a.connection_id == context.connection_id)
+        .map(|a| (a.control_quality.clone(), a.inbound_activity.clone()))
+    else { return; };
+    let write_timing = timing.clone();
     let mut writer = WriterTask(tokio::spawn(async move {
         const MAX_WRITE_BATCH: usize = 16;
         let mut batch = Vec::with_capacity(MAX_WRITE_BATCH);
@@ -46,7 +51,7 @@ pub(super) async fn run(
                     Err(_) => break,
                 }
             }
-            if !send_hub_frames_batch(&mut sink, &batch).await {
+            if !send_hub_frames_batch(&mut sink, &batch, write_timing.current().control_write()).await {
                 tracing::warn!("Agent WS write failed or stalled; closing connection");
                 break;
             }
@@ -58,20 +63,21 @@ pub(super) async fn run(
             biased;
             _ = abort.notified() => break,
             _ = &mut writer.0 => break,
-            _ = tokio::time::sleep_until(last_message + NO_AGENT_MESSAGE_TIMEOUT) => {
+            _ = tokio::time::sleep_until(last_message + timing.current().hub_idle()) => {
                 tracing::warn!(agent_id = %context.agent_id, "Agent WS receive stalled");
                 break;
             }
             frame = reader.next() => {
                 let Some(Ok(frame)) = frame else { break; };
                 last_message = tokio::time::Instant::now();
+                activity.store(true, std::sync::atomic::Ordering::Relaxed);
                 match frame {
                     Message::Text(text) => dispatch::dispatch(&context, &text).await,
                     Message::Binary(bytes) => dispatch::dispatch_binary(&context, bytes),
                     Message::Ping(_) => {
-                        let inner = context.state.inner.read().await;
+                        let mut inner = context.state.inner.write().await;
                         if inner.agents.is_current_connection(&context.agent_id, context.connection_id) {
-                            let _ = inner.agents.send_to_agent(&context.agent_id, HubMessage::Ping);
+                            inner.agents.send_ping(&context.agent_id);
                         }
                     }
                     Message::Close(_) => break,
@@ -84,13 +90,31 @@ pub(super) async fn run(
     lease.release().await;
 }
 
-async fn cleanup(context: &AgentContext, sender: &mpsc::Sender<HubMessage>) {
+pub(super) async fn cleanup(context: &AgentContext, sender: &mpsc::Sender<HubMessage>) {
     // Mark offline before releasing waiters. New HTTP requests cannot bind to
     // a generation whose transport has stopped. Replacement sockets stay live.
     {
         let mut inner = context.state.inner.write().await;
-        context.state.tunnels.disconnect(&context.agent_id, context.connection_id);
         let current = inner.agents.is_current_connection(&context.agent_id, context.connection_id);
+        if let Some(agent) = inner.agents.get_mut(&context.agent_id).filter(|_| current) {
+            let generation = agent.forward_generation;
+            if agent.forward_instance.is_some() {
+                let deadline = tokio::time::Instant::now() + filebox_protocol::tunnel_resume::CONTROL_GRACE;
+                agent.forward_until = Some(deadline);
+                let context = context.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep_until(deadline).await;
+                    let mut inner = context.state.inner.write().await;
+                    if let Some(agent) = inner.agents.get_mut(&context.agent_id)
+                        .filter(|a| a.connection_id == context.connection_id && a.forward_until == Some(deadline)) {
+                        agent.forward_instance = None;
+                        context.state.tunnels.disconnect(&context.agent_id, generation);
+                    }
+                });
+            } else {
+                context.state.tunnels.disconnect(&context.agent_id, generation);
+            }
+        }
         inner.agents.unregister(&context.agent_id, sender);
         if current && inner.agents.get(&context.agent_id).is_some_and(|a| a.sender.same_channel(sender)) {
             AppState::emit_sse_locked(&inner, "agent_disconnected", serde_json::json!({

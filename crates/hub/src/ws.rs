@@ -9,6 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
+use filebox_protocol::link::LinkTiming;
 use filebox_protocol::message::{AgentMessage, HubMessage};
 use filebox_protocol::resources::Capabilities;
 
@@ -22,14 +23,7 @@ use crate::state::{AppState, PendingResponse};
 /// agent is detected via write blockage within seconds.
 const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Liveness timeout for inbound agent messages. Agent sends Heartbeat every
-/// 15s, so 90s = 6 missed heartbeats. If we get nothing in this window the
-/// TCP is silently dead (NAT expiry, half-open after sleep) and we close
-/// the connection — without this the read loop would block on
-/// ws_stream.next() for the OS's TCP timeout, leaking the fd. Matches the
-/// Slow→Offline threshold in update_heartbeats so the registry view and
-/// the actual socket close stay in sync.
-const NO_AGENT_MESSAGE_TIMEOUT: Duration = Duration::from_secs(90);
+
 // Current agents cap FileChunk at FILE_CHUNK_MAX_BYTES (512KiB) raw, then
 // base64. Keep a generous bound so older agents still sending up to 4MiB
 // during rolling upgrades are accepted, while still capping hostile
@@ -103,7 +97,7 @@ async fn send_hub_frame(
     ws_sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     message: &HubMessage,
 ) -> bool {
-    send_hub_frames_batch(ws_sink, std::slice::from_ref(message)).await
+    send_hub_frames_batch(ws_sink, std::slice::from_ref(message), WS_WRITE_TIMEOUT).await
 }
 
 /// Feed a burst of already-queued Hub messages into tungstenite's write buffer
@@ -112,6 +106,7 @@ async fn send_hub_frame(
 async fn send_hub_frames_batch(
     ws_sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     messages: &[HubMessage],
+    timeout: Duration,
 ) -> bool {
     let mut encoded = Vec::with_capacity(messages.len());
     for message in messages {
@@ -124,7 +119,7 @@ async fn send_hub_frames_batch(
         }
     }
     matches!(
-        tokio::time::timeout(WS_WRITE_TIMEOUT, async {
+        tokio::time::timeout(timeout, async {
             for frame in encoded {
                 ws_sink.feed(frame).await?;
             }

@@ -69,8 +69,8 @@ impl TunnelStore {
     }
 }
 
-pub(super) async fn connect(state: &AppState, agent: &str, port: u16, pooled: bool) -> Result<Connection, StatusCode> {
-    if pooled {
+pub(super) async fn connect(state: &AppState, agent: &str, generation: u64, port: u16, pooled: bool, streaming: bool) -> Result<Connection, StatusCode> {
+    if pooled && !streaming {
         while let Some(mut connection) = state.tunnels.take_idle(&(agent.into(), port)) {
             if connection.affinity.as_ref().is_some_and(mux::Affinity::has_spare) {
                 // A burst can fill one lane before the others finish opening.
@@ -78,12 +78,14 @@ pub(super) async fn connect(state: &AppState, agent: &str, port: u16, pooled: bo
                 break;
             }
             if connection.sender.ready().await.is_ok() && !connection.cancel.is_cancelled() {
+                let inner = state.inner.read().await;
+                super::current_target(inner.agents.get(agent), generation, port)?;
                 connection.from_pool = true;
                 return Ok(connection);
             }
         }
     }
-    let opened = super::open(state, agent, port).await?;
+    let opened = super::open(state, agent, generation, port, streaming).await?;
     let cancel = opened.cancel;
     let reset_code = opened.reset_code;
     let received_any_data = opened.received_any_data;

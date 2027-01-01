@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use filebox_protocol::link::LinkTiming;
 
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use tokio::sync::{mpsc, Notify, Semaphore};
@@ -19,6 +20,7 @@ use crate::resources::ResourceManager;
 use crate::sysinfo::StatsCache;
 
 mod runtime;
+mod forward_runtime;
 mod handshake;
 mod session;
 mod session_bandwidth;
@@ -97,16 +99,10 @@ type FsCancellationMap = Arc<Mutex<HashMap<String, Arc<FsCancellation>>>>;
 /// black-holed route can hang `connect_async` indefinitely.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long to wait for the hub's AuthResult before giving up.
-const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// If the hub sends nothing (no Ping, no Heartbeat, no message) for this
-/// window, consider the connection dead and reconnect. Hub normally pings
-/// every 15s, so 45s = 3 missed pings. This is the key defense against
-/// silently-dropped TCP (NAT expiry, half-open after sleep): without an
-/// application-level liveness check the agent would otherwise wait forever
-/// on `read.next()`.
-const NO_MESSAGE_TIMEOUT: Duration = Duration::from_secs(45);
+// DNS, TCP, TLS and the upgrade can take several round trips. Escalate
+// after a timeout, then revert after a stable session on a healthy link.
+const SLOW_CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
+const AUTH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Per-write timeout. Bound stalled sockets in the independent writer;
 /// short loss bursts still have time for TCP retransmission to recover.
@@ -149,7 +145,7 @@ async fn run_connection_writer<W>(
 ) where
     W: SinkExt<Message> + Unpin,
 {
-    run_connection_writer_with_framed(write, control, vec![], responses, Arc::new(SessionBandwidth::new())).await;
+    run_connection_writer_with_framed(write, control, vec![], responses, Arc::new(SessionBandwidth::new()), filebox_protocol::tunnel_resume::Quality::new(LinkTiming::Normal)).await;
 }
 
 /// Fair round-robin writer supporting both pre-framed `Message` queues (such as
@@ -161,6 +157,7 @@ async fn run_connection_writer_with_framed<W>(
     framed_responses: Vec<mpsc::Receiver<Message>>,
     responses: Vec<mpsc::Receiver<AgentMessage>>,
     bandwidth: Arc<SessionBandwidth>,
+    link: filebox_protocol::tunnel_resume::Quality,
 ) where
     W: SinkExt<Message> + Unpin,
 {
@@ -221,7 +218,7 @@ async fn run_connection_writer_with_framed<W>(
         }
 
         if buffered_bytes >= 1024 { bandwidth.foreground(buffered_bytes); }
-        if !send_batch_with_timeout(&mut write, batch).await || closing {
+        if !send_batch_with_timeout(&mut write, batch, link.current().control_write()).await || closing {
             break;
         }
     }
@@ -236,11 +233,11 @@ fn message_wire_len(msg: &Message) -> usize {
     }
 }
 
-async fn send_batch_with_timeout<W>(write: &mut W, batch: Vec<Message>) -> bool
+async fn send_batch_with_timeout<W>(write: &mut W, batch: Vec<Message>, timeout: Duration) -> bool
 where
     W: SinkExt<Message> + Unpin,
 {
-    match tokio::time::timeout(WS_WRITE_TIMEOUT, async {
+    match tokio::time::timeout(timeout, async {
         for msg in batch {
             write.feed(msg).await?;
         }
@@ -254,7 +251,7 @@ where
             false
         }
         Err(_) => {
-            tracing::warn!("WS write timed out after {}s", WS_WRITE_TIMEOUT.as_secs());
+            tracing::warn!("WS write timed out after {}s", timeout.as_secs());
             false
         }
     }
@@ -428,13 +425,10 @@ pub async fn run_connection_loop(config: &AgentConfig) {
         config.data_dir
     );
 
+    let mut connect_timeout = CONNECT_TIMEOUT;
     loop {
-        let connect_at = Instant::now();
-
-        let reason = run_one_connection(&ws_url, config, &mut runtime).await;
+        let (reason, conn_duration) = run_one_connection(&ws_url, config, &mut runtime, &mut connect_timeout).await;
         tracing::info!(?reason, "Disconnected from Hub");
-
-        let conn_duration = connect_at.elapsed();
         let was_stable = conn_duration >= STABLE_CONNECTION_THRESHOLD;
 
         // Compute sleep duration for THIS retry. A connection that just
@@ -478,15 +472,29 @@ async fn run_one_connection(
     ws_url: &str,
     config: &AgentConfig,
     runtime: &mut AgentRuntime,
-) -> DisconnectReason {
-    let (write, mut read, assigned_agent_id) = match handshake::connect_and_register(ws_url, config, runtime).await {
-        Ok(connection) => connection,
-        Err(reason) => return reason,
-    };
-    let mut session = ConnectionSession::new(runtime, write, assigned_agent_id);
+    connect_timeout: &mut Duration,
+) -> (DisconnectReason, Duration) {
+    let (write, mut read, assigned_agent_id, link) =
+        match handshake::connect_and_register(ws_url, config, runtime, *connect_timeout).await {
+            Ok(connection) => connection,
+            Err(reason) => {
+                if matches!(reason, DisconnectReason::ConnectTimeout) {
+                    *connect_timeout = SLOW_CONNECT_TIMEOUT;
+                }
+                return (reason, Duration::ZERO);
+            }
+        };
+    let connected = Instant::now();
+    let mut session = ConnectionSession::with_link(runtime, write, assigned_agent_id, link);
     let reason = session.drive(&mut read).await;
+    let uptime = connected.elapsed();
+    if link != LinkTiming::Normal {
+        *connect_timeout = SLOW_CONNECT_TIMEOUT;
+    } else if uptime >= STABLE_CONNECTION_THRESHOLD {
+        *connect_timeout = CONNECT_TIMEOUT;
+    }
     session.shutdown().await;
-    reason
+    (reason, uptime)
 }
 
 #[cfg(test)]
