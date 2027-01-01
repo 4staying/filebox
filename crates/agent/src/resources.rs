@@ -15,11 +15,16 @@ pub struct ResourceManager {
     pub config: PersistedConfig,
     pub trusted_ports: crate::trusted_ports::TrustedPorts,
     data_dir: PathBuf,
-    pending: Option<(Arc<Mutex<PendingSave>>, tokio::time::Instant)>,
+    pending: Option<WiringSave>,
     #[cfg(test)]
     pub(crate) before_replace: Option<Box<dyn FnOnce() + Send + Sync>>,
     #[cfg(test)]
     pub(crate) at_rename: Option<Box<dyn FnOnce() + Send + Sync>>,
+}
+
+struct WiringSave {
+    state: Arc<Mutex<PendingSave>>,
+    settle_until: Option<tokio::time::Instant>,
 }
 
 struct PendingSave {
@@ -171,9 +176,13 @@ impl ResourceManager {
     // cancelled. Give a normal rename a brief chance to settle, then reject
     // conflicting writes through the existing resource handlers.
     pub(crate) async fn finish_save(&mut self) {
-        if let Some((pending, until)) = &self.pending {
-            // One shared budget per save, even for a burst of settings changes.
-            let Ok(mut save) = tokio::time::timeout_at(*until, pending.lock()).await else { return; };
+        if let Some(pending) = &mut self.pending {
+            // Start the shared wait budget on the first conflict. A slow
+            // fsync or reconnect before that frame must not spend it, and a
+            // burst of later frames must not renew it for a stuck rename.
+            let until = *pending.settle_until.get_or_insert_with(||
+                tokio::time::Instant::now() + std::time::Duration::from_millis(100));
+            let Ok(mut save) = tokio::time::timeout_at(until, pending.state.lock()).await else { return; };
             if let Some(done) = save.done.take() {
                 let _ = done.send(Err("Agent settings changed. Retry the wiring update.".into()));
             }
@@ -195,8 +204,7 @@ impl ResourceManager {
         let pending = Arc::new(Mutex::new(PendingSave {
             done: Some(change.done), saved: None,
         }));
-        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
-        self.pending = Some((pending.clone(), until));
+        self.pending = Some(WiringSave { state: pending.clone(), settle_until: None });
         let writer = pending.clone();
         #[cfg(test)]
         let (before_replace, at_rename) = (self.before_replace.take(), self.at_rename.take());

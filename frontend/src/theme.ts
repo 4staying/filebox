@@ -60,6 +60,16 @@ export const fileType = {
   neutral: '#64748b',  // known extension, uncategorized — gray
 } as const;
 
+// Session provider artwork, adapted from cc-switch's extracted app icons.
+export const sessionBrand = {
+  claude: '#d97757', deepseek: '#4d6bfe', kimi: '#1783ff',
+  googleBlue: '#3186ff', googleGreen: '#08b962', googleRed: '#f94543', googleYellow: '#fabc12',
+  openClaw: '#ff4d4d', workBuddy: '#01c886',
+  piBlue: '#4d9abf', piRed: '#f09082', piYellow: '#f1be58',
+  ompPink: '#ed4abf', ompViolet: '#9b4dff', ompCyan: '#5ad8e6',
+  minimaxPink: '#e2167e', minimaxOrange: '#fe603c',
+} as const;
+
 export const radius = {
   sm: 6,
   md: 8,

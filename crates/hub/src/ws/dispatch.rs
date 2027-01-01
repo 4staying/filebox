@@ -119,6 +119,12 @@ pub(super) async fn dispatch(context: &AgentContext, text: &str) {
         | AgentMessage::SwitchboardResponse { .. }
         | AgentMessage::WorkspaceSearchResponse { .. }
         | AgentMessage::OfficeConvertResponse { .. } => deliver_response(context, value).await,
+        AgentMessage::SessionManagerOpenFailed { ticket } => {
+            let inner = context.state.inner.read().await;
+            if let Some(agent) = inner.agents.get(&context.agent_id) {
+                if agent.connection_id == context.connection_id { agent.session_pool.fail(&ticket); }
+            }
+        }
         AgentMessage::TempUploadResponse { req_id, error, .. } => {
             deliver_temp(context, &req_id, value, false, error.is_none()).await;
         }

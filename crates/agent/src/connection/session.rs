@@ -4,6 +4,7 @@ use super::*;
 #[path = "filesystem.rs"] mod filesystem;
 #[path = "control.rs"] mod control;
 #[path = "search.rs"] mod search;
+#[path = "session_manager.rs"] mod session_manager;
 #[path = "office.rs"] mod office;
 #[path = "uploads.rs"] mod uploads;
 
@@ -34,6 +35,8 @@ pub(super) struct ConnectionSession<'a> {
     wiring_tx: mpsc::Sender<(resources::WiringRequest, crate::switchboard::WiringChange)>,
     wiring_rx: mpsc::Receiver<(resources::WiringRequest, crate::switchboard::WiringChange)>,
     search_tx: mpsc::Sender<AgentMessage>,
+    session_failures: mpsc::Sender<AgentMessage>,
+    bandwidth: Arc<SessionBandwidth>,
     office_tx: mpsc::Sender<AgentMessage>,
     stats_tx: mpsc::Sender<AgentMessage>,
     fs_tx: mpsc::Sender<Message>,
@@ -56,6 +59,7 @@ impl<'a> ConnectionSession<'a> {
         W: SinkExt<Message> + Unpin + Send + 'static,
     {
         let (search_tx, search_rx) = mpsc::channel(32);
+        let (session_failures, failure_rx) = mpsc::channel(2);
         let (office_tx, office_rx) = mpsc::channel(32);
         let (stats_tx, stats_rx) = mpsc::channel(8);
         let (fs_tx, fs_rx) = mpsc::channel(128);
@@ -63,17 +67,35 @@ impl<'a> ConnectionSession<'a> {
         let (dir_tx, dir_rx) = mpsc::channel(32);
         let (control_tx, control_rx) = mpsc::channel(CONTROL_QUEUE_CAPACITY);
         let (wiring_tx, wiring_rx) = mpsc::channel(1);
+        let bandwidth = Arc::new(SessionBandwidth::new());
+        // <FILEBOX_SPECIFIC_CODE>
+        // Register foreground load probes with the session resource governor (zero scan work).
+        {
+            let bw = bandwidth.clone();
+            let fs_workers = runtime.fs_workers.clone();
+            let search_inflight = runtime.search_inflight.clone();
+            runtime.session_mgr_service.set_foreground_probe(std::sync::Arc::new(move || {
+                ::session_manager::governor::ForegroundSample {
+                    uplink_rate_bps: bw.foreground_bps(),
+                    fs_workers_busy: fs_workers.available_permits() == 0,
+                    search_inflight: search_inflight.load(std::sync::atomic::Ordering::Relaxed) > 0,
+                    reconnecting: false,
+                }
+            }));
+        }
+        // </FILEBOX_SPECIFIC_CODE>
         let writer = ConnectionWriter(tokio::spawn(run_connection_writer_with_framed(
             write,
             control_rx,
             vec![fs_rx],
-            vec![search_rx, office_rx, stats_rx, dir_rx, temp_rx],
+            vec![search_rx, office_rx, stats_rx, dir_rx, temp_rx, failure_rx],
+            bandwidth.clone(),
         )));
         let allowed_forward_ports = Arc::new(std::sync::RwLock::new(
             runtime.resource_mgr.config.forwards.iter().map(|f| f.port).collect(),
         ));
         Self {
-            runtime, assigned_agent_id, writer, control_tx, search_tx, office_tx,
+            runtime, assigned_agent_id, writer, control_tx, search_tx, office_tx, session_failures, bandwidth,
             wiring_tx, wiring_rx,
             stats_tx, fs_tx, temp_tx, dir_tx,
             fs_admission: Arc::new(Semaphore::new(FS_MAX_INFLIGHT)),
@@ -194,6 +216,7 @@ impl<'a> ConnectionSession<'a> {
                     }
                 } else {
                     let admission = self.tunnel_admission.clone();
+                    let bandwidth = self.bandwidth.clone();
                     let url = build_ws_url(&self.runtime.hub_url).replace("/ws/agent", "/ws/agent-data");
                     let agent = self.runtime.stable_agent_id.clone();
                     let tx = self.control_tx.clone();
@@ -202,7 +225,9 @@ impl<'a> ConnectionSession<'a> {
                             let _ = queue_agent_message(&tx, &AgentMessage::TunnelFailed { ticket, code: "busy".into() });
                             return;
                         };
-                        if let Err(error) = crate::tunnel::run(url, agent, ticket.clone(), port, compression).await {
+                        if let Err(error) = crate::tunnel::run(
+                            url, agent, ticket.clone(), port, compression, |n| bandwidth.foreground(n),
+                        ).await {
                             tracing::debug!(%error, "Forward tunnel ended");
                             let response = AgentMessage::TunnelFailed { ticket, code: "refused".into() };
                             let _ = tx.send(Message::Text(serde_json::to_string(&response).unwrap().into())).await;
@@ -223,11 +248,12 @@ impl<'a> ConnectionSession<'a> {
                         allowed_ports: self.allowed_forward_ports.clone(),
                     };
                     let admission = self.tunnel_admission.clone();
+                    let bandwidth = self.bandwidth.clone();
                     let url = build_ws_url(&self.runtime.hub_url).replace("/ws/agent", "/ws/agent-data");
                     let agent = self.runtime.stable_agent_id.clone();
                     let tx = self.control_tx.clone();
                     self.tasks.spawn(async move {
-                        if let Err(error) = crate::tunnel_mux::run_lane(url, agent, ticket.clone(), compression, policy, admission).await {
+                        if let Err(error) = crate::tunnel_mux::run_lane(url, agent, ticket.clone(), compression, policy, admission, bandwidth).await {
                             tracing::debug!(%error, "Multiplexed forward tunnel lane ended");
                             let response = AgentMessage::TunnelFailed { ticket, code: "refused".into() };
                             let _ = tx.send(Message::Text(serde_json::to_string(&response).unwrap().into())).await;
@@ -255,6 +281,10 @@ impl<'a> ConnectionSession<'a> {
             HubMessage::ResourcesSetDesired { .. } | HubMessage::CollectionsSetDesired { .. } => self.handle_resources(message),
             HubMessage::FsListRequest { .. } | HubMessage::FsStatRequest { .. } | HubMessage::FileReadRequest { .. } => self.handle_filesystem(message),
             HubMessage::WorkspaceSearchRequest { .. } => self.handle_search(message),
+            HubMessage::SessionManagerOpen { ticket } => {
+                self.open_session_lane(ticket);
+                Ok(())
+            }
             HubMessage::OfficeConvertRequest { .. } => self.handle_office(message),
             HubMessage::TempUploadBegin { .. } | HubMessage::TempUploadChunk { .. } | HubMessage::TempCleanupRequest { .. } => self.handle_uploads(message),
             HubMessage::Ping | HubMessage::Cancel { .. } | HubMessage::SysStatsRequest { .. } | HubMessage::Error { .. } => self.handle_control(message),
@@ -290,6 +320,14 @@ impl<'a> ConnectionSession<'a> {
 
 impl Drop for ConnectionSession<'_> {
     fn drop(&mut self) {
+        // <FILEBOX_SPECIFIC_CODE>
+        self.runtime.session_mgr_service.set_foreground_probe(std::sync::Arc::new(|| {
+            ::session_manager::governor::ForegroundSample {
+                reconnecting: true,
+                ..Default::default()
+            }
+        }));
+        // </FILEBOX_SPECIFIC_CODE>
         self.cancel_work();
         self.writer.0.abort();
     }

@@ -891,6 +891,12 @@ async fn switchboard_revocation_precedes_listing_stat_and_file_reads_even_after_
         }
         // Reads follow a removal in the same input stream. None may capture
         // the old root, even if its response would arrive after the ACK.
+        if in_rename {
+            // A slow save or reconnect may take longer than the entire
+            // conflict budget before the first conflicting frame arrives.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
         let mut input = inbound(vec![
             HubMessage::ResourcesSetDesired { req_id: "remove".into(), desired_revision: 5, roots: vec![] },
             HubMessage::FsListRequest {
@@ -910,7 +916,12 @@ async fn switchboard_revocation_precedes_listing_stat_and_file_reads_even_after_
             tokio::pin!(drive);
             assert!(futures_util::poll!(&mut drive).is_pending());
             let mut release = Some(release);
-            if in_rename { release.take().unwrap().send(()).unwrap(); }
+            if in_rename {
+                tokio::time::advance(Duration::from_millis(5)).await;
+                assert!(futures_util::poll!(&mut drive).is_pending());
+                tokio::time::resume();
+                release.take().unwrap().send(()).unwrap();
+            }
             let mut applied = Vec::new();
             let mut checked = 0;
             let mut board_done = reconnect;

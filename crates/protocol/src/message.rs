@@ -170,6 +170,8 @@ pub enum AgentMessage {
         freed_bytes: u64,
         error: Option<String>,
     },
+    /// The Agent could not open the dedicated Sessions socket.
+    SessionManagerOpenFailed { ticket: String },
 }
 
 mod base64_bytes {
@@ -362,6 +364,8 @@ pub enum HubMessage {
     TempCleanupRequest {
         req_id: String,
     },
+    /// One-time upgrade ticket only. Session requests and replies never use this socket.
+    SessionManagerOpen { ticket: String },
 }
 
 #[cfg(test)]

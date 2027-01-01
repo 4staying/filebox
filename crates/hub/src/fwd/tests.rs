@@ -141,7 +141,7 @@ async fn harness() -> Harness {
         let mut tunnels = tokio::task::JoinSet::new();
         while let Some(message) = rx.recv().await {
             if let HubMessage::TunnelOpen { ticket, port, compression } = message {
-                tunnels.spawn(agent_tunnel::run(format!("ws://{address}/ws/agent-data"), "agent".into(), ticket, port, compression));
+                tunnels.spawn(agent_tunnel::run(format!("ws://{address}/ws/agent-data"), "agent".into(), ticket, port, compression, |_| {}));
             }
         }
     });
@@ -735,6 +735,7 @@ async fn mux_tunnel_handles_high_concurrency_large_streaming_ws_sse_rst_and_stal
         cancel: CancellationToken::new(),
         reset_code: Arc::new(AtomicU8::new(mux::RST_NONE)),
         received_any_data: Arc::new(AtomicBool::new(false)),
+        affinity: None,
         from_pool: true,
     });
     let retried = client.get(format!("{base}/")).header(header::COOKIE, &harness.cookie).header(header::ACCEPT, "text/html").send().await.unwrap();

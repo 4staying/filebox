@@ -13,6 +13,7 @@ async fn idle_timer_closes_only_connections_still_in_the_pool() {
         cancel: cancel.clone(),
         reset_code: Arc::new(AtomicU8::new(mux::RST_NONE)),
         received_any_data: Arc::new(AtomicBool::new(false)),
+        affinity: None,
         from_pool: false,
     });
     tokio::task::yield_now().await;
@@ -33,6 +34,7 @@ async fn idle_timer_closes_only_connections_still_in_the_pool() {
         cancel: cancel.clone(),
         reset_code: Arc::new(AtomicU8::new(mux::RST_NONE)),
         received_any_data: Arc::new(AtomicBool::new(false)),
+        affinity: None,
         from_pool: false,
     });
     tokio::task::yield_now().await;

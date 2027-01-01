@@ -2,6 +2,9 @@
 resolver = "2"
 members = [
     "crates/protocol",
+# <FILEBOX_SPECIFIC_CODE>
+    "crates/session_manager",
+# </FILEBOX_SPECIFIC_CODE>
     "crates/updater",
     "crates/hub",
     "crates/agent",

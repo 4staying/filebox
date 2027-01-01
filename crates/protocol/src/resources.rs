@@ -173,6 +173,15 @@ pub struct Capabilities {
     /// forwarding. Defaults to `false` for rolling upgrades.
     #[serde(default)]
     pub tunnel_mux: bool,
+    /// Only advertise dedicated sockets. A peer using the old inline protocol
+    /// must not send multi-MiB session replies on the main WebSocket.
+    #[serde(default, rename = "session_manager_data")]
+    pub session_manager: bool,
+    /// Whether this agent supports async session scan tasks, persistent metadata
+    /// catalog paging, and scan control requests. Defaults to false so hubs never
+    /// send unknown request variants to older agents during rolling upgrades.
+    #[serde(default, rename = "session_scan_tasks")]
+    pub session_scan_tasks: bool,
 }
 
 impl Default for Capabilities {
@@ -199,6 +208,8 @@ impl Default for Capabilities {
             temp_upload: false,
             binary_file_chunks: false,
             tunnel_mux: false,
+            session_manager: false,
+            session_scan_tasks: false,
         }
     }
 }
@@ -439,6 +450,19 @@ mod tests {
             !caps.office_pdf_preview,
             "office_pdf_preview must default to false (legacy-detection sentinel)"
         );
+    }
+
+    #[test]
+    fn sessions_never_negotiate_the_inline_protocol_on_a_mixed_version_pair() {
+        let caps = Capabilities { session_manager: true, ..Default::default() };
+        let mut wire = serde_json::to_value(caps).unwrap();
+        assert_eq!(wire["session_manager_data"], true);
+        assert!(wire.get("session_manager").is_none());
+        wire.as_object_mut().unwrap().remove("session_manager_data");
+        wire["session_manager"] = true.into();
+        let old = serde_json::from_value::<Capabilities>(wire).unwrap();
+        assert!(!old.session_manager);
+        assert!(old.fs_read_range);
     }
 
     #[test]

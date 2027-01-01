@@ -6,7 +6,10 @@ use filebox_protocol::tunnel::{self, Frame};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-pub async fn run(url: String, agent: String, ticket: String, port: u16, compression: bool) -> Result<(), Error> {
+pub async fn run(
+    url: String, agent: String, ticket: String, port: u16, compression: bool,
+    record_bytes: impl Fn(usize),
+) -> Result<(), Error> {
     let tcp = tokio::time::timeout(Duration::from_secs(5), dial(port)).await??;
     let _ = tcp.set_nodelay(true);
     let mut request = url.into_client_request()?;
@@ -34,6 +37,7 @@ pub async fn run(url: String, agent: String, ticket: String, port: u16, compress
                 }
             };
             let frame = if count == 0 { tunnel::encode_eof() } else { tunnel::encode_data(&buffer[..count], compression)? };
+            if frame.len() >= 1024 { record_bytes(frame.len()); }
             tokio::time::timeout(Duration::from_secs(25), sink.lock().await.send(Message::Binary(frame.into()))).await??;
             if count == 0 { return Ok::<_, Error>(()); }
         }

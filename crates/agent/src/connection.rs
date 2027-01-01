@@ -21,6 +21,8 @@ use crate::sysinfo::StatsCache;
 mod runtime;
 mod handshake;
 mod session;
+mod session_bandwidth;
+pub(crate) use session_bandwidth::SessionBandwidth;
 use runtime::AgentRuntime;
 use session::{ConnectionSession, DisconnectReason};
 
@@ -147,7 +149,7 @@ async fn run_connection_writer<W>(
 ) where
     W: SinkExt<Message> + Unpin,
 {
-    run_connection_writer_with_framed(write, control, vec![], responses).await;
+    run_connection_writer_with_framed(write, control, vec![], responses, Arc::new(SessionBandwidth::new())).await;
 }
 
 /// Fair round-robin writer supporting both pre-framed `Message` queues (such as
@@ -158,6 +160,7 @@ async fn run_connection_writer_with_framed<W>(
     control: mpsc::Receiver<Message>,
     framed_responses: Vec<mpsc::Receiver<Message>>,
     responses: Vec<mpsc::Receiver<AgentMessage>>,
+    bandwidth: Arc<SessionBandwidth>,
 ) where
     W: SinkExt<Message> + Unpin,
 {
@@ -217,6 +220,7 @@ async fn run_connection_writer_with_framed<W>(
             }
         }
 
+        if buffered_bytes >= 1024 { bandwidth.foreground(buffered_bytes); }
         if !send_batch_with_timeout(&mut write, batch).await || closing {
             break;
         }

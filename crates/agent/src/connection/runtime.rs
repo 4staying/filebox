@@ -18,6 +18,14 @@ pub(super) struct AgentRuntime {
     pub(super) dir_list_workers: Arc<Semaphore>,
     pub(super) search_inflight: Arc<AtomicUsize>,
     pub(super) search_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    // <FILEBOX_SPECIFIC_CODE>
+    pub(super) session_mgr_service: session_manager::SessionManagerService,
+    pub(super) session_mgr_workers: Arc<Semaphore>,
+    pub(super) session_mgr_memory: Arc<Semaphore>,
+    pub(super) session_mgr_control: Arc<Semaphore>,
+    pub(super) session_mgr_scans: Arc<Semaphore>,
+    pub(super) session_mgr_lanes: Arc<Semaphore>,
+    // </FILEBOX_SPECIFIC_CODE>
     pub(super) upload_workers: Arc<Semaphore>,
 }
 
@@ -82,6 +90,9 @@ impl AgentRuntime {
         let search_inflight = Arc::new(AtomicUsize::new(0));
         let search_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        // <FILEBOX_SPECIFIC_CODE>
+        let session_mgr_service = session_manager::SessionManagerService::with_data_dir(config.data_dir.clone());
+        // </FILEBOX_SPECIFIC_CODE>
 
         Self {
             resource_mgr, stable_agent_id, stats_cache, dir_cache, content_cache,
@@ -90,6 +101,15 @@ impl AgentRuntime {
             wiring_workers: Arc::new(Semaphore::new(1)),
             office_runtime, temp_store, fs_workers, dir_list_workers, search_inflight,
             search_cancels,
+            // <FILEBOX_SPECIFIC_CODE>
+            session_mgr_service,
+            session_mgr_workers: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_LANES)),
+            session_mgr_memory: Arc::new(Semaphore::new(16)),
+            session_mgr_control: Arc::new(Semaphore::new(4)),
+            session_mgr_scans: Arc::new(Semaphore::new(1)),
+            // One spare while a cancelled socket is winding down.
+            session_mgr_lanes: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_TOTAL_LANES + 1)),
+            // </FILEBOX_SPECIFIC_CODE>
             upload_workers: Arc::new(Semaphore::new(4)),
         }
     }
@@ -109,6 +129,15 @@ impl AgentRuntime {
             office_runtime: None, temp_store: None,
             fs_workers: Arc::new(Semaphore::new(1)), dir_list_workers: Arc::new(Semaphore::new(1)),
             search_inflight: Arc::new(AtomicUsize::new(0)), search_cancels: Arc::new(Mutex::new(HashMap::new())),
+            // <FILEBOX_SPECIFIC_CODE>
+            session_mgr_service: session_manager::SessionManagerService::new(),
+            session_mgr_workers: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_LANES)),
+            session_mgr_memory: Arc::new(Semaphore::new(16)),
+            session_mgr_control: Arc::new(Semaphore::new(4)),
+            session_mgr_scans: Arc::new(Semaphore::new(1)),
+            // One spare while a cancelled socket is winding down.
+            session_mgr_lanes: Arc::new(Semaphore::new(filebox_protocol::session_manager::MAX_TOTAL_LANES + 1)),
+            // </FILEBOX_SPECIFIC_CODE>
             upload_workers: Arc::new(Semaphore::new(4)),
         }
     }

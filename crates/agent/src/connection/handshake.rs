@@ -93,6 +93,10 @@ pub(super) async fn connect_and_register(
     capabilities.tunnel_mux = config.port_forward;
     capabilities.workspace_search = true;
     capabilities.workspace_search_folders = true;
+    // <FILEBOX_SPECIFIC_CODE>
+    capabilities.session_manager = true;
+    capabilities.session_scan_tasks = true;
+    // </FILEBOX_SPECIFIC_CODE>
     // Temporary runtime degradation is request-scoped, not a capability
     // change. Keeping the configured capability advertised lets a later
     // user-triggered retry recover after Office is reinstalled, without

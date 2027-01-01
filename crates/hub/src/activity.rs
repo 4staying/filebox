@@ -189,6 +189,14 @@ impl Activity {
         self.live.lock().unwrap().browsers.remove(principal);
     }
 
+    /// The existing five-second sample includes file responses, forwarded
+    /// HTTP bodies and WebSockets. Only Sessions asks for this hint.
+    pub(crate) fn recent_download(&self, agent: &str) -> bool {
+        self.live.try_lock().map_or(true, |live| {
+            live.agents.get(agent).is_some_and(|series| series.rate.sent_bps >= 32 * 1024)
+        })
+    }
+
     pub fn tab(&self, principal: &str) -> Option<Tab> {
         let live = self.live.lock().unwrap();
         let counters = live.browsers.get(principal)?.series.counters.clone();
@@ -338,6 +346,20 @@ mod tests {
     use axum::body::Body;
     use http_body_util::BodyExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn recent_download_excludes_idle_forward_connections_and_decays() {
+        let activity = Activity::default();
+        let start = activity.live.lock().unwrap().timeline.times[0];
+        let meter = activity.meter("user", "agent");
+        assert!(!activity.recent_download("agent"));
+        meter.clone().web_response(Body::from(vec![0; 256 * 1024])).collect().await.unwrap();
+        for second in 1..=6 {
+            activity.sample(second - 1, second, start + Duration::from_secs(second as u64));
+            assert_eq!(activity.recent_download("agent"), second <= 5);
+            assert!(!activity.recent_download("other"));
+        }
+    }
 
     #[tokio::test]
     async fn meters_count_only_consumed_frames_and_live_upgrade_io() {

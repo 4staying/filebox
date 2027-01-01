@@ -125,6 +125,10 @@ with open("NOTICE", "w") as f:
     if errors or unknown:
         f.write("\nNOTE: entries marked (error)/(unknown) need manual review.\n")
 
+    # Ported sources do not appear in Cargo.lock or package-lock.json.
+    with open("frontend/public/NOTICE-adapted.txt", encoding="utf-8") as adapted:
+        f.write("\n" + adapted.read())
+
 with open("NOTICE.csv", "w") as f:
     f.write('"crate","version","license"\n')
     for name, ver, lic in sorted(results):
