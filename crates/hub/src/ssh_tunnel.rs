@@ -152,7 +152,7 @@ fn filter_valid_ssh_host_entries(hosts: &[SshHostEntry]) -> Vec<ResolvedSshHost>
             );
             continue;
         }
-        if !seen.insert(alias.to_string()) {
+        if !seen.insert(alias.to_ascii_lowercase()) {
             tracing::warn!(host = %alias, "Ignoring duplicate entry in ssh_hosts");
             continue;
         }
@@ -236,7 +236,7 @@ fn dedupe_hosts(hosts: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(hosts.len());
     for host in hosts {
-        if seen.insert(host.clone()) {
+        if seen.insert(host.to_ascii_lowercase()) {
             out.push(host.clone());
         } else {
             tracing::warn!(host = %host, "Ignoring duplicate entry in ssh_hosts");
@@ -503,6 +503,24 @@ async fn ssh_config_has_remote_forward(alias: &str) -> Result<bool, String> {
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     Ok(has_remote_forward_in_ssh_g(&stdout))
+}
+
+/// Synchronous `ssh -G` check used only by interactive `--init-config`.
+pub fn host_has_remote_forward_sync(alias: &str) -> Result<bool, String> {
+    let output = std::process::Command::new("ssh")
+        .args(["-G", "--", alias])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("Failed to run `ssh`: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "`ssh -G -- {alias}` failed ({}): {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    Ok(has_remote_forward_in_ssh_g(&String::from_utf8_lossy(&output.stdout)))
 }
 
 fn has_remote_forward_in_ssh_g(output: &str) -> bool {
@@ -1013,7 +1031,7 @@ mod tests {
             },
             SshHostEntry::Name("good-a".into()),
             SshHostEntry::WithPort {
-                host: "good-a".into(),
+                host: "Good-A".into(),
                 remote_port: Some(28983),
             },
             SshHostEntry::WithPort {

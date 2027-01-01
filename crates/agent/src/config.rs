@@ -95,12 +95,10 @@ impl AgentConfig {
             port
         });
 
-        let toml_has_hub = toml_config
-            .hub
-            .as_deref()
-            .is_some_and(|v| !v.trim().is_empty());
+        let toml_hub = toml_config.hub.filter(|v| !v.trim().is_empty());
+        let toml_has_hub = toml_hub.is_some();
         let (hub_url, ssh_tunnel_port) =
-            resolve_hub_url(env_ssh_port, env_hub, toml_ssh_port, toml_config.hub)
+            resolve_hub_url(env_ssh_port, env_hub, toml_ssh_port, toml_hub)
                 .unwrap_or_else(|| {
                     eprintln!("[agent] FATAL: no hub URL or ssh_tunnel_port configured.");
                     eprintln!("[agent] Set 'hub = \"https://...\"' or 'ssh_tunnel_port = <port>' in agent.toml.");

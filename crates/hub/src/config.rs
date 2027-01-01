@@ -230,7 +230,22 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
                         )?;
                         let trimmed = port_str.trim();
                         if trimmed.is_empty() {
-                            break None;
+                            match crate::ssh_tunnel::host_has_remote_forward_sync(&alias) {
+                                Ok(true) => break None,
+                                Ok(false) => {
+                                    eprintln!(
+                                        "No RemoteForward found for '{alias}' in ~/.ssh/config. Enter a remote port (1-65535), or add RemoteForward there later."
+                                    );
+                                    if prompt_yes_no("Keep blank and configure RemoteForward later", false)? {
+                                        break None;
+                                    }
+                                    continue;
+                                }
+                                Err(error) => {
+                                    eprintln!("WARNING: could not verify RemoteForward for '{alias}': {error}");
+                                    break None;
+                                }
+                            }
                         }
                         match trimmed.parse::<u16>().ok().filter(|&p| p > 0) {
                             Some(port) => break Some(port),
