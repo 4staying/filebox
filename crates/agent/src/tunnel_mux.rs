@@ -23,9 +23,12 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::connect_async_with_config;
 
+use filebox_protocol::link::LinkTiming;
+use filebox_protocol::tunnel_pair::{self, Frame};
+use filebox_protocol::tunnel_resume as resume;
 use filebox_protocol::tunnel_mux::{
     self, AdaptiveCompressor, MuxKind, MUX_HEADER_LEN, MUX_INITIAL_WINDOW,
-    MUX_INTERACTIVE_THRESHOLD, MUX_MAX_DATA_CHUNK, MUX_MAX_WINDOW, MUX_MAX_WS_MESSAGE,
+    MUX_INTERACTIVE_THRESHOLD, MUX_MAX_WINDOW,
     RST_BUSY, RST_CLOSED, RST_DISABLED, RST_FLOW_CONTROL, RST_NOT_ALLOWED, RST_PORT_NOT_TRUSTED,
     RST_REFUSED,
 };
@@ -35,11 +38,7 @@ use crate::trusted_ports::TrustedPorts;
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
-const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
-const WRITE_FLUSH_TIMEOUT: Duration = Duration::from_secs(25);
-const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 const COALESCE_MAX_FRAMES: usize = 16;
-const COALESCE_MAX_BYTES: usize = 256 * 1024;
 const PER_STREAM_QUEUE_CAP: usize = 4;
 const INTERACTIVE_BURST_LIMIT: usize = 8;
 
@@ -76,7 +75,7 @@ enum InboundEvent {
 
 struct StreamHandle {
     worker: tokio::task::AbortHandle,
-    inbound_tx: mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: mpsc::Sender<InboundEvent>,
     send_window: Arc<AtomicUsize>,
     send_window_notify: Arc<Notify>,
     recv_budget: Arc<AtomicUsize>,
@@ -99,17 +98,18 @@ struct FairQueueState {
 }
 
 struct LaneOutbound {
-    control_tx: mpsc::UnboundedSender<Message>,
+    control_tx: mpsc::Sender<Message>,
+    overflow: Notify,
     fair: Mutex<FairQueueState>,
     fair_notify: Notify,
     space_notify: Notify,
 }
 
 impl LaneOutbound {
-    fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Message>) {
-        let (control_tx, control_rx) = mpsc::unbounded_channel();
+    fn new() -> (Arc<Self>, mpsc::Receiver<Message>) {
+        let (control_tx, control_rx) = mpsc::channel(4096);
         let outbound = Arc::new(Self {
-            control_tx,
+            control_tx, overflow: Notify::new(),
             fair: Mutex::new(FairQueueState {
                 queues: HashMap::new(),
                 interactive_ring: VecDeque::new(),
@@ -125,7 +125,8 @@ impl LaneOutbound {
     }
 
     fn send_control(&self, msg: Message) {
-        let _ = self.control_tx.send(msg);
+        // OPEN, credit and RST must never be silently discarded.
+        if self.control_tx.try_send(msg).is_err() { self.overflow.notify_one(); }
     }
 
     /// Drop unsent data on either a local or a peer-initiated reset.
@@ -133,15 +134,15 @@ impl LaneOutbound {
         let mut state = self.fair.lock().unwrap();
         if state.queues.remove(&stream_id).is_some() {
             state.enqueued.remove(&stream_id);
+            state.interactive_ring.retain(|&id| id != stream_id);
+            state.bulk_ring.retain(|&id| id != stream_id);
             self.space_notify.notify_waiters();
         }
     }
 
     fn send_rst(&self, stream_id: u32, code: u8) {
         self.discard(stream_id);
-        let _ = self
-            .control_tx
-            .send(Message::Binary(tunnel_mux::encode_rst(stream_id, code).into()));
+        self.send_control(Message::Binary(tunnel_mux::encode_rst(stream_id, code).into()));
     }
 
     fn close(&self) {
@@ -273,43 +274,116 @@ impl LaneOutbound {
     }
 }
 
-pub async fn run_lane(
-    url: String,
-    agent: String,
-    ticket: String,
-    compression: bool,
-    policy: ForwardPolicy,
-    admission: Arc<Semaphore>,
-    bandwidth: Arc<crate::connection::SessionBandwidth>,
-) -> Result<(), Error> {
+type DataSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn dial_lane(url: String, agent: String, ticket: String, link: LinkTiming) -> Result<DataSocket, Error> {
     let mut request = url.into_client_request()?;
     request.headers_mut().insert("x-filebox-ticket", ticket.parse()?);
     request.headers_mut().insert("x-filebox-agent", agent.parse()?);
 
     let config = WebSocketConfig::default()
-        .max_message_size(Some(MUX_MAX_WS_MESSAGE))
-        .max_frame_size(Some(MUX_MAX_WS_MESSAGE))
+        .max_message_size(Some(resume::MAX_MESSAGE))
+        .max_frame_size(Some(resume::MAX_MESSAGE))
         .write_buffer_size(512 * 1024)
         .read_buffer_size(512 * 1024);
 
     let (mut socket, _) = tokio::time::timeout(
-        Duration::from_secs(30),
+        link.lane_open(),
         connect_async_with_config(request, Some(config), true),
     )
     .await??;
 
     tokio::time::timeout(
-        Duration::from_secs(10),
+        link.lane_write(),
         socket.send(Message::Binary(tunnel_mux::encode_lane_ready().into())),
     )
     .await??;
 
-    let (mut sink, mut source) = socket.split();
+    Ok(socket)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_lane(
+    url: String,
+    agent: String,
+    ticket: String,
+    mirror: Option<String>,
+    compression: bool,
+    policy: ForwardPolicy,
+    admission: Arc<Semaphore>,
+    bandwidth: Arc<crate::connection::SessionBandwidth>,
+    link: LinkTiming,
+    recovery: Option<([mpsc::Receiver<String>; 2], tokio::sync::watch::Receiver<Option<tokio::time::Instant>>)>,
+) -> Result<(), Error> {
+    let quality = resume::Quality::new(link);
+    let paired = mirror.is_some();
+    let dial = |ticket| -> tunnel_pair::Dial<_, Error> {
+        Box::pin(dial_lane(url.clone(), agent.clone(), ticket, link))
+    };
+    let socket = tunnel_pair::connect(dial(ticket), mirror.map(dial)).await?;
+    let lease = recovery.as_ref().map(|(_, lease)| lease.clone());
+    let transport = if let Some((slots, _)) = recovery {
+        let slots = slots.map(|rx| Arc::new(tokio::sync::Mutex::new(rx)));
+        let dial_quality = quality.clone();
+        let repair: resume::Repair<_> = Arc::new(move |slot| {
+            let link = dial_quality.current();
+            let (url, agent, rx) = (url.clone(), agent.clone(), slots[slot].clone());
+            Box::pin(async move {
+                let ticket = rx.lock().await.recv().await.ok_or(())?;
+                let result = dial_lane(url, agent, ticket, link).await;
+                tracing::debug!(slot, connected = result.is_ok(), "Forward path repair");
+                result.map_err(|_| ())
+            })
+        });
+        let codec = resume::Codec {
+            data: |m| if let Message::Binary(b) = m { Some(b.as_ref()) } else { None },
+            binary: |b| Message::Binary(b.into()),
+            heartbeat: || Message::Pong(Bytes::new()),
+            closed: |m| matches!(m, Message::Close(_) | Message::Text(_)),
+        };
+        resume::split(socket, paired, true, repair, codec, quality.clone(), None)
+    } else {
+        socket.split(link, |msg| match msg {
+            Message::Binary(_) => Frame::Binary,
+            Message::Ping(_) | Message::Pong(_) => Frame::Control,
+            _ => Frame::Close,
+        })
+    };
+    serve_mux(transport, compression, policy, admission, bandwidth, quality, lease, |port| async move {
+        let tcp = crate::tunnel::dial(port).await?;
+        let _ = tcp.set_nodelay(true);
+        Ok(tcp.into_split())
+    }).await
+}
+
+// Keep dial and transport construction outside the mux. Production always
+// uses the loopback-only dial above. Tests supply bounded in-memory pipes.
+#[allow(clippy::too_many_arguments)]
+async fn serve_mux<D, F, R, W>(
+    (mut sink, mut source, driver): resume::Transport<Message>,
+    compression: bool,
+    policy: ForwardPolicy,
+    admission: Arc<Semaphore>,
+    bandwidth: Arc<crate::connection::SessionBandwidth>,
+    quality: resume::Quality,
+    lease: Option<tokio::sync::watch::Receiver<Option<tokio::time::Instant>>>,
+    dial: D,
+) -> Result<(), Error>
+where
+    D: Fn(u16) -> F,
+    F: std::future::Future<Output = std::io::Result<(R, W)>> + Send + 'static,
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let link = quality.current();
+    let write_timeout = if lease.is_some() { resume::RECOVERY } else { link.lane_write() };
+    let idle_timeout = if lease.is_some() { resume::RECOVERY } else { link.lane_idle() };
     let (outbound, mut control_rx) = LaneOutbound::new();
     let streams: Arc<Mutex<HashMap<u32, StreamHandle>>> = Arc::new(Mutex::new(HashMap::new()));
 
     // Writer loop: drains control first, then fair-scheduled data frames, coalescing
     // immediately-available frames into a single `flush()` with zero artificial delay.
+    let writer_quality = quality.clone();
     let writer_outbound = outbound.clone();
     let writer = async move {
         let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
@@ -343,26 +417,29 @@ pub async fn run_lane(
                 }
             };
 
-            let (first_msg, mut batch_bytes) = first;
-            let mut batch_frames = 1usize;
-            sink.feed(first_msg).await?;
+            // feed can block on a full write buffer before flush is reached.
+            tokio::time::timeout(write_timeout, async {
+                let (first_msg, mut batch_bytes) = first;
+                let mut batch_frames = 1usize;
+                sink.feed(first_msg).await?;
 
-            while batch_frames < COALESCE_MAX_FRAMES && batch_bytes < COALESCE_MAX_BYTES {
-                if let Ok(msg) = control_rx.try_recv() {
-                    batch_bytes += 32;
-                    batch_frames += 1;
-                    sink.feed(msg).await?;
-                } else if let Some((msg, size)) = writer_outbound.try_pop_data() {
-                    batch_bytes += size;
-                    batch_frames += 1;
-                    sink.feed(msg).await?;
-                } else {
-                    break;
+                while batch_frames < COALESCE_MAX_FRAMES && batch_bytes < writer_quality.chunk_bytes() * 4 {
+                    if let Ok(msg) = control_rx.try_recv() {
+                        batch_bytes += 32;
+                        batch_frames += 1;
+                        sink.feed(msg).await?;
+                    } else if let Some((msg, size)) = writer_outbound.try_pop_data() {
+                        batch_bytes += size;
+                        batch_frames += 1;
+                        sink.feed(msg).await?;
+                    } else {
+                        break;
+                    }
                 }
-            }
 
-            if batch_bytes >= 1024 { bandwidth.foreground(batch_bytes); }
-            tokio::time::timeout(WRITE_FLUSH_TIMEOUT, sink.flush()).await??;
+                if batch_bytes >= 1024 { bandwidth.foreground(batch_bytes); }
+                sink.flush().await
+            }).await??;
         }
     };
 
@@ -375,7 +452,7 @@ pub async fn run_lane(
         // cannot keep its stream and admission permit across registrations.
         let mut workers = tokio::task::JoinSet::new();
         loop {
-            let frame = tokio::time::timeout(READ_IDLE_TIMEOUT, source.next()).await?;
+            let frame = tokio::time::timeout(idle_timeout, source.next()).await?;
             match frame {
                 Some(Ok(Message::Binary(raw))) => {
                     let (header, payload) = tunnel_mux::decode_header(&raw, compression)?;
@@ -383,6 +460,10 @@ pub async fn run_lane(
                         MuxKind::Open => {
                             while workers.try_join_next().is_some() {}
                             let port = tunnel_mux::decode_open_port(payload)?;
+                            if lease.as_ref().is_some_and(|l| l.borrow().is_some()) {
+                                reader_outbound.send_rst(header.stream_id, RST_BUSY);
+                                continue;
+                            }
                             if let Err(code) = policy.check(port) {
                                 reader_outbound.send_rst(header.stream_id, code);
                                 continue;
@@ -391,7 +472,7 @@ pub async fn run_lane(
                                 reader_outbound.send_rst(header.stream_id, RST_BUSY);
                                 continue;
                             };
-                            let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+                            let (inbound_tx, inbound_rx) = mpsc::channel(4096 + 2); // Reserve FIN and RST slots.
                             let send_window = Arc::new(AtomicUsize::new(MUX_INITIAL_WINDOW as usize));
                             let send_window_notify = Arc::new(Notify::new());
                             let recv_budget = Arc::new(AtomicUsize::new(MUX_INITIAL_WINDOW as usize));
@@ -406,7 +487,8 @@ pub async fn run_lane(
                                     header.stream_id, port, compression, inbound_rx,
                                     send_window.clone(), send_window_notify.clone(),
                                     recv_budget.clone(), cancelled.clone(),
-                                    reader_outbound.clone(), reader_streams.clone(), permit,
+                                    reader_outbound.clone(), reader_streams.clone(), permit, quality.clone(),
+                                    policy.clone(), dial(port),
                                 ));
                                 map.insert(header.stream_id, StreamHandle {
                                     worker, inbound_tx, send_window, send_window_notify, recv_budget, cancelled,
@@ -429,12 +511,12 @@ pub async fn run_lane(
                                         Ordering::Acquire,
                                         |cur| cur.checked_sub(len),
                                     );
-                                    if prev.is_err() {
+                                    if prev.is_err() || handle.inbound_tx.capacity() <= 2 {
                                         handle.cancelled.store(true, Ordering::Release);
                                         handle.worker.abort();
                                         true
                                     } else {
-                                        let _ = handle.inbound_tx.send(InboundEvent::Data {
+                                        let _ = handle.inbound_tx.try_send(InboundEvent::Data {
                                             compressed: header.is_compressed(),
                                             raw_frame: raw,
                                         });
@@ -452,7 +534,7 @@ pub async fn run_lane(
                         MuxKind::Fin => {
                             let map = reader_streams.lock().unwrap();
                             if let Some(handle) = map.get(&header.stream_id) {
-                                let _ = handle.inbound_tx.send(InboundEvent::Fin);
+                                let _ = handle.inbound_tx.try_send(InboundEvent::Fin);
                             }
                         }
                         MuxKind::Rst => {
@@ -466,10 +548,17 @@ pub async fn run_lane(
                         }
                         MuxKind::WindowUpdate => {
                             let inc = tunnel_mux::decode_window_increment(payload)?;
-                            let map = reader_streams.lock().unwrap();
+                            let mut map = reader_streams.lock().unwrap();
                             if let Some(handle) = map.get(&header.stream_id) {
-                                handle.send_window.fetch_add(inc as usize, Ordering::AcqRel);
-                                handle.send_window_notify.notify_waiters();
+                                if tunnel_mux::grant_credit(&handle.send_window, inc) {
+                                    handle.send_window_notify.notify_waiters();
+                                } else {
+                                    handle.cancelled.store(true, Ordering::Release);
+                                    handle.worker.abort();
+                                    map.remove(&header.stream_id);
+                                    drop(map);
+                                    reader_outbound.send_rst(header.stream_id, RST_FLOW_CONTROL);
+                                }
                             }
                         }
                         MuxKind::LaneReady => {
@@ -491,6 +580,8 @@ pub async fn run_lane(
     };
 
     let result = tokio::select! {
+        _ = outbound.overflow.notified() => Err("Mux control queue saturated".into()),
+        _ = driver => Err("Mux transport closed".into()),
         res = writer => res,
         res = reader => res,
     };
@@ -507,11 +598,11 @@ pub async fn run_lane(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_stream(
+async fn run_stream<R, W>(
     stream_id: u32,
     port: u16,
     compression: bool,
-    mut inbound_rx: mpsc::UnboundedReceiver<InboundEvent>,
+    mut inbound_rx: mpsc::Receiver<InboundEvent>,
     send_window: Arc<AtomicUsize>,
     send_window_notify: Arc<Notify>,
     recv_budget: Arc<AtomicUsize>,
@@ -519,23 +610,38 @@ async fn run_stream(
     outbound: Arc<LaneOutbound>,
     streams: Arc<Mutex<HashMap<u32, StreamHandle>>>,
     _permit: OwnedSemaphorePermit,
-) {
-    let tcp = match tokio::time::timeout(DIAL_TIMEOUT, crate::tunnel::dial(port)).await {
-        Ok(Ok(stream)) => stream,
-        _ => {
+    quality: resume::Quality,
+    policy: ForwardPolicy,
+    dial: impl std::future::Future<Output = std::io::Result<(R, W)>>,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    // This deadline belongs to the local service. A long WAN recovery
+    // budget should not pin an admission permit on a stuck local accept.
+    let dial_timeout = Duration::from_secs(if quality.current() == LinkTiming::Normal { 5 } else { 15 });
+    let (mut tcp_read, mut tcp_write) = match tokio::time::timeout(dial_timeout, dial).await
+        .map_err(std::io::Error::from).and_then(|result| result)
+    {
+        Ok(stream) => stream,
+        Err(error) => {
+            tracing::debug!(port, ?error, "Forward loopback connection failed");
             streams.lock().unwrap().remove(&stream_id);
             outbound.send_rst(stream_id, RST_REFUSED);
             return;
         }
     };
-    let _ = tcp.set_nodelay(true);
-    let (mut tcp_read, mut tcp_write) = tcp.into_split();
+    if let Err(code) = policy.check(port) {
+        streams.lock().unwrap().remove(&stream_id);
+        outbound.send_rst(stream_id, code);
+        return;
+    }
 
     let tx_outbound = outbound.clone();
     let tx_cancelled = cancelled.clone();
     let tx_window_notify = send_window_notify.clone();
     let to_hub = async move {
-        let mut buf = vec![0u8; MUX_MAX_DATA_CHUNK];
+        let mut buf = vec![0u8; tunnel_mux::MUX_MAX_DATA_CHUNK];
         let mut compressor = AdaptiveCompressor::new(compression);
         loop {
             if tx_cancelled.load(Ordering::Acquire) {
@@ -548,7 +654,7 @@ async fn run_stream(
                 }
                 let avail = send_window.load(Ordering::Acquire);
                 if avail > 0 {
-                    break avail.min(MUX_MAX_DATA_CHUNK);
+                    break avail.min(quality.chunk_bytes());
                 }
                 let notified = tx_window_notify.notified();
                 if send_window.load(Ordering::Acquire) > 0 {
@@ -661,6 +767,58 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn paired_lane_keeps_the_same_local_tcp_session_after_a_path_dies() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let hub = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let local = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = local.local_addr().unwrap().port();
+            let policy = ForwardPolicy {
+                enabled: true, trusted_ports: TrustedPorts::Ranges(vec![(port, port)]),
+                allowed_ports: Arc::new(RwLock::new(HashSet::from([port]))),
+            };
+            let limit = Arc::new(Semaphore::new(2));
+            let task = tokio::spawn(run_lane(
+                format!("ws://{}/ws/agent-data", hub.local_addr().unwrap()),
+                "agent".into(), "one".into(), Some("two".into()), true, policy, limit.clone(),
+                Arc::new(crate::connection::SessionBandwidth::new()), LinkTiming::Slow, None,
+            ));
+            let mut a = tokio_tungstenite::accept_async(hub.accept().await.unwrap().0).await.unwrap();
+            assert!(matches!(a.next().await, Some(Ok(Message::Binary(_)))));
+            // First path is usable before the other handshake completes.
+            let open = Message::Binary(tunnel_mux::encode_open(1, port).into());
+            a.send(open.clone()).await.unwrap();
+            let (mut service, _) = local.accept().await.unwrap();
+            service.write_all(b"early").await.unwrap();
+            let first = a.next().await.unwrap().unwrap();
+            let mut b = tokio_tungstenite::accept_async(hub.accept().await.unwrap().0).await.unwrap();
+            assert!(matches!(b.next().await, Some(Ok(Message::Binary(_)))));
+            assert_eq!(b.next().await.unwrap().unwrap(), first);
+            let mut encoder = AdaptiveCompressor::new(true);
+            let data = Message::Binary(encoder.encode_data(1, b"same").unwrap().into());
+            a.send(data.clone()).await.unwrap();
+            let mut bytes = [0; 4];
+            service.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"same");
+            drop(a);
+            // A late duplicate Open and two identical *distinct* messages.
+            b.send(open).await.unwrap();
+            b.send(data.clone()).await.unwrap();
+            b.send(data).await.unwrap();
+            b.send(Message::Binary(tunnel_mux::encode_fin(1).into())).await.unwrap();
+            let mut tail = Vec::new();
+            service.read_to_end(&mut tail).await.unwrap();
+            assert_eq!(tail, b"same");
+            assert_eq!(limit.available_permits(), 1);
+            service.write_all(b"after").await.unwrap();
+            let msg = b.next().await.unwrap().unwrap().into_data();
+            assert_eq!(tunnel_mux::decode_header(&msg, true).unwrap().1, b"after");
+            drop(b);
+            assert!(task.await.unwrap().is_err());
+            assert_eq!(limit.available_permits(), 2);
+        }).await.expect("pair stopped making progress");
+    }
+
+    #[tokio::test]
     async fn aborting_lane_releases_silent_loopback_stream_and_permit() {
         let hub = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let local = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -673,8 +831,8 @@ mod tests {
         let limit = Arc::new(Semaphore::new(1));
         let task = tokio::spawn(run_lane(
             format!("ws://{}/ws/agent-data", hub.local_addr().unwrap()),
-            "agent".into(), "ticket".into(), true, policy, limit.clone(),
-            Arc::new(crate::connection::SessionBandwidth::new()),
+            "agent".into(), "ticket".into(), None, true, policy, limit.clone(),
+            Arc::new(crate::connection::SessionBandwidth::new()), LinkTiming::Normal, None,
         ));
         let mut lane = tokio_tungstenite::accept_async(hub.accept().await.unwrap().0).await.unwrap();
         assert!(matches!(lane.next().await, Some(Ok(Message::Binary(_)))));
@@ -701,3 +859,7 @@ mod tests {
         assert_eq!(limit.available_permits(), 1);
     }
 }
+
+#[cfg(test)]
+#[path = "tunnel_resume_tests.rs"]
+mod resume_tests;

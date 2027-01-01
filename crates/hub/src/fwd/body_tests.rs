@@ -136,6 +136,26 @@ async fn workers_classic_module_shared_and_mime_gates() {
 }
 
 #[tokio::test]
+async fn streaming_media_types_bypass_proxy_buffering_and_browser_compression() {
+    let mut req = request("empty");
+    req.insert(header::ACCEPT, "text/html, text/event-stream;q=0.0, */*".parse().unwrap());
+    assert!(!streaming_request(&req));
+    req.insert(header::ACCEPT_ENCODING, "zstd, gzip".parse().unwrap());
+    for kind in ["Application/X-Ndjson", "application/ndjson", "application/json-seq", "application/stream+json"] {
+        req.insert(header::ACCEPT, format!("text/plain, {kind};q=0.7").parse().unwrap());
+        assert!(streaming_request(&req));
+        let mut hdrs = headers();
+        hdrs.insert(header::CONTENT_TYPE, format!("{kind}; charset=utf-8").parse().unwrap());
+        let line = "{\"count\":1}\n".repeat(400);
+        assert!(streaming_response(&hdrs));
+        let result = render(Body::from(line.clone()), &mut hdrs, Method::GET, StatusCode::OK, req.clone()).await.unwrap();
+        assert_eq!(result, line.as_bytes());
+        assert_eq!(hdrs["x-accel-buffering"], "no");
+        assert!(!hdrs.contains_key(header::CONTENT_ENCODING));
+    }
+}
+
+#[tokio::test]
 async fn sse_is_not_buffered_recompressed_or_injected() {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, io::Error>>(1);
     tx.send(Ok(Bytes::from_static(b"data: first\n\n"))).await.unwrap();

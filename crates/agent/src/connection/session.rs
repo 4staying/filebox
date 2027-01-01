@@ -29,6 +29,7 @@ pub(super) enum DisconnectReason {
 /// and start bounded work, but never access or wait on the socket writer.
 pub(super) struct ConnectionSession<'a> {
     runtime: &'a mut AgentRuntime,
+    link: filebox_protocol::tunnel_resume::Quality,
     assigned_agent_id: String,
     writer: ConnectionWriter,
     control_tx: mpsc::Sender<Message>,
@@ -54,7 +55,15 @@ pub(super) struct ConnectionSession<'a> {
 }
 
 impl<'a> ConnectionSession<'a> {
+    #[cfg(test)]
     pub(super) fn new<W>(runtime: &'a mut AgentRuntime, write: W, assigned_agent_id: String) -> Self
+    where
+        W: SinkExt<Message> + Unpin + Send + 'static,
+    {
+        Self::with_link(runtime, write, assigned_agent_id, LinkTiming::Normal)
+    }
+
+    pub(super) fn with_link<W>(runtime: &'a mut AgentRuntime, write: W, assigned_agent_id: String, link: LinkTiming) -> Self
     where
         W: SinkExt<Message> + Unpin + Send + 'static,
     {
@@ -67,7 +76,7 @@ impl<'a> ConnectionSession<'a> {
         let (dir_tx, dir_rx) = mpsc::channel(32);
         let (control_tx, control_rx) = mpsc::channel(CONTROL_QUEUE_CAPACITY);
         let (wiring_tx, wiring_rx) = mpsc::channel(1);
-        let bandwidth = Arc::new(SessionBandwidth::new());
+        let bandwidth = runtime.forwarding.bandwidth.clone();
         // <FILEBOX_SPECIFIC_CODE>
         // Register foreground load probes with the session resource governor (zero scan work).
         {
@@ -84,22 +93,23 @@ impl<'a> ConnectionSession<'a> {
             }));
         }
         // </FILEBOX_SPECIFIC_CODE>
+        let link = filebox_protocol::tunnel_resume::Quality::new(link);
         let writer = ConnectionWriter(tokio::spawn(run_connection_writer_with_framed(
             write,
             control_rx,
             vec![fs_rx],
             vec![search_rx, office_rx, stats_rx, dir_rx, temp_rx, failure_rx],
-            bandwidth.clone(),
+            bandwidth.clone(), link.clone(),
         )));
-        let allowed_forward_ports = Arc::new(std::sync::RwLock::new(
-            runtime.resource_mgr.config.forwards.iter().map(|f| f.port).collect(),
-        ));
+        let allowed_forward_ports = runtime.forwarding.allowed.clone();
+        *allowed_forward_ports.write().unwrap() = runtime.resource_mgr.config.forwards.iter().map(|f| f.port).collect();
+        let tunnel_admission = runtime.forwarding.admission.clone();
         Self {
-            runtime, assigned_agent_id, writer, control_tx, search_tx, office_tx, session_failures, bandwidth,
+            runtime, link, assigned_agent_id, writer, control_tx, search_tx, office_tx, session_failures, bandwidth,
             wiring_tx, wiring_rx,
             stats_tx, fs_tx, temp_tx, dir_tx,
             fs_admission: Arc::new(Semaphore::new(FS_MAX_INFLIGHT)),
-            tunnel_admission: Arc::new(Semaphore::new(256)),
+            tunnel_admission,
             allowed_forward_ports,
             stats_admission: Arc::new(Semaphore::new(8)),
             dir_list_admission: Arc::new(Semaphore::new(DIR_LIST_MAX_INFLIGHT)),
@@ -138,8 +148,8 @@ impl<'a> ConnectionSession<'a> {
                     self.runtime.resource_mgr.finish_save().await;
                     self.save_wiring(request, change);
                 }
-                _ = tokio::time::sleep_until(last_message + NO_MESSAGE_TIMEOUT) => {
-                    tracing::warn!("No message from hub in {}s, reconnecting", NO_MESSAGE_TIMEOUT.as_secs());
+                _ = tokio::time::sleep_until(last_message + self.link.current().agent_idle()) => {
+                    tracing::warn!("No message from hub in {}s, reconnecting", self.link.current().agent_idle().as_secs());
                     return DisconnectReason::InboundTimeout;
                 }
                 message = read.next(), if control_ready => {
@@ -160,7 +170,7 @@ impl<'a> ConnectionSession<'a> {
                                 tokio::select! {
                                     _ = finish => {}
                                     _ = &mut self.writer.0 => return DisconnectReason::WriterStopped,
-                                    _ = tokio::time::sleep_until(last_message + NO_MESSAGE_TIMEOUT) =>
+                                    _ = tokio::time::sleep_until(last_message + self.link.current().agent_idle()) =>
                                         return DisconnectReason::InboundTimeout,
                                 }
                                 if let Err(reason) = self.dispatch(message) { return reason; }
@@ -236,12 +246,49 @@ impl<'a> ConnectionSession<'a> {
                 }
                 Ok(())
             }
-            HubMessage::TunnelMuxOpen { ticket, compression } => {
+            HubMessage::TunnelProbe { measured_ms } => {
+                self.link.observe(Duration::from_millis(measured_ms));
+                self.handle_control(HubMessage::Ping)
+            }
+            HubMessage::TunnelLease { epoch } if self.runtime.port_forward => {
+                self.runtime.forwarding.bind(epoch);
+                Ok(())
+            }
+            HubMessage::TunnelRepair { epoch, lane, slot, ticket } => {
+                let result = if self.runtime.port_forward {
+                    self.runtime.forwarding.repair(epoch, lane, slot, ticket.clone())
+                } else { Err("disabled") };
+                let Err(code) = result else { return Ok(()); };
+                if !queue_agent_message(&self.control_tx, &AgentMessage::TunnelFailed { ticket, code: code.into() }) {
+                    return Err(DisconnectReason::ControlQueueClosed);
+                }
+                Ok(())
+            }
+            HubMessage::TunnelStart { epoch, lane, ticket, mirror } => {
+                let policy = crate::tunnel_mux::ForwardPolicy {
+                    enabled: self.runtime.port_forward,
+                    trusted_ports: self.runtime.resource_mgr.trusted_ports.clone(),
+                    allowed_ports: self.allowed_forward_ports.clone(),
+                };
+                let url = build_ws_url(&self.runtime.hub_url).replace("/ws/agent", "/ws/agent-data");
+                if self.runtime.port_forward && self.runtime.forwarding.start(epoch, lane, url,
+                    self.runtime.stable_agent_id.clone(), ticket.clone(), mirror.clone(), policy, self.link.current()) {
+                    return Ok(());
+                }
+                for ticket in std::iter::once(ticket).chain(mirror) {
+                    if !queue_agent_message(&self.control_tx, &AgentMessage::TunnelFailed { ticket, code: "refused".into() }) {
+                        return Err(DisconnectReason::ControlQueueClosed);
+                    }
+                }
+                Ok(())
+            }
+            HubMessage::TunnelMuxOpen { ticket, compression, mirror } => {
                 if !self.runtime.port_forward {
                     if !queue_agent_message(&self.control_tx, &AgentMessage::TunnelFailed { ticket, code: "disabled".into() }) {
                         return Err(DisconnectReason::ControlQueueClosed);
                     }
                 } else {
+                    let link = self.link.current();
                     let policy = crate::tunnel_mux::ForwardPolicy {
                         enabled: self.runtime.port_forward,
                         trusted_ports: self.runtime.resource_mgr.trusted_ports.clone(),
@@ -253,8 +300,12 @@ impl<'a> ConnectionSession<'a> {
                     let agent = self.runtime.stable_agent_id.clone();
                     let tx = self.control_tx.clone();
                     self.tasks.spawn(async move {
-                        if let Err(error) = crate::tunnel_mux::run_lane(url, agent, ticket.clone(), compression, policy, admission, bandwidth).await {
+                        if let Err(error) = crate::tunnel_mux::run_lane(url, agent, ticket.clone(), mirror.clone(), compression, policy, admission, bandwidth, link, None).await {
                             tracing::debug!(%error, "Multiplexed forward tunnel lane ended");
+                            if let Some(ticket) = mirror {
+                                let failure = AgentMessage::TunnelFailed { ticket, code: "refused".into() };
+                                let _ = tx.send(Message::Text(serde_json::to_string(&failure).unwrap().into())).await;
+                            }
                             let response = AgentMessage::TunnelFailed { ticket, code: "refused".into() };
                             let _ = tx.send(Message::Text(serde_json::to_string(&response).unwrap().into())).await;
                         }
@@ -297,6 +348,7 @@ impl<'a> ConnectionSession<'a> {
     fn cancel_work(&mut self) {
         if self.cancelled { return; }
         self.cancelled = true;
+        self.runtime.forwarding.suspend();
         if let Ok(map) = self.fs_cancellations.lock() {
             for cancellation in map.values() { cancellation.cancel(); }
         }

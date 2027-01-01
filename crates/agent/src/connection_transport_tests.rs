@@ -1,6 +1,20 @@
 use super::*;
 use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
 
+#[tokio::test(start_paused = true)]
+async fn high_latency_control_survives_a_pause_but_still_expires() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut runtime = AgentRuntime::for_tests(temp.path());
+    let mut session = ConnectionSession::with_link(
+        &mut runtime, futures_util::sink::drain(), "test".into(), LinkTiming::Slow,
+    );
+    let mut input = futures_util::stream::pending::<Result<Message, std::io::Error>>();
+    let start = tokio::time::Instant::now();
+    let reason = session.drive(&mut input).await;
+    assert_eq!(reason, DisconnectReason::InboundTimeout);
+    assert_eq!(start.elapsed(), LinkTiming::Slow.agent_idle());
+}
+
 fn chunk(index: u64) -> AgentMessage {
     AgentMessage::FileChunk {
         req_id: format!("file-{index}"), offset: index * 4096,
@@ -115,10 +129,14 @@ async fn start_test_connection() -> (
         temp_dir: None, temp_upload_name: None,
     };
     let mut runtime = AgentRuntime::for_tests(temp.path());
-    let agent = tokio::spawn(async move {
-        run_one_connection(&format!("ws://{address}/ws/agent"), &config, &mut runtime).await;
+    let mut agent = tokio::spawn(async move {
+        let mut timeout = CONNECT_TIMEOUT;
+        run_one_connection(&format!("ws://{address}/ws/agent"), &config, &mut runtime, &mut timeout).await;
     });
-    let (socket, _) = listener.accept().await.unwrap();
+    let (socket, _) = tokio::select! {
+        accepted = listener.accept() => accepted.unwrap(),
+        result = &mut agent => panic!("agent exited before the loopback handshake: {result:?}"),
+    };
     let mut hub = tokio_tungstenite::accept_async(socket).await.unwrap();
     let auth = hub.next().await.unwrap().unwrap();
     assert!(matches!(serde_json::from_str::<AgentMessage>(auth.to_text().unwrap()).unwrap(), AgentMessage::Auth { .. }));

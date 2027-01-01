@@ -173,6 +173,13 @@ pub struct Capabilities {
     /// forwarding. Defaults to `false` for rolling upgrades.
     #[serde(default)]
     pub tunnel_mux: bool,
+    /// Both sockets of a paired lane carry the same ordered binary frames.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tunnel_pair: bool,
+    /// Per-process, memory-only proof of continuity over an authenticated
+    /// registration. Taken out of the capabilities before publishing them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_resume_v2: Option<uuid::Uuid>,
     /// Only advertise dedicated sockets. A peer using the old inline protocol
     /// must not send multi-MiB session replies on the main WebSocket.
     #[serde(default, rename = "session_manager_data")]
@@ -208,6 +215,8 @@ impl Default for Capabilities {
             temp_upload: false,
             binary_file_chunks: false,
             tunnel_mux: false,
+            tunnel_pair: false,
+            tunnel_resume_v2: None,
             session_manager: false,
             session_scan_tasks: false,
         }

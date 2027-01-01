@@ -29,9 +29,12 @@ use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit};
 use tokio_util::sync::CancellationToken;
 
 use filebox_protocol::message::HubMessage;
+use filebox_protocol::link::LinkTiming;
+use filebox_protocol::tunnel_pair::{self, Frame};
+use filebox_protocol::tunnel_resume as resume;
 use filebox_protocol::tunnel_mux::{
     self, AdaptiveCompressor, MuxKind, MUX_HEADER_LEN, MUX_INITIAL_WINDOW,
-    MUX_INTERACTIVE_THRESHOLD, MUX_MAX_DATA_CHUNK, MUX_MAX_WINDOW, RST_CLOSED, RST_FLOW_CONTROL,
+    MUX_INTERACTIVE_THRESHOLD, MUX_MAX_WINDOW, RST_CLOSED, RST_FLOW_CONTROL,
     RST_PORT_NOT_TRUSTED,
 };
 
@@ -40,11 +43,7 @@ use crate::state::AppState;
 
 const DEFAULT_MAX_MUX_LANES: usize = 4;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
-const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
-const WRITE_FLUSH_TIMEOUT: Duration = Duration::from_secs(25);
-const LANE_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 const COALESCE_MAX_FRAMES: usize = 16;
-const COALESCE_MAX_BYTES: usize = 256 * 1024;
 const PER_STREAM_QUEUE_CAP: usize = 4;
 const INTERACTIVE_BURST_LIMIT: usize = 8;
 
@@ -60,6 +59,37 @@ fn max_mux_lanes() -> usize {
             .map(|n| n.clamp(1, 8))
             .unwrap_or(DEFAULT_MAX_MUX_LANES)
     })
+}
+
+/// Reserve physical sockets within the configured cap. Never place a
+/// background transfer on the pair used by a live WebSocket or event stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Group {
+    Shared,
+    Ordinary(usize),
+    Stream,
+    Pair,
+}
+
+impl Group {
+    pub(super) fn select(link: LinkTiming, supported: bool, streaming: bool) -> Self {
+        Self::plan(link, supported, streaming, max_mux_lanes())
+    }
+
+    fn plan(link: LinkTiming, supported: bool, streaming: bool, cap: usize) -> Self {
+        if (link == LinkTiming::Normal && !supported) || cap < 2 { return Self::Shared; }
+        let pair = supported && cap >= 3;
+        if !streaming { return Self::Ordinary(cap - if pair { 2 } else { 1 }); }
+        if pair { Self::Pair } else { Self::Stream }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::Shared => max_mux_lanes(),
+            Self::Ordinary(n) => n,
+            Self::Stream | Self::Pair => 1,
+        }
+    }
 }
 
 pub(crate) struct MuxTicket {
@@ -134,7 +164,7 @@ enum InboundEvent {
 }
 
 struct StreamEntry {
-    inbound_tx: mpsc::UnboundedSender<InboundEvent>,
+    inbound_tx: mpsc::Sender<InboundEvent>,
     send_window: Arc<AtomicUsize>,
     write_waker: Arc<Mutex<Option<Waker>>>,
     recv_budget: Arc<AtomicUsize>,
@@ -159,16 +189,17 @@ struct FairQueueState {
 }
 
 struct LaneOutbound {
-    control_tx: mpsc::UnboundedSender<Message>,
+    control_tx: mpsc::Sender<Message>,
+    overflow: Notify,
     fair: Mutex<FairQueueState>,
     fair_notify: Notify,
 }
 
 impl LaneOutbound {
-    fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Message>) {
-        let (control_tx, control_rx) = mpsc::unbounded_channel();
+    fn new() -> (Arc<Self>, mpsc::Receiver<Message>) {
+        let (control_tx, control_rx) = mpsc::channel(4096);
         let outbound = Arc::new(Self {
-            control_tx,
+            control_tx, overflow: Notify::new(),
             fair: Mutex::new(FairQueueState {
                 queues: HashMap::new(),
                 write_wakers: HashMap::new(),
@@ -184,23 +215,28 @@ impl LaneOutbound {
     }
 
     fn send_control(&self, msg: Message) {
-        let _ = self.control_tx.send(msg);
+        // OPEN, credit and RST must never be silently discarded.
+        if self.control_tx.try_send(msg).is_err() { self.overflow.notify_one(); }
     }
 
-    fn send_rst(&self, stream_id: u32, code: u8) {
+    fn discard(&self, stream_id: u32) {
         let waker = {
             let mut state = self.fair.lock().unwrap();
             if state.queues.remove(&stream_id).is_some() {
                 state.enqueued.remove(&stream_id);
+                state.interactive_ring.retain(|&id| id != stream_id);
+                state.bulk_ring.retain(|&id| id != stream_id);
             }
             state.write_wakers.remove(&stream_id)
         };
         if let Some(w) = waker {
             w.wake();
         }
-        let _ = self
-            .control_tx
-            .send(Message::Binary(tunnel_mux::encode_rst(stream_id, code).into()));
+    }
+
+    fn send_rst(&self, stream_id: u32, code: u8) {
+        self.discard(stream_id);
+        self.send_control(Message::Binary(tunnel_mux::encode_rst(stream_id, code).into()));
     }
 
     fn close(&self) {
@@ -326,6 +362,10 @@ impl LaneOutbound {
 }
 
 pub(crate) struct MuxLane {
+    paths: Arc<resume::Paths>,
+    quality: resume::Quality,
+    streaming: AtomicUsize,
+    degraded: Arc<AtomicBool>,
     alive: AtomicBool,
     next_stream_id: AtomicU32,
     active_streams: AtomicUsize,
@@ -339,25 +379,74 @@ impl MuxLane {
         self.alive.load(Ordering::Acquire) && !self.cancel.is_cancelled()
     }
 
+    fn accepts_open(&self) -> bool { self.is_alive() && self.paths.available() }
+
+    fn reusable(&self) -> bool {
+        if !self.is_alive() { return false; }
+        // A partial dial can still serve its first request. After a path
+        // failure keep live sessions intact, then renew both single-use
+        // tickets on the next request once the lane has drained.
+        if self.degraded.load(Ordering::Acquire) && self.next_stream_id.load(Ordering::Relaxed) > 1 {
+            let streams = self.streams.lock().unwrap();
+            if streams.is_empty() && self.active_count() == 0 {
+                self.cancel.cancel();
+                return false;
+            }
+        }
+        true
+    }
+
     fn active_count(&self) -> usize {
         self.active_streams.load(Ordering::Relaxed)
     }
 
-    fn spawn(socket: WebSocket, generation_cancel: CancellationToken) -> Arc<Self> {
+    fn spawn(socket: tunnel_pair::Ready<WebSocket, StatusCode>, cancel: CancellationToken, link: LinkTiming,
+        repair: Option<resume::Repair<WebSocket>>, paired: bool, paths: Arc<resume::Paths>) -> Arc<Self> {
+        let quality = resume::Quality::new(link);
+        let resumable = repair.is_some();
+        let degraded = if resumable { Arc::new(AtomicBool::new(false)) } else { socket.degraded.clone() };
+        let transport = if let Some(repair) = repair {
+            let codec = resume::Codec {
+                data: |m| if let Message::Binary(b) = m { Some(b.as_ref()) } else { None },
+                binary: |b| Message::Binary(b.into()),
+                heartbeat: || Message::Pong(Bytes::new()),
+                closed: |m| matches!(m, Message::Close(_) | Message::Text(_)),
+            };
+            resume::split(socket, paired, false, repair, codec, quality.clone(), Some(paths.clone()))
+        } else {
+            socket.split(link, |msg| match msg {
+                Message::Binary(_) => Frame::Binary,
+                Message::Ping(_) | Message::Pong(_) => Frame::Control,
+                _ => Frame::Close,
+            })
+        };
+        Self::serve(transport, cancel, quality, degraded, resumable, paths)
+    }
+
+    fn serve(
+        (mut sink, mut source, driver): resume::Transport<Message>,
+        cancel: CancellationToken,
+        quality: resume::Quality,
+        degraded: Arc<AtomicBool>,
+        resumable: bool,
+        paths: Arc<resume::Paths>,
+    ) -> Arc<Self> {
+        let link = quality.current();
+        let write_timeout = if resumable { resume::RECOVERY } else { link.lane_write() };
+        let idle_timeout = if resumable { resume::RECOVERY } else { link.lane_idle() };
         let (outbound, mut control_rx) = LaneOutbound::new();
         let lane = Arc::new(Self {
+            paths, quality: quality.clone(), streaming: AtomicUsize::new(0), degraded,
             alive: AtomicBool::new(true),
             next_stream_id: AtomicU32::new(1),
             active_streams: AtomicUsize::new(0),
             outbound: outbound.clone(),
             streams: Arc::new(Mutex::new(HashMap::new())),
-            cancel: generation_cancel.child_token(),
+            cancel,
         });
 
         let lane_driver = lane.clone();
         tokio::spawn(async move {
-            let (mut sink, mut source) = socket.split();
-
             let writer_outbound = lane_driver.outbound.clone();
             let writer = async move {
                 let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
@@ -391,28 +480,28 @@ impl MuxLane {
                         }
                     };
 
-                    let (first_msg, mut batch_bytes) = first;
-                    let mut batch_frames = 1usize;
-                    sink.feed(first_msg).await.map_err(io::Error::other)?;
+                    // feed can block on a full write buffer before flush is reached.
+                    tokio::time::timeout(write_timeout, async {
+                        let (first_msg, mut batch_bytes) = first;
+                        let mut batch_frames = 1usize;
+                        sink.feed(first_msg).await.map_err(io::Error::other)?;
 
-                    while batch_frames < COALESCE_MAX_FRAMES && batch_bytes < COALESCE_MAX_BYTES {
-                        if let Ok(msg) = control_rx.try_recv() {
-                            batch_bytes += 32;
-                            batch_frames += 1;
-                            sink.feed(msg).await.map_err(io::Error::other)?;
-                        } else if let Some((msg, size)) = writer_outbound.try_pop_data() {
-                            batch_bytes += size;
-                            batch_frames += 1;
-                            sink.feed(msg).await.map_err(io::Error::other)?;
-                        } else {
-                            break;
+                        while batch_frames < COALESCE_MAX_FRAMES && batch_bytes < quality.chunk_bytes() * 4 {
+                            if let Ok(msg) = control_rx.try_recv() {
+                                batch_bytes += 32;
+                                batch_frames += 1;
+                                sink.feed(msg).await.map_err(io::Error::other)?;
+                            } else if let Some((msg, size)) = writer_outbound.try_pop_data() {
+                                batch_bytes += size;
+                                batch_frames += 1;
+                                sink.feed(msg).await.map_err(io::Error::other)?;
+                            } else {
+                                break;
+                            }
                         }
-                    }
 
-                    tokio::time::timeout(WRITE_FLUSH_TIMEOUT, sink.flush())
-                        .await
-                        .map_err(io::Error::other)?
-                        .map_err(io::Error::other)?;
+                        sink.flush().await.map_err(io::Error::other)
+                    }).await.map_err(io::Error::other)??;
                 }
             };
 
@@ -420,7 +509,7 @@ impl MuxLane {
             let reader_streams = lane_driver.streams.clone();
             let reader = async move {
                 loop {
-                    let frame = tokio::time::timeout(READ_IDLE_TIMEOUT, source.next())
+                    let frame = tokio::time::timeout(idle_timeout, source.next())
                         .await
                         .map_err(io::Error::other)?;
                     match frame {
@@ -441,16 +530,16 @@ impl MuxLane {
                                                 Ordering::Acquire,
                                                 |cur| cur.checked_sub(len),
                                             );
-                                            if prev.is_err() {
+                                            if prev.is_err() || entry.inbound_tx.capacity() <= 2 {
                                                 entry.cancelled.store(true, Ordering::Release);
                                                 entry.reset_code.store(RST_FLOW_CONTROL, Ordering::Release);
-                                                let _ = entry.inbound_tx.send(InboundEvent::Rst(RST_FLOW_CONTROL));
+                                                let _ = entry.inbound_tx.try_send(InboundEvent::Rst(RST_FLOW_CONTROL));
                                                 if let Some(w) = entry.write_waker.lock().unwrap().take() {
                                                     w.wake();
                                                 }
                                                 true
                                             } else {
-                                                let _ = entry.inbound_tx.send(InboundEvent::Data {
+                                                let _ = entry.inbound_tx.try_send(InboundEvent::Data {
                                                     compressed: header.is_compressed(),
                                                     raw_frame: raw,
                                                 });
@@ -468,7 +557,7 @@ impl MuxLane {
                                 MuxKind::Fin => {
                                     let map = reader_streams.lock().unwrap();
                                     if let Some(entry) = map.get(&header.stream_id) {
-                                        let _ = entry.inbound_tx.send(InboundEvent::Fin);
+                                        let _ = entry.inbound_tx.try_send(InboundEvent::Fin);
                                     }
                                 }
                                 MuxKind::Rst => {
@@ -479,7 +568,8 @@ impl MuxLane {
                                     {
                                         entry.cancelled.store(true, Ordering::Release);
                                         entry.reset_code.store(code, Ordering::Release);
-                                        let _ = entry.inbound_tx.send(InboundEvent::Rst(code));
+                                        reader_outbound.discard(header.stream_id);
+                                        let _ = entry.inbound_tx.try_send(InboundEvent::Rst(code));
                                         if let Some(w) = entry.write_waker.lock().unwrap().take() {
                                             w.wake();
                                         }
@@ -488,16 +578,21 @@ impl MuxLane {
                                 MuxKind::WindowUpdate => {
                                     let inc = tunnel_mux::decode_window_increment(payload)
                                         .map_err(io::Error::other)?;
-                                    let wake = {
-                                        let map = reader_streams.lock().unwrap();
-                                        map.get(&header.stream_id).and_then(|entry| {
-                                            entry.send_window.fetch_add(inc as usize, Ordering::AcqRel);
-                                            entry.write_waker.lock().unwrap().take()
-                                        })
+                                    let (wake, valid) = {
+                                        let mut map = reader_streams.lock().unwrap();
+                                        let Some(entry) = map.get(&header.stream_id) else { continue; };
+                                        let valid = tunnel_mux::grant_credit(&entry.send_window, inc);
+                                        if !valid {
+                                            entry.cancelled.store(true, Ordering::Release);
+                                            entry.reset_code.store(RST_FLOW_CONTROL, Ordering::Release);
+                                            let _ = entry.inbound_tx.try_send(InboundEvent::Rst(RST_FLOW_CONTROL));
+                                        }
+                                        let wake = entry.write_waker.lock().unwrap().take();
+                                        if !valid { map.remove(&header.stream_id); }
+                                        (wake, valid)
                                     };
-                                    if let Some(w) = wake {
-                                        w.wake();
-                                    }
+                                    if !valid { reader_outbound.send_rst(header.stream_id, RST_FLOW_CONTROL); }
+                                    if let Some(w) = wake { w.wake(); }
                                 }
                                 MuxKind::Open | MuxKind::LaneReady => {
                                     return Err::<(), io::Error>(io::Error::other("Unexpected mux frame from agent"));
@@ -516,12 +611,15 @@ impl MuxLane {
             let lane_cancel = lane_driver.cancel.clone();
             tokio::select! {
                 _ = lane_cancel.cancelled() => {}
-                _ = writer => {}
-                _ = reader => {}
+                _ = lane_driver.outbound.overflow.notified() => tracing::warn!("Mux control queue saturated"),
+                _ = driver => tracing::warn!(streams = lane_driver.active_count(), "Forward ACK progress deadline expired"),
+                result = writer => tracing::debug!(?result, ?link, "Forward lane writer ended"),
+                result = reader => tracing::debug!(?result, ?link, "Forward lane reader ended"),
             }
 
             // Tear down lane and wake every stream attached to it.
             lane_driver.alive.store(false, Ordering::Release);
+            lane_driver.paths.wake_waiters();
             lane_driver.outbound.close();
             let remaining: Vec<StreamEntry> = lane_driver
                 .streams
@@ -553,7 +651,7 @@ impl MuxLane {
         cancel: CancellationToken,
         permit: OwnedSemaphorePermit,
     ) -> Result<MuxStream, OwnedSemaphorePermit> {
-        if !self.is_alive() {
+        if !self.accepts_open() || cancel.is_cancelled() {
             return Err(permit);
         }
         let stream_id = loop {
@@ -563,7 +661,7 @@ impl MuxLane {
             }
         };
 
-        let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+        let (inbound_tx, inbound_rx) = mpsc::channel(4096 + 2); // Reserve FIN and RST slots.
         let send_window = Arc::new(AtomicUsize::new(MUX_INITIAL_WINDOW as usize));
         let write_waker = Arc::new(Mutex::new(None));
         let recv_budget = Arc::new(AtomicUsize::new(MUX_INITIAL_WINDOW as usize));
@@ -572,9 +670,10 @@ impl MuxLane {
 
         {
             let mut map = self.streams.lock().unwrap();
-            if !self.is_alive() {
+            if !self.accepts_open() || cancel.is_cancelled() {
                 return Err(permit);
             }
+            self.active_streams.fetch_add(1, Ordering::Relaxed);
             map.insert(
                 stream_id,
                 StreamEntry {
@@ -588,7 +687,6 @@ impl MuxLane {
             );
         }
 
-        self.active_streams.fetch_add(1, Ordering::Relaxed);
         // 0-RTT Open: queued on the control plane, which always drains ahead of
         // the stream's first Data frame and coalesces into the same WS flush.
         self.outbound
@@ -613,6 +711,7 @@ impl MuxLane {
             received_any_data: Arc::new(AtomicBool::new(false)),
             cancel,
             _permit: permit,
+            ordinary_permit: None,
         })
     }
 }
@@ -620,7 +719,7 @@ impl MuxLane {
 pub(super) struct MuxStream {
     lane: Arc<MuxLane>,
     stream_id: u32,
-    inbound_rx: mpsc::UnboundedReceiver<InboundEvent>,
+    inbound_rx: mpsc::Receiver<InboundEvent>,
     read_buf: Bytes,
     read_eof: bool,
     write_fin_sent: bool,
@@ -636,6 +735,7 @@ pub(super) struct MuxStream {
     pub(super) received_any_data: Arc<AtomicBool>,
     cancel: CancellationToken,
     _permit: OwnedSemaphorePermit,
+    pub(super) ordinary_permit: Option<OwnedSemaphorePermit>,
 }
 
 impl Drop for MuxStream {
@@ -802,7 +902,7 @@ impl AsyncWrite for MuxStream {
             }
         }
 
-        let chunk_len = buf.len().min(MUX_MAX_DATA_CHUNK).min(avail);
+        let chunk_len = buf.len().min(this.lane.quality.chunk_bytes()).min(avail);
         let frame = this
             .compressor
             .encode_data(this.stream_id, &buf[..chunk_len])
@@ -847,12 +947,31 @@ pub(super) struct Affinity {
     lane: Weak<MuxLane>,
 }
 
+// A streamed response may have arrived for an ordinary Accept: */* request.
+// Avoid sending subsequent downloads here, without moving the live request.
+pub(super) struct StreamingLease(Arc<MuxLane>);
+
+impl Drop for StreamingLease {
+    fn drop(&mut self) {
+        if self.0.streaming.fetch_sub(1, Ordering::Relaxed) == 1 {
+            self.0.paths.wake_waiters();
+        }
+    }
+}
+
 impl Affinity {
+    pub(super) fn protect(&self) -> Option<StreamingLease> {
+        let lane = self.lane.upgrade()?;
+        lane.streaming.fetch_add(1, Ordering::Relaxed);
+        Some(StreamingLease(lane))
+    }
+
     pub(super) fn has_spare(&self) -> bool {
-        let Some(lane) = self.lane.upgrade() else { return false; };
+        let Some(lane) = self.lane.upgrade() else { return true; };
+        if !lane.accepts_open() || lane.streaming.load(Ordering::Relaxed) != 0 { return true; }
         if lane.active_count() < 2 { return false; }
         self.pool.upgrade().is_some_and(|pool| {
-            pool.state.lock().unwrap().lanes.iter().any(|other| other.is_alive() && other.active_count() == 0)
+            pool.state.lock().unwrap().lanes.iter().any(|other| other.accepts_open() && other.active_count() == 0)
         })
     }
 }
@@ -865,7 +984,7 @@ struct MuxPoolState {
 
 pub(crate) struct MuxPool {
     state: Mutex<MuxPoolState>,
-    lane_ready: Notify,
+    lane_ready: Arc<Notify>,
 }
 
 impl Default for MuxPool {
@@ -876,20 +995,19 @@ impl Default for MuxPool {
                 opening: 0,
                 last_error: None,
             }),
-            lane_ready: Notify::new(),
+            lane_ready: Arc::new(Notify::new()),
         }
     }
 }
 
-// Unlike prewarm and scale-out, the first cold open is polled by a browser
-// request. Its future can disappear during either handshake await. Leave the
-// next waiter free to open a lane, without reporting a peer failure.
-struct ColdOpen<'a> {
-    pool: &'a MuxPool,
+// The reservation belongs to the handshake, not to an individual browser.
+// Dropping a handshake releases its slot even before the first poll.
+struct Opening {
+    pool: Arc<MuxPool>,
     completed: bool,
 }
 
-impl Drop for ColdOpen<'_> {
+impl Drop for Opening {
     fn drop(&mut self) {
         if !self.completed {
             let mut state = self.pool.state.lock().unwrap();
@@ -899,11 +1017,27 @@ impl Drop for ColdOpen<'_> {
     }
 }
 
+impl Opening {
+    fn publish(mut self, result: Result<Arc<MuxLane>,StatusCode>) -> Result<(),StatusCode> {
+        let status = result.as_ref().err().copied();
+        self.completed = true;
+        self.pool.finish_open(result);
+        status.map_or(Ok(()),Err)
+    }
+}
+
 impl MuxPool {
-    fn prune_and_pick(&self) -> (Option<Arc<MuxLane>>, bool) {
-        let max_lanes = max_mux_lanes();
+    fn complete_open(
+        self: &Arc<Self>,
+        handshake: impl std::future::Future<Output = Result<Arc<MuxLane>, StatusCode>> + Send + 'static,
+    ) -> impl std::future::Future<Output = Result<(), StatusCode>> + Send + 'static {
+        let opening = Opening { pool: self.clone(), completed: false };
+        async move { opening.publish(handshake.await) }
+    }
+
+    fn prune_and_pick(&self, max_lanes: usize) -> (Option<Arc<MuxLane>>, bool) {
         let mut state = self.state.lock().unwrap();
-        state.lanes.retain(|lane| lane.is_alive());
+        state.lanes.retain(|lane| lane.reusable());
         let alive_count = state.lanes.len();
         if alive_count == 0 {
             let should_open = state.opening == 0;
@@ -914,17 +1048,32 @@ impl MuxPool {
             return (None, should_open);
         }
         let mut total_active = 0usize;
-        let mut best_idx = 0usize;
-        let mut best_load = usize::MAX;
+        let mut best_idx = None;
+        let mut best_load = (true, usize::MAX);
         for (i, lane) in state.lanes.iter().enumerate() {
             let load = lane.active_count();
             total_active += load;
-            if load < best_load {
-                best_load = load;
-                best_idx = i;
+            if !lane.accepts_open() { continue; }
+            let cost = (lane.streaming.load(Ordering::Relaxed) > 0, load);
+            if cost < best_load {
+                best_load = cost;
+                best_idx = Some(i);
             }
         }
-        let best = state.lanes[best_idx].clone();
+        // A response disclosed streaming only after its request was committed.
+        // Wait for spare capacity instead of placing the first competing bulk
+        // request on that stream while the new socket is still dialing.
+        if best_load.0 && alive_count < max_lanes {
+            let open = state.opening == 0;
+            if open { state.opening += 1; state.last_error = None; }
+            return (None, open);
+        }
+        // The logical lanes keep their existing sessions while both paths
+        // reconnect. Do not enqueue a fresh Open or POST into a known outage.
+        let best = match best_idx {
+            Some(i) => state.lanes[i].clone(),
+            None => return (None, false),
+        };
         // Scale out proactively when active streams grow so bulk downloads and
         // interactive requests spread across up to `max_lanes` TCP connections.
         let should_scale = alive_count + state.opening < max_lanes
@@ -935,9 +1084,36 @@ impl MuxPool {
         (Some(best), should_scale)
     }
 
+    async fn pick_or_wait(
+        &self, limit: usize, stream: &CancellationToken, generation: &CancellationToken,
+    ) -> Result<(Option<Arc<MuxLane>>, bool), StatusCode> {
+        loop {
+            if stream.is_cancelled() || generation.is_cancelled() {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            // Subscribe before examining the pool. A path can return, an
+            // opening can be cancelled or a lane can expire at any time.
+            let changed = self.lane_ready.notified();
+            let choice = self.prune_and_pick(limit);
+            if choice.0.is_some() || choice.1 { return Ok(choice); }
+            {
+                let state = self.state.lock().unwrap();
+                if state.lanes.is_empty() && state.opening == 0 {
+                    if let Some(err) = state.last_error { return Err(err); }
+                    continue;
+                }
+            }
+            tokio::select! {
+                _ = stream.cancelled() => return Err(StatusCode::SERVICE_UNAVAILABLE),
+                _ = generation.cancelled() => return Err(StatusCode::SERVICE_UNAVAILABLE),
+                _ = changed => {}
+            }
+        }
+    }
+
     fn try_begin_prewarm(&self) -> bool {
         let mut state = self.state.lock().unwrap();
-        state.lanes.retain(|lane| lane.is_alive());
+        state.lanes.retain(|lane| lane.reusable());
         if state.lanes.is_empty() && state.opening == 0 {
             state.opening += 1;
             true
@@ -962,86 +1138,120 @@ impl MuxPool {
     }
 }
 
-async fn establish_lane(
-    state: AppState,
-    agent: String,
-    generation: u64,
-    generation_cancel: CancellationToken,
-) -> Result<Arc<MuxLane>, StatusCode> {
+fn issue_ticket(
+    state: &AppState, agent: &str, generation: u64, link: LinkTiming,
+) -> (String, tunnel_pair::Dial<WebSocket, StatusCode>) {
     let ticket = uuid::Uuid::new_v4().to_string();
     let (tx, rx) = oneshot::channel();
-    state.tunnels.mux_tickets.lock().unwrap().insert(
-        ticket.clone(),
-        MuxTicket {
-            agent: agent.clone(),
-            generation,
-            expires: Instant::now() + LANE_OPEN_TIMEOUT,
-            tx,
-        },
-    );
-    let _cleanup = MuxTicketCleanup {
-        store: state.tunnels.clone(),
-        ticket: ticket.clone(),
+    let expires = Instant::now() + link.lane_open();
+    state.tunnels.mux_tickets.lock().unwrap().insert(ticket.clone(), MuxTicket {
+        agent: agent.to_owned(), generation, expires, tx,
+    });
+    let cleanup = MuxTicketCleanup { store: state.tunnels.clone(), ticket: ticket.clone() };
+    let wait = async move {
+        let _cleanup = cleanup;
+        // One deadline includes both the upgrade and LaneReady.
+        tokio::time::timeout_at(expires.into(), async {
+            let mut socket = rx.await.map_err(|_| StatusCode::BAD_GATEWAY)??;
+            match socket.recv().await {
+                Some(Ok(Message::Binary(data))) if tunnel_mux::decode_header(&data, true)
+                    .is_ok_and(|(h, _)| h.kind == MuxKind::LaneReady) => Ok(socket),
+                _ => Err(StatusCode::BAD_GATEWAY),
+            }
+        }).await.map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
     };
+    (ticket, Box::pin(wait))
+}
 
-    {
-        let inner = state.inner.read().await;
-        let online = inner
-            .agents
-            .get(&agent)
-            .is_some_and(|a| a.connection_id == generation && a.status != AgentStatus::Offline);
-        if !online {
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
-        }
-        if !inner
-            .agents
-            .send_to_agent(&agent, HubMessage::TunnelMuxOpen { ticket, compression: true })
-        {
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
-        }
+async fn establish_lane(
+    state: AppState, agent: String, generation: u64,
+    generation_cancel: CancellationToken, group: Group, pool_ready: Arc<Notify>,
+) -> Result<Arc<MuxLane>, StatusCode> {
+    let inner = state.inner.read().await;
+    let connection = inner.agents.get(&agent)
+        .filter(|a| a.forward_generation == generation && a.status != AgentStatus::Offline)
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let link = connection.link;
+    tracing::debug!(%agent, generation, ?link, ?group, "Opening web forward transport");
+    let (ticket, primary) = issue_ticket(&state, &agent, generation, link);
+    let epoch = connection.forward_instance.map(|_| connection.forward_epoch);
+    let paired = group == Group::Pair && epoch.is_some();
+    let (mirror, secondary) = if paired {
+        let (token, dial) = issue_ticket(&state, &agent, generation, link);
+        (Some(token), Some(dial))
+    } else { (None, None) };
+    let lane = uuid::Uuid::new_v4();
+    let open = match epoch {
+        Some(epoch) => HubMessage::TunnelStart { epoch, lane, ticket, mirror },
+        None => HubMessage::TunnelMuxOpen { ticket, compression: true, mirror: None },
+    };
+    if !inner.agents.send_to_agent(&agent, open) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-
-    let mut socket = tokio::select! {
-        _ = generation_cancel.cancelled() => return Err(StatusCode::SERVICE_UNAVAILABLE),
-        result = tokio::time::timeout(LANE_OPEN_TIMEOUT, rx) => {
-            result
-                .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
-                .map_err(|_| StatusCode::BAD_GATEWAY)??
-        }
-    };
-
+    drop(inner);
     let ready = tokio::select! {
         _ = generation_cancel.cancelled() => return Err(StatusCode::SERVICE_UNAVAILABLE),
-        frame = tokio::time::timeout(LANE_OPEN_TIMEOUT, socket.recv()) => frame,
+        result = tunnel_pair::connect(primary, secondary) => result?,
     };
-    let is_ready = matches!(
-        ready,
-        Ok(Some(Ok(Message::Binary(ref data))))
-            if tunnel_mux::decode_header(data, true)
-                .is_ok_and(|(h, _)| h.kind == MuxKind::LaneReady)
-    );
-    if !is_ready {
-        return Err(StatusCode::BAD_GATEWAY);
-    }
-
-    Ok(MuxLane::spawn(socket, generation_cancel))
-}
-
-/// Proactively opens the first mux lane when an agent with trusted forwards connects
-/// so the very first browser page load runs at 1.0 RTT instead of waiting for a lane handshake.
-pub fn prewarm(state: &AppState, agent: &str, generation: u64) {
-    let (generation_cancel, pool) = state.tunnels.generation_and_mux_pool(agent, generation);
-    if !pool.try_begin_prewarm() {
-        return;
-    }
-    let state = state.clone();
-    let agent = agent.to_string();
-    tokio::spawn(async move {
-        let outcome = establish_lane(state, agent, generation, generation_cancel).await;
-        pool.finish_open(outcome);
+    let cancel = generation_cancel.child_token();
+    let paths = resume::Paths::new(pool_ready);
+    let repair = epoch.map(|epoch| -> resume::Repair<WebSocket> {
+        let cancel = cancel.clone();
+        let paths = paths.clone();
+        let outage = Arc::new(Mutex::new(None::<tokio::time::Instant>));
+        Arc::new(move |slot| {
+            let (state, agent, cancel) = (state.clone(), agent.clone(), cancel.clone());
+            let (paths, outage) = (paths.clone(),outage.clone());
+            Box::pin(async move {
+                // Emit once per outage, even if both slots are retrying while
+                // the control registration is unavailable. Never log tickets.
+                if !paths.available() {
+                    let mut since = outage.lock().unwrap();
+                    if since.is_none() {
+                        *since = Some(tokio::time::Instant::now());
+                        tracing::warn!(%agent, generation, %lane, ?group, "Forward paths unavailable");
+                    }
+                }
+                let wait = {
+                    let inner = state.inner.read().await;
+                    let Some(peer) = inner.agents.get(&agent).filter(|a| a.forward_generation == generation
+                        && a.forward_epoch == epoch && a.forward_instance.is_some() && a.status != AgentStatus::Offline)
+                    else { return Err(()); };
+                    let (ticket, wait) = issue_ticket(&state, &agent, generation, peer.link);
+                    let request = HubMessage::TunnelRepair { epoch, lane, slot: slot as u8, ticket };
+                    if !inner.agents.send_to_agent(&agent, request) { return Err(()); }
+                    wait
+                };
+                let result = wait.await;
+                tracing::debug!(%agent, generation, %lane, slot, connected = result.is_ok(), "Forward path repair");
+                if result.is_ok() {
+                    if let Some(start) = outage.lock().unwrap().take() {
+                        tracing::info!(%agent, generation, %lane, ?group, slot,
+                            repair_ms = start.elapsed().as_millis() as u64, "Forward path available again");
+                    }
+                }
+                if matches!(result, Err(StatusCode::GONE)) { cancel.cancel(); }
+                result.map_err(|_| ())
+            })
+        })
     });
+    Ok(MuxLane::spawn(ready, cancel, link, repair, paired, paths))
 }
 
+/// Prewarm only after the Agent has confirmed a trusted forward.
+pub fn prewarm(state: &AppState, agent: &str, generation: u64, link: LinkTiming, supports_pair: bool) {
+    for streaming in [true, false] {
+        let group = Group::select(link, supports_pair, streaming);
+        if !streaming && group == Group::Shared { break; }
+        let (generation_cancel, pool) = state.tunnels.generation_and_mux_pool(agent, generation, group);
+        if !pool.try_begin_prewarm() { continue; }
+        tokio::spawn(pool.complete_open(establish_lane(
+            state.clone(), agent.to_owned(), generation, generation_cancel, group, pool.lane_ready.clone(),
+        )));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn open_stream(
     state: &AppState,
     agent: &str,
@@ -1050,28 +1260,40 @@ pub(super) async fn open_stream(
     stream_cancel: CancellationToken,
     generation_cancel: CancellationToken,
     mut permit: OwnedSemaphorePermit,
+    (group, pool, resumable): (Group, Arc<MuxPool>, bool),
 ) -> Result<(MuxStream, Affinity), StatusCode> {
-    let pool = state.tunnels.mux_pool(agent, generation);
 
     loop {
         if stream_cancel.is_cancelled() || generation_cancel.is_cancelled() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
 
-        let (lane, should_open) = pool.prune_and_pick();
+        let (lane, should_open) = pool.pick_or_wait(group.limit(), &stream_cancel, &generation_cancel).await?;
 
-        if let Some(lane) = lane {
-            if should_open {
-                let bg_state = state.clone();
-                let bg_agent = agent.to_string();
-                let bg_gen_cancel = generation_cancel.clone();
-                let bg_pool = pool.clone();
-                tokio::spawn(async move {
-                    let outcome =
-                        establish_lane(bg_state, bg_agent, generation, bg_gen_cancel).await;
-                    bg_pool.finish_open(outcome);
-                });
+        if should_open {
+            let opening = pool.complete_open(establish_lane(
+                state.clone(), agent.to_owned(), generation, generation_cancel.clone(),
+                group, pool.lane_ready.clone(),
+            ));
+            if lane.is_some() {
+                tokio::spawn(opening);
+            } else {
+                // Dropping a v2 browser request cannot strand an Agent lane
+                // waiting for repair tickets for the next five minutes.
+                // Only the bounded lane handshake continues, never the request.
+                if resumable {
+                    tokio::spawn(opening).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
+                } else {
+                    opening.await?;
+                }
+                continue;
             }
+        }
+        if let Some(lane) = lane {
+            // Repair may have waited minutes. Revalidate the original
+            // registration and port before dispatching a local Open.
+            let inner = state.inner.read().await;
+            super::current_target(inner.agents.get(agent), generation, port)?;
             match lane.open_stream(port, stream_cancel.clone(), permit) {
                 Ok(stream) => return Ok((stream, Affinity {
                     pool: Arc::downgrade(&pool), lane: Arc::downgrade(&lane),
@@ -1083,42 +1305,7 @@ pub(super) async fn open_stream(
             }
         }
 
-        if should_open {
-            let mut opening = ColdOpen { pool: &pool, completed: false };
-            let outcome = establish_lane(
-                state.clone(),
-                agent.to_string(),
-                generation,
-                generation_cancel.clone(),
-            )
-            .await;
-            let status = outcome.as_ref().err().copied();
-            opening.completed = true;
-            pool.finish_open(outcome);
-            if let Some(err) = status {
-                return Err(err);
-            }
-            continue;
-        }
 
-        // Another request is already opening lane 0; wait for it (single-flight).
-        let notified = pool.lane_ready.notified();
-        {
-            let guard = pool.state.lock().unwrap();
-            if !guard.lanes.is_empty() || guard.opening == 0 {
-                if guard.lanes.is_empty() {
-                    if let Some(err) = guard.last_error {
-                        return Err(err);
-                    }
-                }
-                continue;
-            }
-        }
-        tokio::select! {
-            _ = stream_cancel.cancelled() => return Err(StatusCode::SERVICE_UNAVAILABLE),
-            _ = generation_cancel.cancelled() => return Err(StatusCode::SERVICE_UNAVAILABLE),
-            _ = notified => {}
-        }
     }
 }
 
@@ -1133,6 +1320,75 @@ pub(super) fn reset_code_to_status(code: u8) -> StatusCode {
 #[cfg(test)]
 mod scheduling_tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn memory_overgrant_resets_only_one_stream_and_cancellation_wakes_the_rest() {
+        use tokio::io::{AsyncReadExt,AsyncWriteExt};
+        let (tx,mut sent) = mpsc::channel(8);
+        let (peer,rx) = mpsc::channel(8);
+        let sink = futures_util::sink::unfold(tx, |tx,msg| async move {
+            tx.send(msg).await.map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+            Ok(tx)
+        });
+        let source = futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|msg| (Ok(msg),rx))
+        });
+        let cancel = CancellationToken::new();
+        let transport: resume::Transport<Message> = (
+            Box::pin(sink),Box::pin(source),Box::pin(std::future::pending()),
+        );
+        let lane = MuxLane::serve(transport,cancel.clone(),resume::Quality::new(LinkTiming::Extreme),
+            Arc::new(AtomicBool::new(false)),true,resume::Paths::new(Arc::new(Notify::new())));
+        let permits = Arc::new(tokio::sync::Semaphore::new(2));
+        let open = || lane.open_stream(9012,cancel.child_token(),
+            permits.clone().try_acquire_owned().unwrap()).unwrap();
+        let mut a = open();
+        let mut b = open();
+        let test = async {
+            for stream in [&a,&b] {
+                let Message::Binary(raw) = sent.recv().await.unwrap() else { panic!("expected open"); };
+                assert_eq!(raw.as_ref(),tunnel_mux::encode_open(stream.stream_id,9012));
+            }
+            peer.send(Message::Binary(tunnel_mux::encode_window_update(a.stream_id,u32::MAX).into())).await.unwrap();
+            let Message::Binary(raw) = sent.recv().await.unwrap() else { panic!("expected reset"); };
+            assert_eq!(raw.as_ref(),tunnel_mux::encode_rst(a.stream_id,RST_FLOW_CONTROL));
+            assert!(a.read_u8().await.is_err());
+            assert!(a.write_u8(1).await.is_err());
+            drop(a);
+            assert_eq!(permits.available_permits(),1);
+            b.write_all(b"live").await.unwrap();
+            let Message::Binary(raw) = sent.recv().await.unwrap() else { panic!("expected data"); };
+            let (header,body) = tunnel_mux::decode_header(&raw,true).unwrap();
+            assert_eq!(header.stream_id,b.stream_id);
+            assert_eq!(body,b"live");
+            peer.send(Message::Binary(raw)).await.unwrap();
+            let mut buf = [0;4];
+            b.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf,b"live");
+            let revoke = async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                cancel.cancel();
+            };
+            let (read,()) = tokio::join!(b.read_u8(),revoke);
+            assert!(read.is_err());
+            drop(b);
+            assert_eq!(permits.available_permits(),2);
+            assert_eq!(lane.active_count(),0);
+        };
+        tokio::time::timeout(Duration::from_secs(5),test).await.unwrap();
+    }
+
+    #[test]
+    fn memory_discard_removes_all_pending_work_even_if_the_writer_is_blocked() {
+        let (outbound,_rx) = LaneOutbound::new();
+        for id in 1..=10000 {
+            assert!(outbound.push_stream_item(id,Message::Binary(Bytes::new()),1,id%2==0));
+            outbound.discard(id);
+        }
+        let state = outbound.fair.lock().unwrap();
+        assert!(state.queues.is_empty() && state.enqueued.is_empty());
+        assert!(state.interactive_ring.is_empty() && state.bulk_ring.is_empty());
+    }
 
     #[tokio::test]
     async fn cancelled_first_open_allows_another_request_to_establish_a_lane() {
@@ -1154,7 +1410,8 @@ mod scheduling_tests {
             let permit = permits.clone().try_acquire_owned().unwrap();
             tokio::spawn(async move {
                 open_stream(&state, "a", generation, 8080, generation_cancel.child_token(),
-                    generation_cancel, permit).await.err()
+                    generation_cancel, permit,
+                    (Group::Shared,state.tunnels.mux_pool("a",generation,Group::Shared),false)).await.err()
             })
         };
         let first = open();
@@ -1175,6 +1432,8 @@ mod scheduling_tests {
 
     fn lane(streams: usize) -> Arc<MuxLane> {
         Arc::new(MuxLane {
+            paths: resume::Paths::new(Arc::new(Notify::new())),
+            quality: resume::Quality::new(LinkTiming::Normal), streaming: AtomicUsize::new(0), degraded: Arc::new(false.into()),
             alive: AtomicBool::new(true),
             next_stream_id: AtomicU32::new(1),
             active_streams: AtomicUsize::new(streams),
@@ -1182,6 +1441,139 @@ mod scheduling_tests {
             streams: Arc::new(Mutex::new(HashMap::new())),
             cancel: CancellationToken::new(),
         })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_browser_leaves_one_shared_handshake_and_no_application_stream() {
+        let pool = Arc::new(MuxPool::default());
+        assert!(pool.try_begin_prewarm());
+        let (send,recv) = oneshot::channel();
+        let handshake = pool.complete_open(async move { recv.await.unwrap() });
+        let waiter = tokio::spawn(async move { tokio::spawn(handshake).await.unwrap() });
+        tokio::task::yield_now().await;
+        waiter.abort();
+        assert!(waiter.await.unwrap_err().is_cancelled());
+        assert!(!pool.try_begin_prewarm());
+        let next = CancellationToken::new();
+        let wait = pool.pick_or_wait(1,&next,&next);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        assert!(send.send(Ok(lane(0))).is_ok());
+        let (selected,opening) = tokio::time::timeout(Duration::from_secs(2),wait).await.unwrap().unwrap();
+        assert!(!opening);
+        assert_eq!(selected.unwrap().active_count(),0);
+        assert_eq!(pool.state.lock().unwrap().opening,0);
+
+        let cold = Arc::new(MuxPool::default());
+        assert!(cold.try_begin_prewarm());
+        drop(cold.complete_open(std::future::pending()));
+        assert!(cold.try_begin_prewarm());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnected_lane_retains_sessions_but_waits_for_a_path_before_new_opens() {
+        let pool = Arc::new(MuxPool::default());
+        let mut live = lane(1);
+        Arc::get_mut(&mut live).unwrap().paths = resume::Paths::new(pool.lane_ready.clone());
+        let a = live.paths.attach();
+        let b = live.paths.attach();
+        pool.finish_open(Ok(live.clone()));
+        drop(a);
+        assert!(live.accepts_open());
+        drop(b);
+        assert!(live.is_alive());
+        assert!(!live.accepts_open());
+        let permits = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = permits.clone().try_acquire_owned().unwrap();
+        assert!(live.open_stream(9012,CancellationToken::new(),permit).is_err());
+        assert_eq!(permits.available_permits(),1);
+        let generation = CancellationToken::new();
+        let request = generation.child_token();
+        let waiting = pool.pick_or_wait(1,&request,&generation);
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        request.cancel();
+        assert_eq!(waiting.await.err(), Some(StatusCode::SERVICE_UNAVAILABLE));
+        assert_eq!(live.active_count(),1);
+        let next = generation.child_token();
+        let retry = pool.pick_or_wait(1,&next,&generation);
+        tokio::pin!(retry);
+        assert!(futures_util::poll!(&mut retry).is_pending());
+        let repaired = live.paths.attach();
+        let (chosen,open) = tokio::time::timeout(Duration::from_secs(1),retry).await.unwrap().unwrap();
+        assert!(!open && Arc::ptr_eq(&chosen.unwrap(),&live));
+        drop(repaired);
+        let spare = lane(4);
+        pool.finish_open(Ok(spare.clone()));
+        let (chosen,open) = pool.prune_and_pick(2);
+        assert!(!open && Arc::ptr_eq(&chosen.unwrap(),&spare));
+        assert_eq!(pool.state.lock().unwrap().lanes.len(),2);
+    }
+
+    #[test]
+    fn implicit_stream_reserves_an_independent_lane_before_the_first_bulk_request() {
+        let pool = Arc::new(MuxPool::default());
+        let live = lane(1);
+        pool.finish_open(Ok(live.clone()));
+        let lease = Affinity { lane: Arc::downgrade(&live), pool: Arc::downgrade(&pool) }.protect();
+        assert!(lease.is_some());
+        let (choice, open) = pool.prune_and_pick(2);
+        assert!(choice.is_none() && open);
+        let (choice, open) = pool.prune_and_pick(2);
+        assert!(choice.is_none() && !open);
+        let other = lane(0);
+        pool.finish_open(Ok(other.clone()));
+        assert!(Arc::ptr_eq(&pool.prune_and_pick(2).0.unwrap(), &other));
+        drop(lease);
+        assert_eq!(live.streaming.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn control_pressure_fails_closed_instead_of_losing_a_reset() {
+        let (outbound, rx) = LaneOutbound::new();
+        for _ in 0..=rx.max_capacity() { outbound.send_rst(1, RST_CLOSED); }
+        assert_eq!(rx.len(), rx.max_capacity());
+        tokio::time::timeout(Duration::from_secs(1), outbound.overflow.notified()).await.unwrap();
+    }
+
+    #[test]
+    fn degraded_pair_is_renewed_after_its_last_stream_exits() {
+        let pool = MuxPool::default();
+        let active = lane(1);
+        active.degraded.store(true, Ordering::Release);
+        active.next_stream_id.store(3, Ordering::Relaxed);
+        pool.finish_open(Ok(active.clone()));
+        assert!(pool.prune_and_pick(1).0.is_some());
+        assert!(!active.cancel.is_cancelled());
+        active.active_streams.store(0, Ordering::Relaxed);
+        let (picked, should_open) = pool.prune_and_pick(1);
+        assert!(picked.is_none() && should_open);
+        assert!(active.cancel.is_cancelled());
+    }
+
+    #[test]
+    fn paired_streaming_respects_rolling_upgrades_and_the_physical_socket_cap() {
+        for cap in 1..=8 {
+            assert_eq!(Group::plan(LinkTiming::Normal, false, true, cap), Group::Shared);
+            assert_eq!(Group::plan(LinkTiming::Normal, true, true, cap), Group::plan(LinkTiming::Slow, true, true, cap));
+            for supported in [false, true] {
+                let ordinary = Group::plan(LinkTiming::Slow, supported, false, cap);
+                let stream = Group::plan(LinkTiming::Slow, supported, true, cap);
+                if cap == 1 {
+                    assert_eq!((ordinary, stream), (Group::Shared, Group::Shared));
+                } else {
+                    assert_ne!(ordinary, stream);
+                    let copies = if supported && cap >= 3 { 2 } else { 1 };
+                    assert_eq!(stream == Group::Pair, copies == 2);
+                    assert_eq!(ordinary.limit() + copies, cap);
+                }
+            }
+        }
+        let pool = MuxPool::default();
+        assert!(pool.try_begin_prewarm());
+        assert!(!pool.try_begin_prewarm());
+        pool.finish_open(Err(StatusCode::BAD_GATEWAY));
+        assert!(pool.try_begin_prewarm());
     }
 
     #[test]
@@ -1194,7 +1586,7 @@ mod scheduling_tests {
         assert!(!affinity.has_spare());
         pool.finish_open(Ok(spare.clone()));
         assert!(affinity.has_spare());
-        let (selected, _) = pool.prune_and_pick();
+        let (selected, _) = pool.prune_and_pick(max_mux_lanes());
         assert!(Arc::ptr_eq(&selected.unwrap(), &spare));
         busy.active_streams.store(1, Ordering::Relaxed);
         assert!(!affinity.has_spare());

@@ -29,9 +29,19 @@ pub(super) async fn authenticate(
     state: &AppState,
     client_ip: &str,
 ) -> Option<Registration> {
-    let auth = tokio::time::timeout(HANDSHAKE_TIMEOUT, reader.next()).await;
+    let upgrade = tokio::time::Instant::now();
+    let auth = match tokio::time::timeout(HANDSHAKE_TIMEOUT, reader.next()).await {
+        Ok(frame) => frame,
+        Err(_) => {
+            // Bound the extra unauthenticated sockets independently of bcrypt.
+            static GRACE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+            let _slot = GRACE.try_acquire().ok()?;
+            tokio::time::timeout(Duration::from_secs(50), reader.next()).await.ok()?
+        }
+    };
+    let first_trip = upgrade.elapsed();
     let token = match auth {
-        Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str(&text) {
+        Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
             Ok(AgentMessage::Auth { token }) => token,
             _ => {
                 send_auth_fail(sink).await;
@@ -47,18 +57,21 @@ pub(super) async fn authenticate(
     }
     state.ws_rate_limiter.clear(client_ip);
     let temporary_id = Uuid::new_v4().to_string();
+    let reply = tokio::time::Instant::now();
     if !send_hub_frame(sink, &HubMessage::AuthResult {
         success: true, agent_id: Some(temporary_id.clone()),
     }).await {
         return None;
     }
-    let message = match tokio::time::timeout(HANDSHAKE_TIMEOUT, reader.next()).await {
+    let message = match tokio::time::timeout(Duration::from_secs(60), reader.next()).await {
         Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str(&text).ok()?,
         _ => return None,
     };
     // Missing/malformed Register must never create a phantom "unknown" Agent
     // or emit a connected event for a socket that already ended.
-    let registration = Registration::from_message(message, temporary_id)?;
+    let mut registration = Registration::from_message(message, temporary_id)?;
+    registration.link = LinkTiming::from_round_trip(first_trip.max(reply.elapsed()));
+    tracing::debug!(agent_id = %registration.agent_id, link = ?registration.link, "Agent link timing");
     tracing::info!(target: "audit", ip = %client_ip, agent_id = %registration.agent_id,
         name = %registration.name, "agent_registered");
     Some(registration)

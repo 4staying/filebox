@@ -638,3 +638,50 @@ async fn temp_changes_share_one_id_between_http_and_sse() {
     dispatch::dispatch(&context, &late).await;
     assert!(events.try_recv().is_err(), "a superseded connection must not invalidate a new one");
 }
+
+#[tokio::test(start_paused = true)]
+async fn forward_lease_requires_same_instance_policy_and_unexpired_grace() {
+    async fn register(state: &AppState, id: Uuid, rev: u64) -> (AgentContext, mpsc::Sender<HubMessage>, Uuid) {
+        let mut request = register_message();
+        if let AgentMessage::Register { capabilities, forwards_revision, .. } = &mut request {
+            capabilities.tunnel_mux = true;
+            capabilities.port_forward = true;
+            capabilities.tunnel_resume_v2 = Some(id);
+            *forwards_revision = rev;
+        }
+        let (tx, mut rx) = mpsc::channel(16);
+        let context = registration::Registration::from_message(request, "temporary".into()).unwrap()
+            .install(state.clone(), tx.clone(), Arc::new(Notify::new())).await;
+        let HubMessage::TunnelLease { epoch } = rx.recv().await.unwrap() else { panic!("expected lease"); };
+        let inner = state.inner.read().await;
+        let agent = inner.agents.get("agent").unwrap();
+        assert!(agent.capabilities.tunnel_resume_v2.is_none());
+        assert!(!serde_json::to_string(&agent.to_info()).unwrap().contains(&id.to_string()));
+        (context, tx, epoch)
+    }
+
+    let state = test_state();
+    let id = Uuid::new_v4();
+    let (old, tx, epoch) = register(&state, id, 1).await;
+    session::cleanup(&old, &tx).await;
+    let (new, _, resumed) = register(&state, id, 1).await;
+    assert_eq!(epoch, resumed);
+    assert_ne!(old.connection_id, new.connection_id);
+    session::cleanup(&old, &tx).await;
+    tokio::time::advance(filebox_protocol::tunnel_resume::CONTROL_GRACE + Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    let (next, _, same) = register(&state, id, 1).await;
+    assert_eq!(resumed, same);
+    assert_ne!(old.connection_id, next.connection_id);
+    let (changed, _, different) = register(&state, id, 2).await;
+    assert_ne!(same, different);
+    let replacement = Uuid::new_v4();
+    let (fresh, sender, fresh_epoch) = register(&state, replacement, 2).await;
+    assert_ne!(different, fresh_epoch);
+    assert_ne!(changed.connection_id, fresh.connection_id);
+    session::cleanup(&fresh, &sender).await;
+    tokio::time::advance(filebox_protocol::tunnel_resume::CONTROL_GRACE + Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    let (_, _, after_expiry) = register(&state, replacement, 2).await;
+    assert_ne!(fresh_epoch, after_expiry);
+}

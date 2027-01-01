@@ -64,7 +64,7 @@ async fn admission_queues_until_capacity_or_thirty_seconds_and_is_cancellable() 
     let cancel = CancellationToken::new();
     let task_limit = limit.clone();
     let task_cancel = cancel.clone();
-    let waiting = tokio::spawn(async move { admission(task_limit, &task_cancel).await });
+    let waiting = tokio::spawn(async move { admission(task_limit, &task_cancel, None).await });
     tokio::task::yield_now().await;
     assert!(!waiting.is_finished());
     drop(all);
@@ -72,13 +72,13 @@ async fn admission_queues_until_capacity_or_thirty_seconds_and_is_cancellable() 
     assert_eq!(limit.available_permits(), 256);
     let all = limit.clone().acquire_many_owned(256).await.unwrap();
     let start = tokio::time::Instant::now();
-    assert_eq!(admission(limit.clone(), &cancel).await.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(admission(limit.clone(), &cancel, None).await.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(start.elapsed(), Duration::from_secs(30));
     cancel.cancel();
-    assert_eq!(admission(limit.clone(), &cancel).await.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(admission(limit.clone(), &cancel, None).await.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
     drop(all);
     limit.close();
-    assert_eq!(admission(limit, &CancellationToken::new()).await.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(admission(limit, &CancellationToken::new(), None).await.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 async fn read(harness: &Harness, path: &str) -> Vec<u8> {
@@ -116,7 +116,8 @@ async fn pool_is_forward_scoped_bounded_expires_and_does_not_reclaim_checked_out
     let harness = harness().await;
     let key = ("agent".to_string(), harness.port);
     let mut connections = Vec::new();
-    for _ in 0..17 { connections.push(pool::connect(&harness.state, "agent", harness.port, false).await.unwrap()); }
+    let generation = harness.state.inner.read().await.agents.get("agent").unwrap().forward_generation;
+    for _ in 0..17 { connections.push(pool::connect(&harness.state, "agent", generation, harness.port, false, false).await.unwrap()); }
     let rejected = connections.last().unwrap().cancel.clone();
     for connection in connections { harness.state.tunnels.put_idle(key.clone(), connection); }
     assert_eq!(harness.state.tunnels.idle.lock().unwrap()[&key].len(), 16);
@@ -234,4 +235,57 @@ async fn spa_shell_requires_a_trusted_authenticated_document_and_leaves_api_path
     assert_eq!(authed("document").send().await.unwrap().status(), StatusCode::NOT_FOUND);
     harness.state.inner.write().await.agents.get_mut("agent").unwrap().forwards[0].trusted = false;
     assert_eq!(authed("document").send().await.unwrap().status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(start_paused = true)]
+async fn saturated_downloads_leave_stream_slots_and_cancel_waiters_without_leaks() {
+    let generation = Generation::default();
+    let cancel = generation.cancel.clone();
+    let take = || admission(generation.limit.clone(), &cancel, Some(generation.ordinary.clone()));
+    let mut occupied = Vec::new();
+    for _ in 0..STREAM_LIMIT - STREAM_RESERVE {
+        occupied.push(take().await.unwrap());
+    }
+    let waiting = take();
+    tokio::pin!(waiting);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    assert_eq!(generation.limit.available_permits(), STREAM_RESERVE);
+    for _ in 0..STREAM_RESERVE {
+        occupied.push(admission(generation.limit.clone(), &cancel, None).await.unwrap());
+    }
+    assert_eq!(generation.limit.available_permits(), 0);
+    drop(occupied.pop());
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    cancel.cancel();
+    assert_eq!(waiting.await.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
+    drop(occupied);
+    assert_eq!(generation.limit.available_permits(), STREAM_LIMIT);
+    assert_eq!(generation.ordinary.available_permits(), STREAM_LIMIT - STREAM_RESERVE);
+    assert_eq!(take().await.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[test]
+fn queued_traffic_cannot_cross_generation_or_revoked_port() {
+    let mut registry = crate::agent_registry::AgentRegistry::new();
+    let (tx,_rx) = tokio::sync::mpsc::channel(4);
+    registry.register("a".into(),"fixture".into(),tx,Arc::new(tokio::sync::Notify::new()),
+        0,vec![],0,vec![],Capabilities { port_forward: true, ..Default::default() },None);
+    let agent = registry.get_mut("a").unwrap();
+    let generation = agent.forward_generation;
+    let mut f = ForwardConfig { port: 9012, name: "sample".into(), keep_prefix: false, trusted: true };
+    agent.forwards.push(f.clone());
+    assert!(current_target(Some(agent),generation,9012).is_ok());
+    agent.connection_id += 1;
+    assert!(current_target(Some(agent),generation,9012).is_ok());
+    agent.forward_generation += 1;
+    assert_eq!(current_target(Some(agent),generation,9012).err(),Some(StatusCode::SERVICE_UNAVAILABLE));
+    agent.forward_generation = generation;
+    agent.pending_forwards = Some(("remove".into(),vec![]));
+    assert_eq!(current_target(Some(agent),generation,9012).err(),Some(StatusCode::NOT_FOUND));
+    f.trusted = false;
+    agent.pending_forwards = Some(("replace".into(),vec![f]));
+    assert_eq!(current_target(Some(agent),generation,9012).err(),Some(StatusCode::FORBIDDEN));
+    agent.pending_forwards = None;
+    agent.status = AgentStatus::Offline;
+    assert_eq!(current_target(Some(agent),generation,9012).err(),Some(StatusCode::SERVICE_UNAVAILABLE));
 }

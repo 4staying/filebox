@@ -669,9 +669,11 @@ name = "filebox-protocol"
 version = "3.9.7"
 dependencies = [
  "base64",
+ "futures-util",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "uuid",
  "zstd 0.13.4",
 ]

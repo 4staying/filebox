@@ -42,7 +42,7 @@ fn tickets_are_single_use_expiring_and_generation_bound() {
     });
     assert!(store.take("expired", "agent", 3).is_none());
     let cancel = CancellationToken::new();
-    store.generations.lock().unwrap().insert(("agent".into(), 3), Generation { cancel: cancel.clone(), limit: Arc::new(Semaphore::new(64)) });
+    store.generations.lock().unwrap().insert(("agent".into(), 3), Generation { cancel: cancel.clone(), ..Generation::default() });
     store.disconnect("agent", 2);
     assert!(!cancel.is_cancelled());
     store.disconnect("agent", 3);
@@ -538,7 +538,7 @@ async fn mux_tunnel_handles_high_concurrency_large_streaming_ws_sse_rst_and_stal
 
     let agent_mux_task = tokio::spawn(async move {
         while let Some(message) = rx.recv().await {
-            if let HubMessage::TunnelMuxOpen { ticket, compression } = message {
+            if let HubMessage::TunnelMuxOpen { ticket, compression, mirror: None } = message {
                 lanes_counter.fetch_add(1, Ordering::SeqCst);
                 let url = hub_ws_url.clone();
                 let untrusted = untrusted_flag.clone();

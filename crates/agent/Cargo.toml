@@ -9,7 +9,7 @@ name = "agent"
 path = "src/main.rs"
 
 [dependencies]
-filebox-protocol = { workspace = true }
+filebox-protocol = { workspace = true, features = ["tunnel-transport"] }
 # <FILEBOX_SPECIFIC_CODE>
 filebox-session-manager = { path = "../session_manager" }
 base64 = { workspace = true }

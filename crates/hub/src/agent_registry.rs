@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -35,8 +35,16 @@ pub struct AgentConnection {
     /// disconnect cleanup only fails waiters owned by the dying connection,
     /// not a newer reconnect for the same agent_id.
     pub connection_id: u64,
+    // Independent only for authenticated resume-capable peers. These fields
+    // are deliberately excluded from AgentInfoResponse and registration logs.
+    pub forward_generation: u64,
+    pub forward_instance: Option<uuid::Uuid>,
+    pub forward_epoch: uuid::Uuid,
+    pub forward_until: Option<tokio::time::Instant>,
     pub sender: AgentSender,
     pub session_pool: Arc<crate::session_proxy::SessionPool>,
+    pub link: filebox_protocol::link::LinkTiming,
+    pub control_quality: filebox_protocol::tunnel_resume::Quality,
     /// One-shot signal used to tell this connection's read loop to exit
     /// when a newer connection for the same agent_id replaces it. Without
     /// this, the old read loop would block on `ws_stream.next()` for the
@@ -46,7 +54,11 @@ pub struct AgentConnection {
     pub status: AgentStatus,
     pub last_seen: Instant,
     pub last_pong: Option<Instant>,
-    pub ping_sent_at: Option<Instant>,
+    // Updated by the current WS reader, including binary file frames. Never
+    // reuse this flag across registrations, even on a resumed forward lease.
+    pub(crate) inbound_activity: Arc<AtomicBool>,
+    // Probe replies travel in order on the same control WebSocket.
+    probes: VecDeque<Instant>,
     pub rtt_ms: Option<u64>,
     pub resource_revision: u64,
     pub roots: Vec<RootConfig>,
@@ -278,6 +290,7 @@ impl AgentRegistry {
             .unwrap()
             .as_secs();
 
+        let connection_id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
         let agent = AgentConnection {
             forwards_revision: 0,
             forwards_desired_revision: 0,
@@ -285,14 +298,18 @@ impl AgentRegistry {
             pending_forwards: None,
             agent_id: agent_id.clone(),
             name,
-            connection_id: NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed),
+            connection_id, forward_generation: connection_id,
+            forward_instance: None, forward_epoch: uuid::Uuid::new_v4(), forward_until: None,
             sender,
             session_pool: Arc::new(crate::session_proxy::SessionPool::new()),
+            link: Default::default(),
+            control_quality: filebox_protocol::tunnel_resume::Quality::new(Default::default()),
             abort_notify,
             status: AgentStatus::Online,
             last_seen: now,
             last_pong: None,
-            ping_sent_at: None,
+            inbound_activity: Arc::new(AtomicBool::new(false)),
+            probes: VecDeque::new(),
             rtt_ms: None,
             resource_revision,
             roots,
@@ -373,30 +390,36 @@ impl AgentRegistry {
                 continue;
             }
 
+            if agent.inbound_activity.swap(false, Ordering::Relaxed) {
+                agent.last_seen = now;
+                agent.status = AgentStatus::Online;
+            }
             let elapsed = now.duration_since(agent.last_seen);
 
-            if elapsed > Duration::from_secs(90) {
+            if elapsed > agent.link.hub_idle() {
                 agent.status = AgentStatus::Offline;
                 agent.session_pool.close();
+                // Trigger normal connection cleanup and start the bounded
+                // forwarding grace period even if the reader is still alive.
+                agent.abort_notify.notify_one();
             } else if elapsed > Duration::from_secs(45) {
                 agent.status = AgentStatus::Slow;
             }
 
-            // Check if pong came back for RTT
-            if let (Some(ping_at), Some(pong_at)) = (agent.ping_sent_at, agent.last_pong) {
-                if pong_at > ping_at {
-                    agent.rtt_ms = Some(pong_at.duration_since(ping_at).as_millis() as u64);
-                    agent.ping_sent_at = None;
-                }
-            }
         }
     }
 
     pub fn send_ping(&mut self, agent_id: &str) -> bool {
         if let Some(agent) = self.agents.get_mut(agent_id) {
-            if agent.status != AgentStatus::Offline {
-                if agent.sender.try_send(HubMessage::Ping).is_ok() {
-                    agent.ping_sent_at = Some(Instant::now());
+            // Sixteen 15-second intervals cover the longest idle profile.
+            // Do not grow the queue or misattribute delayed replies.
+            if agent.status != AgentStatus::Offline && agent.probes.len() < 16 {
+                let ping = match (agent.forward_instance, agent.rtt_ms) {
+                    (Some(_), Some(measured_ms)) => HubMessage::TunnelProbe { measured_ms },
+                    _ => HubMessage::Ping,
+                };
+                if agent.sender.try_send(ping).is_ok() {
+                    agent.probes.push_back(Instant::now());
                     return true;
                 }
             }
@@ -406,8 +429,17 @@ impl AgentRegistry {
 
     pub fn record_pong(&mut self, agent_id: &str) {
         if let Some(agent) = self.agents.get_mut(agent_id) {
-            agent.last_pong = Some(Instant::now());
-            agent.last_seen = Instant::now();
+            let now = Instant::now();
+            agent.last_pong = Some(now);
+            agent.last_seen = now;
+            if let Some(sent) = agent.probes.pop_front() {
+                let elapsed = now.saturating_duration_since(sent);
+                agent.rtt_ms = Some(elapsed.as_millis() as u64);
+                if agent.forward_instance.is_some() {
+                    agent.control_quality.observe(elapsed);
+                    agent.link = agent.control_quality.current();
+                }
+            }
             if agent.status == AgentStatus::Slow {
                 agent.status = AgentStatus::Online;
             }
@@ -861,13 +893,52 @@ mod tests {
         assert!(ids.contains(&"a2"));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn data_activity_is_generation_scoped_and_watchdog_starts_cleanup() {
+        let mut reg = AgentRegistry::new();
+        register_simple(&mut reg, "a1");
+        let activity = reg.get("a1").unwrap().inbound_activity.clone();
+        reg.get_mut("a1").unwrap().last_seen = Instant::now() - Duration::from_secs(100);
+        activity.store(true, Ordering::Relaxed);
+        reg.update_heartbeats();
+        assert_eq!(reg.get("a1").unwrap().status, AgentStatus::Online);
+        register_simple(&mut reg, "a1");
+        let next = reg.get_mut("a1").unwrap();
+        let notify = next.abort_notify.clone();
+        next.last_seen = Instant::now() - Duration::from_secs(100);
+        activity.store(true, Ordering::Relaxed);
+        reg.update_heartbeats();
+        assert_eq!(reg.get("a1").unwrap().status, AgentStatus::Offline);
+        tokio::time::timeout(Duration::from_secs(1), notify.notified()).await.unwrap();
+    }
+
+    #[test]
+    fn delayed_probe_replies_are_consumed_in_send_order_and_bounded() {
+        let mut reg = AgentRegistry::new();
+        register_simple(&mut reg, "a1");
+        for _ in 0..16 { assert!(reg.send_ping("a1")); }
+        assert!(!reg.send_ping("a1"));
+        let agent = reg.get_mut("a1").unwrap();
+        agent.forward_instance = Some(uuid::Uuid::new_v4());
+        agent.probes[0] = Instant::now() - Duration::from_secs(30);
+        agent.probes[1] = Instant::now() - Duration::from_secs(15);
+        reg.record_pong("a1");
+        assert!(reg.get("a1").unwrap().rtt_ms.unwrap() >= 30000);
+        reg.record_pong("a1");
+        let agent = reg.get("a1").unwrap();
+        assert!((15000..30000).contains(&agent.rtt_ms.unwrap()));
+        assert_eq!(agent.link, filebox_protocol::link::LinkTiming::Extreme);
+        assert_eq!(agent.probes.len(),14);
+        assert!(reg.send_ping("a1"));
+    }
+
     #[test]
     fn send_ping_returns_true_for_online_agent() {
         let mut reg = AgentRegistry::new();
         register_simple(&mut reg, "a1");
 
         assert!(reg.send_ping("a1"));
-        assert!(reg.get("a1").unwrap().ping_sent_at.is_some());
+        assert_eq!(reg.get("a1").unwrap().probes.len(), 1);
     }
 
     #[test]
@@ -896,7 +967,7 @@ mod tests {
         reg.update_heartbeats();
         let agent = reg.get("a1").unwrap();
         assert!(agent.rtt_ms.is_some(), "RTT must be set after pong");
-        assert!(agent.ping_sent_at.is_none(), "ping_sent_at cleared after pong");
+        assert!(agent.probes.is_empty(), "pending probe cleared after pong");
     }
 
     #[test]
@@ -926,6 +997,20 @@ mod tests {
         let agent = reg.get_mut("a1").unwrap();
         agent.last_seen = Instant::now() - Duration::from_secs(95);
 
+        reg.update_heartbeats();
+        assert_eq!(reg.get("a1").unwrap().status, AgentStatus::Offline);
+    }
+
+    #[test]
+    fn weak_link_stays_slow_until_the_same_deadline_as_the_socket() {
+        let mut reg = AgentRegistry::new();
+        register_simple(&mut reg, "a1");
+        let link = filebox_protocol::link::LinkTiming::Slow;
+        reg.get_mut("a1").unwrap().link = link;
+        reg.get_mut("a1").unwrap().last_seen = Instant::now() - Duration::from_secs(95);
+        reg.update_heartbeats();
+        assert_eq!(reg.get("a1").unwrap().status, AgentStatus::Slow);
+        reg.get_mut("a1").unwrap().last_seen = Instant::now() - link.hub_idle() - Duration::from_secs(1);
         reg.update_heartbeats();
         assert_eq!(reg.get("a1").unwrap().status, AgentStatus::Offline);
     }
