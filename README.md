@@ -279,6 +279,12 @@ Most users never need this — see [`docs/`](docs/) for development details.
 | `users` | Login accounts | required |
 | `ssh_hosts` | Optional host alias names defined in `~/.ssh/config` for Hub-initiated SSH reverse tunnels (runs alongside direct outbound agents) | `[]` |
 
+Optional Hub environment variables:
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `FILEBOX_QUIC_LISTEN_ADDR` | Enable native QUIC for Web forwarding: `on` / `true` / `1` (binds UDP 443 on the HTTP listener IP) or an explicit socket address (e.g. `127.0.0.1:8443`). Empty, `off`, `false`, or `0` keep QUIC disabled. | off |
+
 #### SSH reverse-tunnel hosts (optional)
 
 When a remote machine has slow or blocked outbound connectivity to the hub
@@ -295,6 +301,8 @@ continue to connect normally at the same time — no mode switch is needed:
 }
 ```
 
+- `--init-config` also prompts optionally for comma-separated SSH host
+  aliases (leave blank for direct connections only).
 - Every alias in `ssh_hosts` must match an explicit `Host` entry in
   `~/.ssh/config` (or its `Include` files; catch-all `Host *` is rejected).
   All SSH settings (hostname, user, port, key, `ProxyJump`, optional
@@ -303,19 +311,23 @@ continue to connect normally at the same time — no mode switch is needed:
   `~/.ssh/config`, invalid/missing alias, absent `ssh` binary, or
   unreachable host only logs warnings and skips or retries that single host;
   it never crashes the hub or impacts other SSH hosts or direct agents.
-- If the entry already configures `RemoteForward`, the hub reuses it;
-  otherwise the hub passes `-R 127.0.0.1:<port>:<local_target>`.
+- Before each reconnect, the hub re-checks `~/.ssh/config` (bounded by a
+  timeout on the blocking pool) and re-probes `RemoteForward` with `ssh -G`,
+  so config edits take effect automatically. If `RemoteForward` is already
+  configured, the hub reuses it; otherwise it passes
+  `-R 127.0.0.1:<port>:<local_target>`.
 - The hub runs `ssh` with `BatchMode=yes`, `ConnectTimeout=15`,
   `ConnectionAttempts=1`, `ServerAliveInterval=15`,
   `ServerAliveCountMax=3`, `TCPKeepAlive=no`, `Compression=no`,
   `ForwardAgent=no`, `PermitLocalCommand=no`, `ControlMaster=no`,
   `ControlPath=none`, `ControlPersist=no`, and `ExitOnForwardFailure=yes`,
-  with exponential backoff reconnect (1s–60s, reset after 30s stable
-  uptime). All existing WebSocket auth, streaming, and forwarding paths are
-  reused unchanged.
-- On the remote machine, point the agent at the forwarded loopback port (for
-  example `ws://127.0.0.1:8983`) with `FILEBOX_ALLOW_INSECURE_HUB=1` (the
-  network hop is already encrypted by SSH).
+  with exponential backoff reconnect (1s–60s with jitter, reset after 30s
+  stable uptime). Bounded stderr draining prevents memory/task leaks, and
+  Hub shutdown aborts any task that misses the teardown deadline.
+- All existing WebSocket auth, streaming, and forwarding paths are reused
+  unchanged. On the remote machine, point the agent at the forwarded
+  loopback port (for example `ws://127.0.0.1:8983`) with
+  `FILEBOX_ALLOW_INSECURE_HUB=1` (the network hop is already encrypted by SSH).
 
 ### Agent (`agent.toml`, created by `--init-config`)
 

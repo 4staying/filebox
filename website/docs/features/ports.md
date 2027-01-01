@@ -6,6 +6,8 @@ Use **Ports** on a selected Agent to open Agent-local, loopback-only web service
 
 Traffic rides multi-lane multiplexed WebSocket data tunnels between the Agent and Hub, supporting HTTP, streaming responses (SSE), WebSockets, streaming browser compression, and automatic URL / cookie rewriting.
 
+Web forwarding uses WSS only by default. To opt in to native QUIC alongside WSS on the Hub in production, set `FILEBOX_QUIC_LISTEN_ADDR` to `on` / `true` / `1` (binds UDP 443 on the HTTP listener IP) or an explicit socket address (for example `127.0.0.1:8443`). Empty, unset, `off`, `false`, or `0` keep QUIC disabled.
+
 ![Ports view with trusted local forwards](/screenshots/05-ports.png)
 
 ## 1. Allowlist trusted ports on the Agent

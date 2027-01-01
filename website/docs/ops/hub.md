@@ -18,8 +18,28 @@ Full install steps: [Install Hub](/guide/install-hub).
 | `listen_addr` | Listen address | `0.0.0.0:3000` |
 | `agent_token_hash` | bcrypt hash of the Agent token | set at init |
 | `users` | Login accounts | set at init |
+| `ssh_hosts` | Optional host aliases from `~/.ssh/config` for Hub-initiated SSH reverse tunnels (alongside direct outbound Agents) | `[]` |
 
-Env vars: `FILEBOX_DEV_MODE`, `FILEBOX_LISTEN_ADDR`, `FILEBOX_FRONTEND_DIR`, `FILEBOX_CONFIG_PATH`, `FILEBOX_TRUST_XFF`.
+Env vars: `FILEBOX_DEV_MODE`, `FILEBOX_LISTEN_ADDR`, `FILEBOX_FRONTEND_DIR`, `FILEBOX_CONFIG_PATH`, `FILEBOX_TRUST_XFF`, `FILEBOX_QUIC_LISTEN_ADDR` (QUIC is **off** by default; set to `on`/`true`/`1` or a socket address to opt in).
+
+## SSH reverse-tunnel hosts (optional)
+
+When a remote machine has slow or blocked outbound connectivity to the Hub while Hub → remote SSH (port 22) is fast, add only the host alias name(s) defined in `~/.ssh/config` to `ssh_hosts`. Direct outbound Agents keep connecting normally at the same time:
+
+```json
+{
+  "listen_addr": "127.0.0.1:8983",
+  "agent_token_hash": "...",
+  "users": [...],
+  "ssh_hosts": ["my-cluster"]
+}
+```
+
+- Every alias must match an explicit `Host` entry in `~/.ssh/config` (or its `Include` files; catch-all `Host *` is rejected). Keep hostname, user, port, keys, `ProxyJump`, and optional `RemoteForward` in `~/.ssh/config`.
+- Fault-isolated: each host runs in its own task. Missing configs, bad aliases, missing `ssh`, or unreachable machines only log warnings and skip/retry that single host — they never crash the Hub or affect other hosts or direct Agents.
+- Existing `RemoteForward` entries are reused; otherwise the Hub passes `-R 127.0.0.1:<port>:<local_target>`. Config entries and `RemoteForward` are re-checked on reconnect so edits take effect automatically.
+- Uses `BatchMode=yes`, `ConnectTimeout=15`, `ConnectionAttempts=1`, `ServerAliveInterval=15`, `ServerAliveCountMax=3`, `TCPKeepAlive=no`, `Compression=no`, `ForwardAgent=no`, `PermitLocalCommand=no`, `ControlMaster=no`, `ControlPath=none`, `ControlPersist=no`, and `ExitOnForwardFailure=yes`, with 1s–60s jittered backoff (reset after 30s stable uptime) and bounded shutdown abort.
+- Point the remote Agent at the forwarded loopback port (for example `ws://127.0.0.1:8983`) with `FILEBOX_ALLOW_INSECURE_HUB=1` (the network hop is already encrypted by SSH).
 
 ## HTTPS and WebSocket
 

@@ -6,6 +6,8 @@
 
 流量经 Agent 与 Hub 之间的多路复用 WebSocket 数据隧道传输，支持普通 HTTP、流式响应（SSE）、WebSocket、浏览器侧流式压缩以及 URL / Cookie 自动改写。
 
+Web 转发默认仅使用 WSS。如需在生产环境为 Hub 按需启用原生 QUIC 并与 WSS 并存，请设置 `FILEBOX_QUIC_LISTEN_ADDR` 为 `on` / `true` / `1`（绑定 HTTP 监听 IP 的 UDP 443）或显式监听地址（例如 `127.0.0.1:8443`）；未设、空值、`off`、`false` 或 `0` 均保持关闭。
+
 ![端口转发界面与已配置的可信本机端口](/screenshots/05-ports.png)
 
 ## 1. 在 Agent 本地配置可信端口白名单
