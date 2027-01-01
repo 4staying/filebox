@@ -209,6 +209,9 @@ pub struct TranscriptCache {
     enabled: AtomicBool,
     max_entries: usize,
     max_bytes: usize,
+    // <FILEBOX_SPECIFIC_CODE>
+    in_flight: Mutex<std::collections::HashMap<CacheKey, Arc<Mutex<()>>>>,
+    // </FILEBOX_SPECIFIC_CODE>
 }
 
 impl TranscriptCache {
@@ -218,6 +221,9 @@ impl TranscriptCache {
             enabled: AtomicBool::new(true),
             max_entries,
             max_bytes,
+            // <FILEBOX_SPECIFIC_CODE>
+            in_flight: Mutex::new(std::collections::HashMap::new()),
+            // </FILEBOX_SPECIFIC_CODE>
         }
     }
 
@@ -283,6 +289,24 @@ impl TranscriptCache {
         if let Some(hit) = self.get(&key, fingerprint) {
             return Ok((hit, true));
         }
+        // <FILEBOX_SPECIFIC_CODE>
+        // Single-flight per session (only when caching is enabled): a retry arriving
+        // while a slow cold parse is still running waits for it and reuses the cached
+        // result instead of running a second full parse on the scarce worker pool.
+        let key_lock = if self.enabled.load(Ordering::Relaxed) {
+            let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+            if in_flight.len() > 256 {
+                in_flight.retain(|_, lock| Arc::strong_count(lock) > 1);
+            }
+            Some(Arc::clone(in_flight.entry(key.clone()).or_insert_with(|| Arc::new(Mutex::new(())))))
+        } else {
+            None
+        };
+        let _guard = key_lock.as_ref().map(|lock| lock.lock().unwrap_or_else(|p| p.into_inner()));
+        if let Some(hit) = self.get(&key, fingerprint) {
+            return Ok((hit, true));
+        }
+        // </FILEBOX_SPECIFIC_CODE>
         let transcript = Arc::new(load()?);
         self.insert(key, fingerprint, Arc::clone(&transcript));
         Ok((transcript, false))

@@ -19,7 +19,7 @@ pub const MAX_LANES: usize = 2;
 pub const MAX_TOTAL_LANES: usize = 6;
 pub const FIRST_PAGE_LIMIT: usize = 50;
 pub const DEFAULT_PAGE_LIMIT: usize = 100;
-pub const MAX_PAGE_LIMIT: usize = 200;
+pub const MAX_PAGE_LIMIT: usize = 500;
 pub const TICKET_PREFIX: &str = "sm_";
 
 /// Hub-only transport hint. File and web data can still be waiting in TCP queues

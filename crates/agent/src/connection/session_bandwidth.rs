@@ -18,7 +18,7 @@ pub(crate) struct SessionBandwidth {
 
 impl SessionBandwidth {
     // Shared across both readers, including when only the Hub sees congestion.
-    pub(super) const MIN_RATE: u64 = 8 * 1024;
+    pub(super) const MIN_RATE: u64 = 64 * 1024;
 
     pub(crate) fn new() -> Self {
         let start = Instant::now();
@@ -39,7 +39,7 @@ impl SessionBandwidth {
         });
     }
 
-    /// Reserve roughly 1/32 of recent foreground throughput for Sessions.
+    /// Reserve roughly 1/8 of recent foreground throughput for Sessions (floor 64 KiB/s).
     /// Keep progress on narrow links. Small control messages alone and idle
     /// tunnel sockets don't count as a busy transfer.
     pub(super) fn rate(&self) -> Option<u64> {
@@ -51,7 +51,7 @@ impl SessionBandwidth {
             .sum();
         if bytes < 32 * 1024 { return None; }
         let span = BUCKET_MS * (BUCKETS as u64 - 1);
-        Some((bytes * 1000 / span / 32).max(Self::MIN_RATE))
+        Some((bytes * 1000 / span / 8).max(Self::MIN_RATE))
     }
 
     /// Raw recent foreground send rate in bytes/sec over the current rolling window.
@@ -87,11 +87,11 @@ mod tests {
         meter.foreground(64 * 1024);
         let start = Instant::now();
         let rate = meter.rate().unwrap();
-        assert_eq!(rate, 8 * 1024);
-        meter.pace(4096, rate).await;
-        // Independent sockets draw from a single limit.
-        tokio::join!(meter.pace(4096, rate), meter.pace(4096, rate));
-        assert_eq!(start.elapsed(), Duration::from_secs(1));
+        assert_eq!(rate, 64 * 1024);
+        meter.pace(64 * 1024, rate).await;
+        // Independent sockets draw from a single serialized schedule.
+        tokio::join!(meter.pace(64 * 1024, rate), meter.pace(64 * 1024, rate));
+        assert_eq!(start.elapsed(), Duration::from_secs(2));
         meter.foreground(4 * 1024 * 1024);
         assert!(meter.rate().unwrap() >= 64 * 1024);
         tokio::time::advance(Duration::from_secs(3)).await;

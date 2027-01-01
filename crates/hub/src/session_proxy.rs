@@ -3,14 +3,17 @@
 //! port-forward lanes, main-socket liveness and pending response cleanup.
 use std::{collections::HashMap, sync::{Arc, Mutex}, time::Duration};
 
-use axum::body::{Body, Bytes};
+use async_compression::tokio::write::{GzipEncoder, ZstdEncoder};
+use async_compression::Level;
+use axum::body::Body;
 use axum::extract::{Extension, Path, State, WebSocketUpgrade, ws::{Message, WebSocket}};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use filebox_protocol::message::HubMessage;
-use filebox_protocol::session_manager::{SessionManagerRequest, SessionTurn, MAX_LANES, MAX_REQUEST_BYTES, MAX_TOTAL_LANES, MAX_TRANSFER_BYTES, TICKET_PREFIX};
+use filebox_protocol::session_manager::{SessionManagerRequest, SessionTurn, MAX_LANES, MAX_PAGE_LIMIT, MAX_REQUEST_BYTES, MAX_TOTAL_LANES, MAX_TRANSFER_BYTES, TICKET_PREFIX};
 use filebox_protocol::tunnel::{self, Frame};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{oneshot, Semaphore};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -24,12 +27,14 @@ const MAX_QUERY_LEN: usize = 512;
 const MAX_PROVIDER_IDS: usize = 32;
 const MAX_REQUEST_ID_LEN: usize = 64;
 
-const TIMEOUT_LIST_SESSIONS: Duration = Duration::from_secs(90);
-const TIMEOUT_SEARCH: Duration = Duration::from_secs(60);
-const TIMEOUT_TRANSCRIPT: Duration = Duration::from_secs(45);
-const TIMEOUT_BLOCK_CONTENT: Duration = Duration::from_secs(30);
-const TIMEOUT_DEFAULT: Duration = Duration::from_secs(20);
-const TIMEOUT_SCAN_MEMORY: Duration = Duration::from_secs(15);
+// Browser <-> Hub <-> Agent is a multi-hop remote link (often over WAN/proxy),
+// so waits must tolerate reconnects, queueing and cold JSONL parses.
+const TIMEOUT_LIST_SESSIONS: Duration = Duration::from_secs(180);
+const TIMEOUT_SEARCH: Duration = Duration::from_secs(120);
+const TIMEOUT_TRANSCRIPT: Duration = Duration::from_secs(180);
+const TIMEOUT_BLOCK_CONTENT: Duration = Duration::from_secs(90);
+const TIMEOUT_DEFAULT: Duration = Duration::from_secs(60);
+const TIMEOUT_SCAN_MEMORY: Duration = Duration::from_secs(45);
 
 /// Requests answered by the Agent's in-memory scheduler snapshot / catalog
 /// mirror (or spawning a task without scanning inline). They use their own
@@ -125,8 +130,8 @@ fn validate_request(request: &SessionManagerRequest) -> Result<Duration, &'stati
             Ok(TIMEOUT_DEFAULT)
         }
         SessionManagerRequest::ListSessionPage { offset, limit, provider_ids } => {
-            if *limit == Some(0) || limit.unwrap_or_default() > filebox_protocol::session_manager::MAX_PAGE_LIMIT {
-                return Err("limit must be between 1 and 200");
+            if *limit == Some(0) || limit.unwrap_or_default() > MAX_PAGE_LIMIT {
+                return Err("limit must be between 1 and 500");
             }
             if offset.unwrap_or(0) > 10_000_000 {
                 return Err("offset exceeds 10000000");
@@ -300,7 +305,7 @@ impl SessionPool {
                 _ = closed.cancelled() => {}
                 _ = socket.recv() => {} // EOF or unsolicited frame
                 Ok(reply) = rx => { let _ = reply.send(socket); }
-                _ = tokio::time::sleep(Duration::from_secs(45)) => {}
+                _ = tokio::time::sleep(Duration::from_secs(120)) => {}
             }
         });
     }
@@ -323,7 +328,7 @@ impl SessionPool {
         {
             return Err(busy());
         }
-        match tokio::time::timeout(Duration::from_secs(15), rx).await {
+        match tokio::time::timeout(Duration::from_secs(30), rx).await {
             Ok(Ok(socket)) => Ok(socket),
             _ => Err(unavailable()),
         }
@@ -389,68 +394,172 @@ pub async fn session_manager_handler(
         Ok(json) if json.len() <= MAX_REQUEST_BYTES => json,
         _ => return error_response(StatusCode::BAD_REQUEST, "invalid_request", "Session request exceeds 64 KiB", false),
     };
+    let accept_encoding = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let closed = pool.closed.clone();
     tokio::select! {
         biased;
         _ = closed.cancelled() => offline(),
-        response = relay(&pool, &sender, request, timeout, fast) => response,
+        response = relay(&pool, &sender, request, timeout, fast, &accept_encoding) => response,
     }
 }
 
-async fn relay(pool: &Arc<SessionPool>, sender: &AgentSender, request: String, timeout: Duration, fast: bool) -> Response {
+fn request_timeout() -> Response {
+    error_response(StatusCode::GATEWAY_TIMEOUT, "request_timeout", "Session request timed out. Please retry.", true)
+}
+
+// Pre-header worst-case budget = lane_wait (15s fast / 45s heavy) + socket connect
+// (30s) + send (20s) + overall collect budget (`timeout`). Heavy transcript/list
+// (180s collect) caps at 275s < browser heavy headerTimeoutMs (300s); fast default
+// (60s collect) caps at 125s < browser fast headerTimeoutMs (150s). An overall
+// collect deadline (not per-frame) guarantees the budget cannot be stretched.
+async fn relay(pool: &Arc<SessionPool>, sender: &AgentSender, request: String, timeout: Duration, fast: bool, accept_encoding: &str) -> Response {
     let lanes = if fast { pool.fast_lanes.clone() } else { pool.lanes.clone() };
-    let lane_wait = if fast { Duration::from_secs(5) } else { Duration::from_secs(10) };
+    let lane_wait = if fast { Duration::from_secs(15) } else { Duration::from_secs(45) };
     let Ok(Ok(permit)) = tokio::time::timeout(lane_wait, lanes.acquire_owned()).await else {
         return busy();
     };
-    let mut socket = match pool.socket(sender).await {
-        Ok(socket) => socket,
-        Err(response) => return response,
+    let permit = permit;
+    let mut socket = match tokio::time::timeout(Duration::from_secs(30), pool.socket(sender)).await {
+        Ok(Ok(socket)) => socket,
+        Ok(Err(response)) => return response,
+        Err(_) => return unavailable(),
     };
-    if !matches!(tokio::time::timeout(Duration::from_secs(10), socket.send(Message::Text(request.into()))).await, Ok(Ok(()))) {
+    if !matches!(tokio::time::timeout(Duration::from_secs(20), socket.send(Message::Text(request.into()))).await, Ok(Ok(()))) {
         return unavailable();
     }
-    let first = match tokio::time::timeout(timeout, socket.recv()).await {
-        Ok(Some(Ok(Message::Text(error)))) => {
-            pool.park(socket);
-            return agent_error_response(&error);
-        }
-        Ok(Some(Ok(Message::Binary(data)))) => data,
-        Err(_) => return error_response(StatusCode::GATEWAY_TIMEOUT, "request_timeout", "Agent did not respond in time", true),
-        _ => return unavailable(),
-    };
-    // Pass JSON through without building a second DOM. Pull one bounded frame
-    // per HTTP poll so a slow browser applies backpressure only to its lane.
-    let pool = pool.clone();
-    let stream = async_stream::stream! {
-        let _permit = permit;
-        let mut frame = first;
-        let mut total = 0;
+    // Collect the complete reply before responding. Returning HTTP 200 and then
+    // failing mid-stream used to hand truncated JSON to the browser and poison
+    // its cache. Only park a socket after a clean EOF frame.
+    let collect = async {
+        let mut buf: Vec<u8> = Vec::new();
         loop {
-            if pool.closed.is_cancelled() { break; }
-            match tunnel::decode_frame(&frame, true) {
-                Ok((Frame::Data, bytes)) if !bytes.is_empty() && bytes.len() <= MAX_TRANSFER_BYTES - total => {
-                    total += bytes.len();
-                    yield Ok::<_, std::io::Error>(Bytes::from(bytes));
-                }
-                Ok((Frame::Eof, _)) if total > 0 => {
-                    pool.park(socket);
-                    return;
-                }
-                _ => break,
-            }
-            frame = tokio::select! {
-                _ = pool.closed.cancelled() => break,
-                next = tokio::time::timeout(Duration::from_secs(30), socket.recv()) => match next {
-                    Ok(Some(Ok(Message::Binary(data)))) => data,
-                    _ => break,
-                },
+            if pool.closed.is_cancelled() { return Err(offline()); }
+            let received = tokio::select! {
+                _ = pool.closed.cancelled() => return Err(offline()),
+                next = socket.recv() => next,
             };
+            let frame = match received {
+                Some(Ok(Message::Binary(data))) => data,
+                Some(Ok(Message::Text(error))) if buf.is_empty() => {
+                    pool.park(socket);
+                    return Err(agent_error_response(&error));
+                }
+                Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => continue,
+                _ => return Err(unavailable()),
+            };
+            match tunnel::decode_frame(&frame, true) {
+                Ok((Frame::Data, bytes)) if !bytes.is_empty() && buf.len().saturating_add(bytes.len()) <= MAX_TRANSFER_BYTES => {
+                    buf.extend_from_slice(&bytes);
+                }
+                Ok((Frame::Eof, _)) if !buf.is_empty() => break,
+                _ => return Err(unavailable()),
+            }
         }
-        yield Err(std::io::Error::other("Session transfer interrupted"));
+        if std::str::from_utf8(&buf).is_err() { return Err(unavailable()); }
+        pool.park(socket);
+        Ok(buf)
     };
-    ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")],
-        Body::from_stream(stream)).into_response()
+    let raw = match tokio::time::timeout(timeout, collect).await {
+        Ok(Ok(buf)) => buf,
+        Ok(Err(response)) => return response,
+        Err(_) => return request_timeout(),
+    };
+    // Release the lane permit before compressing so compression never holds a lane.
+    drop(permit);
+    json_bytes_response(raw, accept_encoding).await
+}
+
+async fn json_bytes_response(raw: Vec<u8>, accept_encoding: &str) -> Response {
+    // Compress whole JSON documents on the Hub -> browser hop (Agent -> Hub
+    // tunnel chunks are already compressed, then decompressed by the Hub).
+    // Only advertise an encoding the client explicitly accepted.
+    let wants_zstd = accepts_encoding(accept_encoding, "zstd");
+    let wants_gzip = accepts_encoding(accept_encoding, "gzip");
+    if raw.len() >= 1024 && (wants_zstd || wants_gzip) {
+        let encoding = if wants_zstd { "zstd" } else { "gzip" };
+        // Compression is CPU-bound: run it on the blocking pool, off async workers.
+        // Return `raw` with the result so the uncompressed fallback needs no copy.
+        let compressed = tokio::task::spawn_blocking(move || {
+            let result = tokio::runtime::Handle::current().block_on(async {
+                if wants_zstd {
+                    compress_zstd(&raw).await
+                } else {
+                    compress_gzip(&raw).await
+                }
+            });
+            (raw, result)
+        })
+        .await;
+        if let Ok((raw_back, result)) = compressed {
+            if let Ok(encoded) = result {
+                if encoded.len() < raw_back.len() {
+                    return (
+                        [
+                            (header::CONTENT_TYPE, "application/json"),
+                            (header::CACHE_CONTROL, "no-store"),
+                            (header::CONTENT_ENCODING, encoding),
+                            (header::VARY, "Accept-Encoding"),
+                        ],
+                        Body::from(encoded),
+                    )
+                        .into_response();
+                }
+            }
+            return (
+                [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")],
+                Body::from(raw_back),
+            )
+                .into_response();
+        }
+        // spawn_blocking only fails on panic/shutdown; compression ran on its own copy.
+        return unavailable();
+    }
+    (
+        [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")],
+        Body::from(raw),
+    )
+        .into_response()
+}
+
+fn accepts_encoding(header: &str, name: &str) -> bool {
+    let mut exact: Option<bool> = None;
+    let mut wildcard: Option<bool> = None;
+    for part in header.split(',') {
+        let mut pieces = part.trim().split(';');
+        let token = pieces.next().unwrap_or("").trim();
+        let q_zero = pieces.any(|param| {
+            let param = param.trim();
+            param.starts_with("q=") && param[2..].trim().parse::<f32>().is_ok_and(|q| q <= 0.0)
+        });
+        if token == name {
+            exact = Some(!q_zero);
+        } else if token == "*" {
+            wildcard = Some(!q_zero);
+        }
+    }
+    if let Some(allowed) = exact {
+        return allowed;
+    }
+    // Never opt generic `*` clients into zstd; only return zstd when explicitly advertised.
+    name != "zstd" && wildcard == Some(true)
+}
+
+async fn compress_zstd(raw: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut encoder = ZstdEncoder::with_quality(Vec::with_capacity(raw.len() / 4), Level::Precise(3));
+    encoder.write_all(raw).await?;
+    encoder.shutdown().await?;
+    Ok(encoder.into_inner())
+}
+
+async fn compress_gzip(raw: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut encoder = GzipEncoder::with_quality(Vec::with_capacity(raw.len() / 4), Level::Precise(1));
+    encoder.write_all(raw).await?;
+    encoder.shutdown().await?;
+    Ok(encoder.into_inner())
 }
 
 fn agent_error_response(err: &str) -> Response {
@@ -813,10 +922,10 @@ mod tests {
     #[test]
     fn scan_request_bounds_are_enforced() {
         assert!(validate_request(&SessionManagerRequest::ListSessionPage {
-            offset: Some(0), limit: Some(200), provider_ids: None,
+            offset: Some(0), limit: Some(500), provider_ids: None,
         }).is_ok());
         assert!(validate_request(&SessionManagerRequest::ListSessionPage {
-            offset: None, limit: Some(201), provider_ids: None,
+            offset: None, limit: Some(501), provider_ids: None,
         }).is_err());
         assert!(validate_request(&SessionManagerRequest::RetrySessionProvider {
             provider_id: "x".repeat(65),
@@ -981,6 +1090,74 @@ mod tests {
             assert_eq!(v["retryable"], expected_retryable);
         }
     }
+
+    #[tokio::test]
+    async fn zstd_and_gzip_responses_round_trip() {
+        let raw = serde_json::json!({"type": "ack", "data": "你好世界".repeat(2000)}).to_string();
+        for (encoding, want_header) in [
+            ("gzip, deflate, br, zstd", "zstd"),
+            ("gzip", "gzip"),
+            ("gzip;q=0", ""),
+            ("zstd;q=0, *", "gzip"),
+            ("*", "gzip"),
+            ("gzip;q=0, zstd;q=0, *", ""),
+            ("gzip;q=0.5, zstd;q=0.0", "gzip"),
+        ] {
+            let resp = json_bytes_response(raw.as_bytes().to_vec(), encoding).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(
+                resp.headers().get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()),
+                if want_header.is_empty() { None } else { Some(want_header) },
+            );
+            let bytes = axum::body::to_bytes(resp.into_body(), MAX_TRANSFER_BYTES).await.unwrap();
+            let decoded = match want_header {
+                "zstd" => {
+                    use tokio::io::AsyncReadExt;
+                    let mut dec = async_compression::tokio::bufread::ZstdDecoder::new(&bytes[..]);
+                    let mut out = Vec::new();
+                    dec.read_to_end(&mut out).await.unwrap();
+                    out
+                }
+                "gzip" => {
+                    use tokio::io::AsyncReadExt;
+                    let mut dec = async_compression::tokio::bufread::GzipDecoder::new(&bytes[..]);
+                    let mut out = Vec::new();
+                    dec.read_to_end(&mut out).await.unwrap();
+                    out
+                }
+                _ => bytes.to_vec(),
+            };
+            assert_eq!(decoded, raw.as_bytes());
+        }
+    }
+
+
+    #[tokio::test]
+    async fn truncated_reply_returns_retryable_error_without_parking_socket() {
+        let state = AppState::new(&test_config(), true);
+        let (tx, mut rx) = mpsc::channel::<HubMessage>(8);
+        register_agent(&state, "a1", tx, true).await;
+        let (url, server) = serve(state.clone()).await;
+        let agent_task = tokio::spawn(async move {
+            let Some(HubMessage::SessionManagerOpen { ticket }) = rx.recv().await else { panic!() };
+            let (mut ws, _) = tokio_tungstenite::connect_async(upgrade_request(&url, &ticket)).await.unwrap();
+            assert!(matches!(ws.next().await, Some(Ok(ClientMessage::Text(_)))));
+            let part = serde_json::to_vec(&SessionManagerResponse::Ack).unwrap();
+            ws.send(ClientMessage::Binary(tunnel::encode_data(&part, true).unwrap().into())).await.unwrap();
+            // Drop the socket mid-reply instead of sending EOF.
+            drop(ws);
+        });
+        let resp = call(state.clone(), "a1", SessionManagerRequest::GetSettings).await;
+        let (status, v) = body_json(resp).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(v["error"], "session_unavailable");
+        assert_eq!(v["retryable"], true);
+        let pool = state.inner.read().await.agents.get("a1").unwrap().session_pool.clone();
+        assert!(pool.idle.lock().unwrap().is_empty());
+        assert_eq!(pool.lanes.available_permits(), MAX_LANES);
+        agent_task.await.unwrap();
+        server.abort();
+    }
 }
 
 #[cfg(test)]
@@ -995,7 +1172,7 @@ mod scan_capability_tests {
         assert!(!requires_scan_tasks(&SessionManagerRequest::GetSessionIndexStatus));
         assert!(!requires_scan_tasks(&SessionManagerRequest::CancelSessionContentSearch { request_id: "abc".into() }));
         assert!(validate_request(&SessionManagerRequest::ListSessionPage { offset: None, limit: Some(0), provider_ids: None }).is_err());
-        assert!(validate_request(&SessionManagerRequest::ListSessionPage { offset: None, limit: Some(200), provider_ids: None }).is_ok());
-        assert!(validate_request(&SessionManagerRequest::ListSessionPage { offset: None, limit: Some(201), provider_ids: None }).is_err());
+        assert!(validate_request(&SessionManagerRequest::ListSessionPage { offset: None, limit: Some(500), provider_ids: None }).is_ok());
+        assert!(validate_request(&SessionManagerRequest::ListSessionPage { offset: None, limit: Some(501), provider_ids: None }).is_err());
     }
 }

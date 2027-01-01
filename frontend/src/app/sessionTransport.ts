@@ -26,6 +26,50 @@ function downloadText(fileName: string, content: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+type SessionHttpError = Error & { code?: string; status?: number };
+
+function httpError(message: string, code: string | undefined, status: number): SessionHttpError {
+  const error: SessionHttpError = new Error(message);
+  error.code = code;
+  error.status = status;
+  return error;
+}
+
+// Backoff in ms before another attempt for page `attempt` (0-based), or null to fail.
+// One owner per page (`streamMessages`), so total HTTP fetches per page are capped.
+// `agent_busy` gets at most one retry so slow parses never hammer the 2-worker pool;
+// `backend_offline` and domain/4xx errors are never retried.
+function pageRetryBackoffMs(error: unknown, attempt: number): number | null {
+  if (error instanceof DOMException && error.name === 'AbortError') return null;
+  if (error instanceof TypeError) return [2_000, 5_000, 15_000][attempt] ?? null; // network drop before response
+  const err = error as SessionHttpError | undefined;
+  if (err && typeof err.code === 'string') {
+    switch (err.code) {
+      case 'agent_busy':
+        return attempt === 0 ? 5_000 : null;
+      case 'request_timeout':
+      case 'request_stalled':
+        return [5_000, 15_000, 30_000][attempt] ?? null;
+      case 'session_unavailable':
+      case 'queue_busy':
+      case 'status_timeout':
+        return [2_000, 5_000, 15_000][attempt] ?? null;
+      default:
+        return null;
+    }
+  }
+  return null;
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(abortError()); return; }
+    const onAbort = () => { clearTimeout(timer); reject(abortError()); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 function abortError(): DOMException {
   return new DOMException('Request aborted', 'AbortError');
 }
@@ -70,7 +114,7 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
       return new Promise((resolve, reject) => {
         const remove = () => { fastQueue.delete(item); clearTimeout(timer); signal?.removeEventListener('abort', abort); };
         const abort = () => { remove(); reject(abortError()); };
-        const timer = setTimeout(() => { remove(); reject(new Error('Session status request timed out. Please retry.')); }, 20_000);
+        const timer = setTimeout(() => { remove(); reject(httpError('Session status request timed out. Please retry.', 'status_timeout', 0)); }, 60_000);
         const item = { image: false, abort, start() {
           remove();
           fastActive++;
@@ -102,8 +146,8 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
       const abort = () => { remove(); reject(abortError()); };
       const timer = setTimeout(() => {
         remove();
-        reject(new Error('Session queue is busy. Please retry.'));
-      }, 30_000);
+        reject(httpError('Session queue is busy. Please retry.', 'queue_busy', 0));
+      }, 90_000);
       const searchId = req.type === 'search_session_content' ? req.requestId : undefined;
       const item = { image, searchId, abort, start() {
         remove();
@@ -135,8 +179,11 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal?.addEventListener('abort', abort, { once: true });
-    const headerTimeoutMs = fast ? 20_000 : 135_000;
-    const stallTimeoutMs = fast ? 15_000 : 45_000;
+    // Outlast Hub's own worst-case pre-header budgets (lane_wait 45s + socket 30s +
+    // send 20s + overall collect 180s = 275s heavy; 15+30+20+60 = 125s fast) so
+    // Hub's structured error arrives first.
+    const headerTimeoutMs = fast ? 150_000 : 300_000;
+    const stallTimeoutMs = fast ? 60_000 : 120_000;
     let timer = setTimeout(abort, headerTimeoutMs);
     let response: Response;
     let body: LooseResponse | null;
@@ -169,7 +216,7 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
       try { body = JSON.parse(json + decoder.decode()); } catch { body = null; }
     } catch (error) {
       if (signal?.aborted) throw abortError();
-      if (controller.signal.aborted) throw new Error('Session request stalled. Please retry.');
+      if (controller.signal.aborted) throw httpError('Session request stalled. Please retry.', 'request_stalled', 0);
       throw error;
     } finally {
       clearTimeout(timer);
@@ -177,27 +224,22 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
     }
     if (!response.ok) {
       // An idle lane can disappear between handoff and first response.
-      // Only replay safe reads once. Never retry mutations, saturation or
-      // a timed-out scan that may still be running on the Agent.
+      // Only replay safe non-paged reads once; transcript pages retry in a single
+      // outer loop (streamMessages) so inline + outer loops never multiply fetches.
+      // Never retry mutations, saturation or a timed-out scan on the Agent.
       if (retry && response.status === 503 && body?.error === 'session_unavailable' &&
-          (req.type === 'read_session_transcript_page' || req.type === 'get_session_block_content' ||
+          (req.type === 'get_session_block_content' ||
            req.type === 'get_session_image' || req.type === 'get_settings' || req.type === 'list_sessions' ||
            (fast && (req.type === 'list_session_page' || req.type === 'get_session_scan_status' ||
                      req.type === 'get_session_index_status' || req.type === 'get_session_cache_info')))) {
         return perform(req, signal, false, fast);
-      }
-      if (req.type === 'read_session_transcript_page' && response.status === 409 && body?.error === 'agent_busy') {
-        throw new Error('Session browsing is busy on this Agent. Please retry shortly.');
-      }
-      if (req.type === 'read_session_transcript_page' && body?.error === 'request_timeout') {
-        throw new Error('The Agent did not return the next page in time. A slow read may still be running. Please retry shortly.');
       }
       const detail = body && typeof body.message === 'string' && body.message
         ? body.message
         : body
           ? friendlyMessage(body)
           : '';
-      throw new Error(detail || ('Session request failed (HTTP ' + response.status + ')'));
+      throw httpError(detail || ('Session request failed (HTTP ' + response.status + ')'), body?.error, response.status);
     }
     if (!body) throw new Error('Invalid session response from Hub.');
     if (body.type === 'error' && typeof body.message === 'string') {
@@ -216,19 +258,29 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
     let snapshot: string | undefined;
     for (;;) {
       if (signal?.aborted) throw abortError();
-      const res = await send(
-        {
-          type: 'read_session_transcript_page',
-          providerId: params.providerId,
-          sourcePath: params.sourcePath,
-          cursor,
-          // A slow mount can outlast the idle uplink observed at request
-          // time. Bound the first burst even if foreground traffic starts
-          // during that read, then let the Agent size subsequent pages.
-          maxBytes: cursor === 0 ? 32 * 1024 : 1024 * 1024,
-        },
-        signal,
-      );
+      let res: SessionManagerResponse | undefined;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          res = await send(
+            {
+              type: 'read_session_transcript_page',
+              providerId: params.providerId,
+              sourcePath: params.sourcePath,
+              cursor,
+              // Larger pages mean far fewer round trips over the remote
+              // Agent <-> Hub <-> browser path (Agent caps pages at 512 KiB
+              // while busy and 2 MiB otherwise, compressed on the wire).
+              maxBytes: cursor === 0 ? 512 * 1024 : 2 * 1024 * 1024,
+            },
+            signal,
+          );
+          break;
+        } catch (error) {
+          const backoff = pageRetryBackoffMs(error, attempt);
+          if (signal?.aborted || backoff === null || attempt >= 3) throw error;
+          await sleepAbortable(backoff, signal);
+        }
+      }
       if (res.type === 'transcript_page') {
         const page = res.page;
         if (cursor === 0) snapshot = page.snapshot;

@@ -76,6 +76,11 @@ export const applyTranscriptChunk = (
     case "header":
       return { ...state, header: chunk };
     case "messages": {
+      // <FILEBOX_SPECIFIC_CODE>
+      if (!Number.isSafeInteger(chunk.start) || chunk.start < 0 || chunk.start > state.messages.length) {
+        throw new Error("Transcript chunk offset is out of order. Please reload.");
+      }
+      // </FILEBOX_SPECIFIC_CODE>
       const messages = state.messages.slice(0, chunk.start);
       messages.push(...chunk.messages);
       return { ...state, messages };
@@ -170,6 +175,9 @@ export const loadTranscript = async (
   ]);
   clearTimeout(timer);
   if (failure) throw failure;
+  // <FILEBOX_SPECIFIC_CODE>
+  if (!state.done) throw new Error("Transcript stream ended before the last page arrived. Please retry.");
+  // </FILEBOX_SPECIFIC_CODE>
   return { ...state, done: true };
 };
 
@@ -202,17 +210,27 @@ export const useSessionTranscript = (
     queryKey,
     // <FILEBOX_SPECIFIC_CODE>
     queryFn: async ({ signal }) => {
-    // </FILEBOX_SPECIFIC_CODE>
-      const previous = queryClient.getQueryData<TranscriptState>(queryKey);
+      const entry = queryClient.getOrCreate<TranscriptState>(queryKey);
+      const previous = entry.data;
+      const controller = entry.controller;
       const live = !previous?.done;
-      return loadTranscript(providerId!, sourcePath!, (state) => {
-        // <FILEBOX_SPECIFIC_CODE>
-        if (live && !signal.aborted) queryClient.setQueryData(queryKey, state);
-      }, signal, api);
-        // </FILEBOX_SPECIFIC_CODE>
+      try {
+        return await loadTranscript(providerId!, sourcePath!, (state) => {
+          if (live && !signal.aborted) queryClient.setQueryData(queryKey, state);
+        }, signal, api);
+      } catch (error) {
+        // Never leave half-streamed messages cached or rendered as a full reply.
+        // Skip if aborted, released (unmounted) or superseded by a newer run so
+        // a stale failure cannot resurrect or clobber cache state.
+        if (!signal.aborted && !previous?.done && queryClient.getOrCreate(queryKey).controller === controller) {
+          queryClient.setQueryData(queryKey, undefined);
+        }
+        throw error;
+      }
     },
+    // </FILEBOX_SPECIFIC_CODE>
     enabled: Boolean(providerId && sourcePath),
-    staleTime: 30 * 1000,
+    staleTime: /* <FILEBOX_SPECIFIC_CODE> */ 5 * 60 * 1000 /* </FILEBOX_SPECIFIC_CODE> */,
   });
   const data = query.data ?? EMPTY_TRANSCRIPT;
   return {

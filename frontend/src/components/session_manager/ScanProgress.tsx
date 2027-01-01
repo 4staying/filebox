@@ -401,7 +401,7 @@ export const ScanProgress = memo(function ScanProgress({ compact, readerOpen }: 
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 22 }}>
-        {active && snap.state !== "paused" && <Loader2 style={{ width: 13, height: 13 }} />}
+        {active && snap.state !== "paused" && <Loader2 style={{ width: 13, height: 13, flexShrink: 0, animation: "spin 0.9s linear infinite" }} />}
         {snap.state === "completed" && snap.cacheState !== "empty" && <Check style={{ width: 13, height: 13, color: c.success }} />}
         <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: snap.state === "partial" ? c.warning : c.text }}>
           {snap.state === "idle" && (snap.cacheState === "cached_unverified" || snap.cacheState === "verifying") && snap.cacheUpdatedAt

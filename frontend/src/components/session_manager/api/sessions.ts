@@ -141,7 +141,8 @@ function createSessionsApi(getSessionTransport: () => SessionManagerTransport) {
     },
 
     async syncContentIndex(signal?: AbortSignal): Promise<SessionIndexStatus> {
-      const res = await getSessionTransport().send({ type: "sync_session_index" }, signal);
+      // Explicit sync only (user retry / toggle-on); passive background sync is disabled.
+      const res = await getSessionTransport().send({ type: "sync_session_index", enable: true }, signal);
       if (res.type !== "index_status") throw new Error("Unexpected sync_session_index response");
       return res.status;
     },

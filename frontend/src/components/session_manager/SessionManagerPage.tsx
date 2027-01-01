@@ -385,6 +385,9 @@ export function SessionManagerPage({
       // follow-up for Agents that do not yet return a cleanup receipt.
       const saved = await autoSaveSettings(updates);
       if (!enabled && !saved.indexCleared) await sessionsApi.clearContentIndex();
+      // Starting indexing is only done here on an explicit toggle-on, never
+      // by mounting the page or refreshing the list.
+      if (enabled) await sessionsApi.syncContentIndex();
       // </FILEBOX_SPECIFIC_CODE>
     },
     onError: (error) =>
@@ -604,7 +607,7 @@ export function SessionManagerPage({
     <>
       <Loader2
         aria-hidden="true"
-        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"height": 12, "width": 12})}/* </FILEBOX_SPECIFIC_CODE> */
+        /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"height": 12, "width": 12, "flexShrink": 0, "animation": "spin 0.9s linear infinite"})}/* </FILEBOX_SPECIFIC_CODE> */
         strokeWidth={2}
       />
       <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"position": 'absolute', "width": 1, "height": 1, "padding": 0, "margin": -1, "overflow": 'hidden', "whiteSpace": 'nowrap'})}/* </FILEBOX_SPECIFIC_CODE> */>{loadingSessionsLabel}</span>
@@ -1437,7 +1440,7 @@ export function SessionManagerPage({
             >
               <Loader2
                 aria-hidden="true"
-                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"height": 16, "width": 16})}/* </FILEBOX_SPECIFIC_CODE> */
+                /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"height": 16, "width": 16, "flexShrink": 0, "animation": "spin 0.9s linear infinite"})}/* </FILEBOX_SPECIFIC_CODE> */
                 strokeWidth={2}
               />
               {loadingSessionsLabel}
