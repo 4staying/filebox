@@ -34,7 +34,7 @@ test('preview and web forwarding keep moving while Sessions sockets are paused',
   const { origin, hub, startAgent, address, log } = await liveStack(cwd);
   // Pause only Sessions at a real TCP boundary, without changing host networking.
   const sockets = new Set<Socket>();
-  const held = new Set<Socket>();
+  const sessionSockets = new Set<Socket>();
   let hold = true;
   let sessionOpens = 0;
   const proxy = createServer((agentSocket) => {
@@ -52,14 +52,13 @@ test('preview and web forwarding keep moving while Sessions sockets are paused',
       agentSocket.off('data', inspect);
       if (/x-filebox-ticket: sm_/i.test(header.toString('latin1'))) {
         sessionOpens++;
-        if (hold) {
-          agentSocket.pause();
-          held.add(agentSocket);
-        }
+        if (hold) agentSocket.pause();
+        sessionSockets.add(agentSocket);
+        agentSocket.on('close', () => sessionSockets.delete(agentSocket));
       }
       upstream.write(header);
       agentSocket.pipe(upstream);
-      if (held.has(agentSocket)) agentSocket.pause();
+      if (hold && sessionSockets.has(agentSocket)) agentSocket.pause();
     };
     agentSocket.on('data', inspect);
   });
@@ -85,11 +84,18 @@ test('preview and web forwarding keep moving while Sessions sockets are paused',
     const base = origin + '/api/agents/' + initial.id;
     expect((await page.request.post(base + '/roots', { headers, data: { name: 'examples', path: root, enabled: true } })).ok()).toBe(true);
     expect(sessionOpens).toBe(0);
+    expect(initial.capabilities.session_scan_tasks).toBe(true);
+    const sessions = page.locator('[data-session-manager-host]');
+    const listTimeout = page.waitForResponse(r => r.url().endsWith('/session-manager') &&
+      r.request().postDataJSON().type === 'list_session_page');
     await page.getByTitle('Sessions', { exact: true }).click();
-    await expect.poll(() => held.size).toBe(2);
-    // Cross the main writer deadline (10 s) and at least one heartbeat (15 s).
+    // Settings, catalog page and scan status can all be in flight independently.
+    await expect.poll(() => sessionSockets.size).toBe(3);
+    await expect(sessions.getByRole('status').first()).toBeVisible();
+    // Cross the main writer deadline (10 s), heartbeat and catalog deadline (15 s).
     await new Promise(resolve => setTimeout(resolve, 16_000));
-    await expect(page.locator('[data-session-manager-host]').getByRole('status').first()).toBeVisible();
+    expect((await listTimeout).status()).toBe(504);
+    await expect(sessions.getByText('Couldn’t load sessions')).toBeVisible();
     const forward = await page.request.post(base + '/forwards', { headers, data: { port: trustedPort, name: 'isolated' } });
     expect((await forward.json()).state).toBe('applied');
     const [preview, forwarded] = await Promise.all([
@@ -103,8 +109,8 @@ test('preview and web forwarding keep moving while Sessions sockets are paused',
     expect((await forwarded.body()).equals(payload)).toBe(true);
     expect((await getAgent()).registration_id).toBe(initial.registration_id);
     hold = false;
-    for (const socket of held) socket.resume();
-    const sessions = page.locator('[data-session-manager-host]');
+    for (const socket of sessionSockets) socket.resume();
+    await sessions.getByRole('button', { name: 'Retry', exact: true }).click();
     await sessions.getByPlaceholder(/Search titles/).fill('Isolation fixture');
     const row = sessions.getByRole('button', { name: 'Isolation fixture', exact: true });
     await row.hover();
@@ -113,6 +119,7 @@ test('preview and web forwarding keep moving while Sessions sockets are paused',
     await expect(menu).toBeInViewport({ ratio: 0.99 });
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden();
+    const openedBeforeRead = sessionOpens;
     const lastPage = page.waitForResponse(async r => r.url().endsWith('/session-manager') &&
       r.request().postDataJSON().type === 'read_session_transcript_page' && (await r.json()).page?.done);
     await row.click();
@@ -121,7 +128,7 @@ test('preview and web forwarding keep moving while Sessions sockets are paused',
     expect(lastRequest.headers()['x-filebox-registration']).toBe(initial.registration_id);
     const reader = sessions.getByRole('region', { name: 'Conversation content' });
     await expect(reader).toBeVisible();
-    await expect.poll(() => sessionOpens).toBe(2);
+    expect(sessionOpens).toBe(openedBeforeRead);
     await reader.evaluate(el => { el.scrollTop = el.scrollHeight; });
     await expect.poll(() => reader.locator('[data-index]').last().getAttribute('data-index').then(Number)).toBeGreaterThan(800);
     expect(await reader.locator('[data-index]').count()).toBeLessThan(80);
@@ -131,14 +138,17 @@ test('preview and web forwarding keep moving while Sessions sockets are paused',
     await page.getByTitle('Sessions', { exact: true }).click();
     await expect(reader).toBeVisible();
     expect((await getAgent()).registration_id).toBe(initial.registration_id);
-    // Break both idle Sessions TCP streams. The next request must obtain
-    // a fresh single-use ticket without replacing the main registration.
-    for (const socket of held) socket.destroy();
+    // Break all idle Sessions streams, including replacements after the timeout.
+    // A fresh ticket must not replace the main registration.
+    const openedBeforeReset = sessionOpens;
+    expect(sessionSockets.size).toBeGreaterThan(0);
+    for (const socket of sessionSockets) socket.destroy();
+    await expect.poll(() => sessionSockets.size).toBe(0);
     const status = await page.request.post(base + '/session-manager', {
       headers, data: { type: 'get_session_index_status' },
     });
     expect((await status.json()).type).toBe('index_status');
-    expect(sessionOpens).toBeGreaterThan(2);
+    expect(sessionOpens).toBeGreaterThan(openedBeforeReset);
     const again = await page.request.get(origin + '/_fwd/' + initial.id + '/' + trustedPort + '/data', { headers });
     expect((await again.body()).equals(payload)).toBe(true);
     await page.getByTitle('Files', { exact: true }).click();
@@ -157,7 +167,7 @@ test('preview and web forwarding keep moving while Sessions sockets are paused',
     await writeFile(resolve(dir, 'session.v1.jsonl'), lines.join('\n') + '\n');
     let failList = true;
     await page.route('**/session-manager', route => {
-      if (failList && route.request().postDataJSON().type === 'list_sessions') {
+      if (failList && route.request().postDataJSON().type === 'list_session_page') {
         failList = false;
         return route.fulfill({ status: 503, json: { error: 'agent_busy', message: 'Recovering list' } });
       }
@@ -174,8 +184,13 @@ test('preview and web forwarding keep moving while Sessions sockets are paused',
       data: { type: 'get_settings' },
     });
     expect(stale.status()).toBe(409);
+    // A failed catalog page must not close the reader or block fresh transcript data.
+    await expect.poll(() => failList).toBe(false);
+    await expect(reader).toContainText('Fresh after restart', { timeout: 10000 });
+    await sessions.getByRole('button', { name: 'Back to sessions' }).click();
     await expect(sessions.getByText('Recovering list')).toBeVisible();
     await sessions.getByRole('button', { name: 'Retry', exact: true }).click();
+    await row.click();
     await expect(reader).toContainText('Fresh after restart', { timeout: 10000 });
     await page.getByTitle('Files', { exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Refreshed preview' })).toBeVisible();
