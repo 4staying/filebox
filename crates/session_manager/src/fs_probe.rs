@@ -17,6 +17,7 @@ pub struct FilesystemInfo {
 
 #[cfg(unix)]
 pub fn inspect_path(path: &Path) -> FilesystemInfo {
+    #[cfg(not(target_os = "linux"))]
     use std::ffi::CStr;
     let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
         return FilesystemInfo::default();
@@ -36,7 +37,6 @@ pub fn inspect_path(path: &Path) -> FilesystemInfo {
         #[cfg(target_os = "linux")]
         {
             let magic = (sfs.f_type as u64 & 0xffff_ffff) as u32;
-            is_read_only = (sfs.f_flags as i64) & libc::ST_RDONLY != 0;
             match magic {
                 0x6969 => { is_network = true; fs_name = "nfs".into(); }
                 0xFF53_4D42 | 0x517B | 0xFE53_4D42 => { is_network = true; fs_name = "smb".into(); }
@@ -63,6 +63,11 @@ pub fn inspect_path(path: &Path) -> FilesystemInfo {
 
         let mut vfs: libc::statvfs = std::mem::zeroed();
         let free_bytes = if libc::statvfs(c_path.as_ptr(), &mut vfs) == 0 {
+            // Linux libc variants differ on statfs.f_flags. Both expose statvfs.f_flag.
+            #[cfg(target_os = "linux")]
+            {
+                is_read_only = vfs.f_flag & libc::ST_RDONLY != 0;
+            }
             Some((vfs.f_bavail as u64).saturating_mul(vfs.f_frsize as u64))
         } else {
             None
