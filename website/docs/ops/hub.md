@@ -50,7 +50,7 @@ name = "Lab GPU"        # display name in the sidebar only; unrelated to SSH ali
 - Every alias must match an explicit `Host` entry in `~/.ssh/config` (or its `Include` files; catch-all `Host *` is rejected). Keep hostname, user, port, keys, `ProxyJump`, and optional `RemoteForward` in `~/.ssh/config`.
 - **Decoupled from `listen_addr` (no default port)**: specify `remote_port` in `{"host": "...", "remote_port": ...}` or configure `RemoteForward` in `~/.ssh/config`. Entries with neither log a warning and wait until a port is explicitly configured — no global default port and no coupling to Hub's local `3000` or nginx port.
 - Fault-isolated: each host runs in its own task. Missing configs, bad aliases, missing `ssh`, or unreachable machines only log warnings and skip/retry that single host — they never crash the Hub or affect other hosts or direct Agents.
-- Uses `BatchMode=yes`, `ConnectTimeout=15`, `ConnectionAttempts=1`, `ServerAliveInterval=15`, `ServerAliveCountMax=3`, `TCPKeepAlive=no`, `Compression=no`, `ForwardAgent=no`, `PermitLocalCommand=no`, `ControlMaster=no`, `ControlPath=none`, `ControlPersist=no`, and `ExitOnForwardFailure=yes`, with 1s–60s jittered backoff (reset after 30s stable uptime) and bounded shutdown abort.
+- Uses `BatchMode=yes`, `ConnectTimeout=15`, `ConnectionAttempts=1`, `ServerAliveInterval=15`, `ServerAliveCountMax=3`, `TCPKeepAlive=no`, `Compression=no`, `ForwardAgent=no`, `PermitLocalCommand=no`, `ControlMaster=no`, `ControlPath=none`, `ControlPersist=no`, and `ExitOnForwardFailure=yes`, with gentle 10s–60s randomized backoff (10s → 10–20s → 20–40s → 30–60s forever, reset after 30s stable uptime) and bounded shutdown abort.
 
 ## HTTPS and WebSocket
 
