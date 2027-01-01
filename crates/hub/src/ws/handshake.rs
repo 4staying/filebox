@@ -28,7 +28,6 @@ pub(super) async fn authenticate(
     reader: &mut AgentReader,
     state: &AppState,
     client_ip: &str,
-    ssh_origin: Option<String>,
 ) -> Option<Registration> {
     let upgrade = tokio::time::Instant::now();
     let auth = match tokio::time::timeout(HANDSHAKE_TIMEOUT, reader.next()).await {
@@ -70,7 +69,7 @@ pub(super) async fn authenticate(
     };
     // Missing/malformed Register must never create a phantom "unknown" Agent
     // or emit a connected event for a socket that already ended.
-    let mut registration = Registration::from_message(message, temporary_id, ssh_origin)?;
+    let mut registration = Registration::from_message(message, temporary_id)?;
     registration.link = LinkTiming::from_round_trip(first_trip.max(reply.elapsed()));
     tracing::debug!(agent_id = %registration.agent_id, link = ?registration.link, "Agent link timing");
     tracing::info!(target: "audit", ip = %client_ip, agent_id = %registration.agent_id,

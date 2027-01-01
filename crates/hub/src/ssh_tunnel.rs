@@ -54,9 +54,6 @@ impl Drop for AbortOnDrop {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct SshHostOrigin(pub String);
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ResolvedSshHost {
     alias: String,
@@ -71,15 +68,7 @@ impl SshSupervisor {
     /// inside each per-host task (with a timeout on the blocking pool) so a
     /// stalled NFS `$HOME` never blocks Hub startup and missing configs recover
     /// automatically without restarting the Hub.
-    ///
-    /// When `remote_port` is configured in `hub.json`, each host binds a
-    /// private ephemeral loopback listener that tags incoming connections with
-    /// `SshHostOrigin(alias)` so the Agent does not need to repeat `name`.
-    pub fn start(
-        hosts: &[SshHostEntry],
-        listen_addr: SocketAddr,
-        router: axum::Router,
-    ) -> Option<Self> {
+    pub fn start(hosts: &[SshHostEntry], listen_addr: SocketAddr) -> Option<Self> {
         let valid_hosts = filter_valid_ssh_host_entries(hosts);
         if valid_hosts.is_empty() {
             return None;
@@ -89,13 +78,7 @@ impl SshSupervisor {
         let mut tasks = Vec::with_capacity(valid_hosts.len());
         for entry in valid_hosts {
             let rx = shutdown_rx.clone();
-            let host_router = router.clone();
-            tasks.push(tokio::spawn(supervise_host(
-                entry,
-                listen_addr,
-                host_router,
-                rx,
-            )));
+            tasks.push(tokio::spawn(supervise_host(entry, listen_addr, rx)));
         }
 
         Some(Self { shutdown, tasks })
@@ -677,44 +660,15 @@ where
     }
 }
 
-async fn spawn_origin_listener(
-    alias: &str,
-    router: axum::Router,
-    mut shutdown_rx: watch::Receiver<bool>,
-) -> std::io::Result<(SocketAddr, AbortOnDrop)> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    use axum::serve::ListenerExt;
-    let listener = listener.tap_io(|tcp_stream| {
-        let _ = tcp_stream.set_nodelay(true);
-    });
-    let tagged = router.layer(axum::Extension(SshHostOrigin(alias.to_string())));
-    let server = axum::serve(
-        listener,
-        tagged.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
-        wait_for_shutdown(&mut shutdown_rx).await;
-    });
-    let task = AbortOnDrop(tokio::spawn(async move {
-        if let Err(error) = server.await {
-            tracing::warn!(%error, "Per-host SSH loopback listener exited");
-        }
-    }));
-    Ok((addr, task))
-}
-
 async fn supervise_host(
     entry: ResolvedSshHost,
     listen_addr: SocketAddr,
-    router: axum::Router,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let alias = entry.alias;
     let configured_remote_port = entry.remote_port;
     let mut backoff_secs = INITIAL_BACKOFF_SECS;
     let mut logged_mode: Option<Option<u16>> = None;
-    let mut origin_listener: Option<(SocketAddr, AbortOnDrop)> = None;
 
     loop {
         if *shutdown_rx.borrow() {
@@ -825,32 +779,12 @@ async fn supervise_host(
                 "~/.ssh/config also defines RemoteForward; adding explicit hub.json remote_port alongside it"
             );
         }
-        let forward_target_addr = if remote_port.is_some() {
-            if origin_listener.is_none() {
-                match spawn_origin_listener(&alias, router.clone(), shutdown_rx.clone()).await {
-                    Ok(bound) => origin_listener = Some(bound),
-                    Err(error) => {
-                        tracing::warn!(
-                            host = %alias,
-                            %error,
-                            "Failed to bind per-host SSH origin listener; falling back to main listener"
-                        );
-                    }
-                }
-            }
-            origin_listener
-                .as_ref()
-                .map(|(addr, _)| *addr)
-                .unwrap_or(listen_addr)
-        } else {
-            listen_addr
-        };
         if logged_mode != Some(remote_port) {
             match remote_port {
                 Some(port) => {
                     tracing::info!(
                         host = %alias,
-                        forward = %remote_forward_spec(port, forward_target_addr),
+                        forward = %remote_forward_spec(port, listen_addr),
                         "Starting SSH reverse tunnel"
                     );
                 }
@@ -864,7 +798,7 @@ async fn supervise_host(
             logged_mode = Some(remote_port);
         }
 
-        let args = build_ssh_args(&alias, forward_target_addr, remote_port);
+        let args = build_ssh_args(&alias, listen_addr, remote_port);
         let started = Instant::now();
         let mut child = match Command::new("ssh")
             .args(&args)
