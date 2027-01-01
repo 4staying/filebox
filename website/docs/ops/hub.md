@@ -39,7 +39,7 @@ When a remote machine has slow or blocked outbound connectivity to the Hub while
 - Fault-isolated: each host runs in its own task. Missing configs, bad aliases, missing `ssh`, or unreachable machines only log warnings and skip/retry that single host — they never crash the Hub or affect other hosts or direct Agents.
 - Existing `RemoteForward` entries are reused; otherwise the Hub passes `-R 127.0.0.1:<port>:<local_target>`. Config entries and `RemoteForward` are re-checked on reconnect so edits take effect automatically.
 - Uses `BatchMode=yes`, `ConnectTimeout=15`, `ConnectionAttempts=1`, `ServerAliveInterval=15`, `ServerAliveCountMax=3`, `TCPKeepAlive=no`, `Compression=no`, `ForwardAgent=no`, `PermitLocalCommand=no`, `ControlMaster=no`, `ControlPath=none`, `ControlPersist=no`, and `ExitOnForwardFailure=yes`, with 1s–60s jittered backoff (reset after 30s stable uptime) and bounded shutdown abort.
-- Point the remote Agent at the forwarded loopback port (for example `ws://127.0.0.1:8983`) with `FILEBOX_ALLOW_INSECURE_HUB=1` (the network hop is already encrypted by SSH).
+- On the remote Agent, just set `ssh_tunnel_port = 8983` in `agent.toml` (or `FILEBOX_AGENT_SSH_TUNNEL_PORT=8983`). You can keep your original `hub = "https://..."` line unchanged — comment out `ssh_tunnel_port` to switch back to direct mode. Literal loopback connections (`127.0.0.1` / `[::1]`) do not require `FILEBOX_ALLOW_INSECURE_HUB=1`.
 
 ## HTTPS and WebSocket
 

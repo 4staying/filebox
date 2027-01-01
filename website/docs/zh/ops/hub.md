@@ -39,7 +39,7 @@ Hub 是唯一需要被浏览器与 Agent 都可达的中心服务。生产环境
 - 单机故障隔离：每台机器运行在独立任务中。配置缺失、别名非法/不存在、缺少 `ssh` 或远端不可达时，只会记录警告并跳过或重试该主机，绝不会拖累 Hub、其他 SSH 主机或直连 Agent。
 - 若 `~/.ssh/config` 已配置 `RemoteForward` 则直接复用，否则自动加上 `-R 127.0.0.1:<port>:<local_target>`；每次重连会重新检查配置并探测 `RemoteForward`，修改 `~/.ssh/config` 可自动生效。
 - 默认使用 `BatchMode=yes`、`ConnectTimeout=15`、`ConnectionAttempts=1`、`ServerAliveInterval=15`、`ServerAliveCountMax=3`、`TCPKeepAlive=no`、`Compression=no`、`ForwardAgent=no`、`PermitLocalCommand=no`、`ControlMaster=no`、`ControlPath=none`、`ControlPersist=no`、`ExitOnForwardFailure=yes`，按 1s–60s（带抖动，稳定 30s 重置）指数退避重连，并在 Hub 退出超时时主动终止残留任务。
-- 远端 Agent 指向转发后的本机回环端口（如 `ws://127.0.0.1:8983`），并设置 `FILEBOX_ALLOW_INSECURE_HUB=1`（网络段已由 SSH 加密）。
+- 远端 Agent 只需在 `agent.toml` 中加上 `ssh_tunnel_port = 8983`（或环境变量 `FILEBOX_AGENT_SSH_TUNNEL_PORT=8983`）即可，原有的 `hub = "https://..."` 可以原样保留，注释掉 `ssh_tunnel_port` 即可切回直连。本机回环地址（`127.0.0.1` / `[::1]`）不再需要 `FILEBOX_ALLOW_INSECURE_HUB=1`。
 
 ## HTTPS 与 WebSocket
 

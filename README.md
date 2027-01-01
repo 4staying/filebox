@@ -325,15 +325,17 @@ continue to connect normally at the same time — no mode switch is needed:
   stable uptime). Bounded stderr draining prevents memory/task leaks, and
   Hub shutdown aborts any task that misses the teardown deadline.
 - All existing WebSocket auth, streaming, and forwarding paths are reused
-  unchanged. On the remote machine, point the agent at the forwarded
-  loopback port (for example `ws://127.0.0.1:8983`) with
-  `FILEBOX_ALLOW_INSECURE_HUB=1` (the network hop is already encrypted by SSH).
+  unchanged. On the remote machine, just add `ssh_tunnel_port = <port>` to
+  `agent.toml` (your existing `hub` line can stay untouched, and
+  `FILEBOX_ALLOW_INSECURE_HUB=1` is not required for literal loopback
+  `127.0.0.1` / `[::1]` connections).
 
 ### Agent (`agent.toml`, created by `--init-config`)
 
 | Field | Environment variable | Description | Default |
 |-------|---------------------|-------------|---------|
-| `hub` | `FILEBOX_AGENT_HUB` | Hub URL (`https://` or `wss://`) | required |
+| `hub` | `FILEBOX_AGENT_HUB` | Hub URL (`https://`, `wss://`, or loopback `ws://127.0.0.1` / `ws://[::1]`) | required unless `ssh_tunnel_port` is set |
+| `ssh_tunnel_port` | `FILEBOX_AGENT_SSH_TUNNEL_PORT` | Local port forwarded by the Hub's SSH reverse tunnel (`ws://127.0.0.1:<port>`). Takes precedence over `hub` in the same config source; no `FILEBOX_ALLOW_INSECURE_HUB=1` required. | unset |
 | `token` | `FILEBOX_AGENT_TOKEN` | Agent token | required |
 | `name` | `FILEBOX_AGENT_NAME` | Name shown in the sidebar | `default-agent` |
 | `data_dir` | `FILEBOX_AGENT_DATA_DIR` | Where the agent keeps its state | system data dir + `filebox` |
