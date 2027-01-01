@@ -329,8 +329,8 @@ continue to connect normally at the same time — no mode switch is needed:
   `ServerAliveCountMax=3`, `TCPKeepAlive=no`, `Compression=no`,
   `ForwardAgent=no`, `PermitLocalCommand=no`, `ControlMaster=no`,
   `ControlPath=none`, `ControlPersist=no`, and `ExitOnForwardFailure=yes`,
-  with exponential backoff reconnect (1s–60s with jitter, reset after 30s
-  stable uptime). Bounded stderr draining prevents memory/task leaks, and
+  with gentle randomized exponential backoff reconnect (10s → 10–20s →
+  20–40s → 30–60s forever, reset to 10s after 30s stable uptime). Bounded stderr draining prevents memory/task leaks, and
   Hub shutdown aborts any task that misses the teardown deadline.
 - All existing WebSocket auth, streaming, and forwarding paths are reused
   unchanged. On the remote machine, set `ssh_tunnel_port = 28983` (matching

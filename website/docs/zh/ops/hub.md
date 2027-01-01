@@ -50,7 +50,7 @@ name = "Lab GPU"        # 仅用于网页侧边栏显示，随便起名，无需
 - 每个别名必须匹配 `~/.ssh/config`（或其 `Include` 文件）中明确定义的 `Host` 条目（拒绝 `Host *` 泛匹配）。主机地址、用户、端口、密钥、`ProxyJump` 和可选的 `RemoteForward` 均保留在 `~/.ssh/config` 中。
 - **与 `listen_addr` 彻底解耦（无默认端口）**：必须通过 `{"host": "...", "remote_port": ...}` 显式指定远端端口，或在 `~/.ssh/config` 里写明 `RemoteForward`；两者都没有时仅告警并跳过该主机，绝不假设全局默认端口，也不绑定 Hub 的本地端口或 nginx 端口。
 - 单机故障隔离：每台机器运行在独立任务中。配置缺失、别名非法/不存在、缺少 `ssh` 或远端不可达时，只会记录警告并跳过或重试该主机，绝不会拖累 Hub、其他 SSH 主机或直连 Agent。
-- 默认使用 `BatchMode=yes`、`ConnectTimeout=15`、`ConnectionAttempts=1`、`ServerAliveInterval=15`、`ServerAliveCountMax=3`、`TCPKeepAlive=no`、`Compression=no`、`ForwardAgent=no`、`PermitLocalCommand=no`、`ControlMaster=no`、`ControlPath=none`、`ControlPersist=no`、`ExitOnForwardFailure=yes`，按 1s–60s（带抖动，稳定 30s 重置）指数退避重连，并在 Hub 退出超时时主动终止残留任务。
+- 默认使用 `BatchMode=yes`、`ConnectTimeout=15`、`ConnectionAttempts=1`、`ServerAliveInterval=15`、`ServerAliveCountMax=3`、`TCPKeepAlive=no`、`Compression=no`、`ForwardAgent=no`、`PermitLocalCommand=no`、`ControlMaster=no`、`ControlPath=none`、`ControlPersist=no`、`ExitOnForwardFailure=yes`，按 10s–60s 平缓随机退避（10s → 10–20s → 20–40s → 30–60s 无限重试，稳定 30s 重置为 10s），并在 Hub 退出超时时主动终止残留任务。
 
 ## HTTPS 与 WebSocket
 

@@ -28,7 +28,7 @@ use tokio::task::JoinHandle;
 use crate::config::SshHostEntry;
 
 const STABLE_CONNECTION_THRESHOLD: Duration = Duration::from_secs(30);
-const INITIAL_BACKOFF_SECS: u64 = 1;
+const INITIAL_BACKOFF_SECS: u64 = 10;
 const MAX_BACKOFF_SECS: u64 = 60;
 const CONNECT_TIMEOUT_SECS: u64 = 15;
 const SERVER_ALIVE_INTERVAL_SECS: u64 = 15;
@@ -629,12 +629,14 @@ fn next_backoff(uptime: Duration, current_backoff: u64) -> (u64, u64) {
     }
 }
 
-fn retry_jitter_secs(base_secs: u64) -> u64 {
-    if base_secs > 1 {
-        rand::random::<u64>() % (base_secs / 2)
-    } else {
-        0
-    }
+/// Picks a randomized retry delay inside `[max(10, base/2), clamp(base, 10, 60)]`.
+/// Progression: 10s -> 10-20s -> 20-40s -> 30-60s (forever, capped at 60s),
+/// avoiding rapid `ssh` hammering and thundering-herd retries.
+fn retry_delay_secs(base_secs: u64) -> u64 {
+    let max = base_secs.clamp(INITIAL_BACKOFF_SECS, MAX_BACKOFF_SECS);
+    let min = (max / 2).max(INITIAL_BACKOFF_SECS);
+    let span = max - min + 1;
+    min + (rand::random::<u64>() % span)
 }
 
 fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
@@ -711,13 +713,11 @@ async fn supervise_host(
         match defined {
             Ok(true) => {}
             Ok(false) => {
-                let jitter = retry_jitter_secs(backoff_secs);
-                let delay = backoff_secs + jitter;
+                let delay = retry_delay_secs(backoff_secs);
                 tracing::warn!(
                     host = %alias,
                     retry_in_secs = delay,
                     base_secs = backoff_secs,
-                    jitter_secs = jitter,
                     "SSH host alias is no longer defined in ~/.ssh/config; waiting before recheck"
                 );
                 if wait_for_retry(&mut shutdown_rx, delay).await {
@@ -727,14 +727,12 @@ async fn supervise_host(
                 continue;
             }
             Err(error) => {
-                let jitter = retry_jitter_secs(backoff_secs);
-                let delay = backoff_secs + jitter;
+                let delay = retry_delay_secs(backoff_secs);
                 tracing::warn!(
                     host = %alias,
                     %error,
                     retry_in_secs = delay,
                     base_secs = backoff_secs,
-                    jitter_secs = jitter,
                     "Failed to read ~/.ssh/config for host; retrying"
                 );
                 if wait_for_retry(&mut shutdown_rx, delay).await {
@@ -751,14 +749,12 @@ async fn supervise_host(
         let has_remote_forward = match ssh_config_has_remote_forward(&alias).await {
             Ok(value) => value,
             Err(error) => {
-                let jitter = retry_jitter_secs(backoff_secs);
-                let delay = backoff_secs + jitter;
+                let delay = retry_delay_secs(backoff_secs);
                 tracing::warn!(
                     host = %alias,
                     %error,
                     retry_in_secs = delay,
                     base_secs = backoff_secs,
-                    jitter_secs = jitter,
                     "Failed to inspect SSH config for host; retrying"
                 );
                 if wait_for_retry(&mut shutdown_rx, delay).await {
@@ -774,13 +770,11 @@ async fn supervise_host(
         ) {
             Ok(value) => value,
             Err(reason) => {
-                let jitter = retry_jitter_secs(backoff_secs);
-                let delay = backoff_secs + jitter;
+                let delay = retry_delay_secs(backoff_secs);
                 tracing::warn!(
                     host = %alias,
                     retry_in_secs = delay,
                     base_secs = backoff_secs,
-                    jitter_secs = jitter,
                     "{reason}; skipping attempt until a remote port is configured"
                 );
                 if wait_for_retry(&mut shutdown_rx, delay).await {
@@ -828,14 +822,12 @@ async fn supervise_host(
         {
             Ok(child) => child,
             Err(error) => {
-                let jitter = retry_jitter_secs(backoff_secs);
-                let delay = backoff_secs + jitter;
+                let delay = retry_delay_secs(backoff_secs);
                 tracing::warn!(
                     host = %alias,
                     %error,
                     retry_in_secs = delay,
                     base_secs = backoff_secs,
-                    jitter_secs = jitter,
                     "Failed to spawn ssh tunnel"
                 );
                 if wait_for_retry(&mut shutdown_rx, delay).await {
@@ -916,14 +908,12 @@ async fn supervise_host(
         }
 
         let (base, next) = next_backoff(uptime, backoff_secs);
-        let jitter = retry_jitter_secs(base);
-        let delay = base + jitter;
+        let delay = retry_delay_secs(base);
         backoff_secs = next;
         tracing::info!(
             host = %alias,
             retry_in_secs = delay,
             base_secs = base,
-            jitter_secs = jitter,
             uptime_secs = uptime.as_secs(),
             stable = uptime >= STABLE_CONNECTION_THRESHOLD,
             "Reconnecting SSH tunnel"
@@ -1149,10 +1139,17 @@ mod tests {
     }
 
     #[test]
-    fn retry_jitter_is_bounded() {
-        assert_eq!(retry_jitter_secs(1), 0);
+    fn retry_delay_is_bounded_between_10s_and_60s() {
         for _ in 0..32 {
-            assert!(retry_jitter_secs(10) < 5);
+            assert_eq!(retry_delay_secs(10), 10);
+            let d20 = retry_delay_secs(20);
+            assert!((10..=20).contains(&d20), "unexpected delay {d20}");
+            let d40 = retry_delay_secs(40);
+            assert!((20..=40).contains(&d40), "unexpected delay {d40}");
+            let d60 = retry_delay_secs(60);
+            assert!((30..=60).contains(&d60), "unexpected delay {d60}");
+            let d120 = retry_delay_secs(120);
+            assert!((30..=60).contains(&d120), "unexpected delay {d120}");
         }
     }
 
@@ -1200,8 +1197,9 @@ mod tests {
 
     #[test]
     fn next_backoff_resets_after_stable_connection_and_caps() {
-        assert_eq!(next_backoff(Duration::from_secs(30), 32), (1, 1));
-        assert_eq!(next_backoff(Duration::from_secs(5), 4), (4, 8));
+        assert_eq!(next_backoff(Duration::from_secs(30), 40), (10, 10));
+        assert_eq!(next_backoff(Duration::from_secs(5), 10), (10, 20));
+        assert_eq!(next_backoff(Duration::from_secs(5), 40), (40, 60));
         assert_eq!(next_backoff(Duration::from_secs(5), 60), (60, 60));
     }
 
