@@ -25,6 +25,8 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use crate::config::SshHostEntry;
+
 const STABLE_CONNECTION_THRESHOLD: Duration = Duration::from_secs(30);
 const INITIAL_BACKOFF_SECS: u64 = 1;
 const MAX_BACKOFF_SECS: u64 = 60;
@@ -52,14 +54,20 @@ impl Drop for AbortOnDrop {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ResolvedSshHost {
+    alias: String,
+    remote_port: Option<u16>,
+}
+
 impl SshSupervisor {
-    /// Start isolated reverse-tunnel supervisors for every valid host alias in
+    /// Start isolated reverse-tunnel supervisors for every valid host entry in
     /// `hosts` that is explicitly defined in `~/.ssh/config`.
     ///
     /// Invalid or missing hosts are logged and skipped individually so one bad
     /// entry or unreachable machine never blocks Hub startup, other SSH hosts,
     /// or direct Agent connections.
-    pub fn start(hosts: &[String], listen_addr: SocketAddr) -> Option<Self> {
+    pub fn start(hosts: &[SshHostEntry], listen_addr: SocketAddr) -> Option<Self> {
         let valid_hosts = filter_valid_ssh_hosts(hosts);
         if valid_hosts.is_empty() {
             return None;
@@ -67,9 +75,9 @@ impl SshSupervisor {
 
         let (shutdown, shutdown_rx) = watch::channel(false);
         let mut tasks = Vec::with_capacity(valid_hosts.len());
-        for alias in valid_hosts {
+        for entry in valid_hosts {
             let rx = shutdown_rx.clone();
-            tasks.push(tokio::spawn(supervise_host(alias, listen_addr, rx)));
+            tasks.push(tokio::spawn(supervise_host(entry, listen_addr, rx)));
         }
 
         Some(Self { shutdown, tasks })
@@ -107,7 +115,7 @@ impl Drop for SshSupervisor {
 /// Validate that every alias in `hosts` is syntactically safe and matches an
 /// explicit (non-catch-all) `Host` entry in `~/.ssh/config` (following
 /// `Include` directives). Used by interactive `--init-config` setup.
-pub fn validate_ssh_hosts(hosts: &[String]) -> Result<Vec<String>, String> {
+pub fn validate_ssh_host_names(hosts: &[String]) -> Result<Vec<String>, String> {
     if hosts.is_empty() {
         return Ok(Vec::new());
     }
@@ -119,9 +127,9 @@ pub fn validate_ssh_hosts(hosts: &[String]) -> Result<Vec<String>, String> {
     validate_ssh_hosts_in(hosts, &config_path, &ssh_dir, Some(&home))
 }
 
-/// Runtime per-host filter: keeps every valid alias defined in `~/.ssh/config`
+/// Runtime per-host filter: keeps every valid entry defined in `~/.ssh/config`
 /// and warns/skips individual invalid or missing entries without failing startup.
-fn filter_valid_ssh_hosts(hosts: &[String]) -> Vec<String> {
+fn filter_valid_ssh_hosts(hosts: &[SshHostEntry]) -> Vec<ResolvedSshHost> {
     if hosts.is_empty() {
         return Vec::new();
     }
@@ -135,11 +143,11 @@ fn filter_valid_ssh_hosts(hosts: &[String]) -> Vec<String> {
 }
 
 fn filter_valid_ssh_hosts_in(
-    hosts: &[String],
+    hosts: &[SshHostEntry],
     config_path: &Path,
     ssh_dir: &Path,
     home: Option<&Path>,
-) -> Vec<String> {
+) -> Vec<ResolvedSshHost> {
     if !config_path.is_file() {
         tracing::warn!(
             config = %config_path.display(),
@@ -148,9 +156,10 @@ fn filter_valid_ssh_hosts_in(
         return Vec::new();
     }
 
-    let mut cleaned = Vec::with_capacity(hosts.len());
-    for raw in hosts {
-        let alias = raw.trim();
+    let mut seen = HashSet::new();
+    let mut accepted = Vec::new();
+    for entry in hosts {
+        let alias = entry.host().trim();
         if alias.is_empty() {
             tracing::warn!("Ignoring empty entry in ssh_hosts");
             continue;
@@ -159,14 +168,24 @@ fn filter_valid_ssh_hosts_in(
             tracing::warn!(host = %alias, "{error}; skipping this SSH host");
             continue;
         }
-        cleaned.push(alias.to_string());
-    }
-
-    let mut accepted = Vec::new();
-    for alias in dedupe_hosts(&cleaned) {
+        let remote_port = entry.remote_port();
+        if remote_port == Some(0) {
+            tracing::warn!(
+                host = %alias,
+                "Invalid remote_port 0 in ssh_hosts; skipping this SSH host while others and direct connections remain active"
+            );
+            continue;
+        }
+        if !seen.insert(alias.to_string()) {
+            tracing::warn!(host = %alias, "Ignoring duplicate entry in ssh_hosts");
+            continue;
+        }
         let mut visited = HashSet::new();
-        match ssh_config_defines_host_in(config_path, ssh_dir, home, &alias, 0, &mut visited) {
-            Ok(true) => accepted.push(alias),
+        match ssh_config_defines_host_in(config_path, ssh_dir, home, alias, 0, &mut visited) {
+            Ok(true) => accepted.push(ResolvedSshHost {
+                alias: alias.to_string(),
+                remote_port,
+            }),
             Ok(false) => {
                 tracing::warn!(
                     host = %alias,
@@ -549,15 +568,35 @@ fn local_forward_target(listen_addr: SocketAddr) -> String {
     }
 }
 
-fn remote_forward_spec(listen_addr: SocketAddr) -> String {
+fn remote_forward_spec(remote_port: u16, listen_addr: SocketAddr) -> String {
     format!(
-        "127.0.0.1:{}:{}",
-        listen_addr.port(),
+        "127.0.0.1:{remote_port}:{}",
         local_forward_target(listen_addr)
     )
 }
 
-fn build_ssh_args(alias: &str, listen_addr: SocketAddr, has_remote_forward: bool) -> Vec<String> {
+/// Resolve whether to pass `-R` on the CLI or reuse `RemoteForward` from
+/// `~/.ssh/config`. There is intentionally no hidden default port and no
+/// coupling to the Hub's local `listen_addr`:
+/// - Explicit `remote_port` in `hub.json` passes `-R` for that port.
+/// - Otherwise, reuse `RemoteForward` from `~/.ssh/config` if configured.
+/// - Otherwise, return `Err` so this single host logs a clear warning and
+///   waits until the user configures a port explicitly.
+fn effective_remote_forward_port(
+    configured_remote_port: Option<u16>,
+    ssh_config_has_remote_forward: bool,
+) -> Result<Option<u16>, &'static str> {
+    if let Some(port) = configured_remote_port {
+        return Ok(Some(port));
+    }
+    if ssh_config_has_remote_forward {
+        Ok(None)
+    } else {
+        Err("no remote_port in hub.json and no RemoteForward in ~/.ssh/config")
+    }
+}
+
+fn build_ssh_args(alias: &str, listen_addr: SocketAddr, remote_port: Option<u16>) -> Vec<String> {
     let mut args = vec![
         "-N".to_string(),
         "-T".to_string(),
@@ -592,9 +631,9 @@ fn build_ssh_args(alias: &str, listen_addr: SocketAddr, has_remote_forward: bool
         "-o".to_string(),
         "ControlPersist=no".to_string(),
     ];
-    if !has_remote_forward {
+    if let Some(port) = remote_port {
         args.push("-R".to_string());
-        args.push(remote_forward_spec(listen_addr));
+        args.push(remote_forward_spec(port, listen_addr));
     }
     args.push("--".to_string());
     args.push(alias.to_string());
@@ -662,12 +701,14 @@ where
 }
 
 async fn supervise_host(
-    alias: String,
+    entry: ResolvedSshHost,
     listen_addr: SocketAddr,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
+    let alias = entry.alias;
+    let configured_remote_port = entry.remote_port;
     let mut backoff_secs = INITIAL_BACKOFF_SECS;
-    let mut logged_mode: Option<bool> = None;
+    let mut logged_mode: Option<Option<u16>> = None;
 
     loop {
         if *shutdown_rx.borrow() {
@@ -749,23 +790,55 @@ async fn supervise_host(
                 continue;
             }
         };
-        if logged_mode != Some(has_remote_forward) {
-            if has_remote_forward {
-                tracing::info!(
+        let remote_port = match effective_remote_forward_port(
+            configured_remote_port,
+            has_remote_forward,
+        ) {
+            Ok(value) => value,
+            Err(reason) => {
+                let jitter = retry_jitter_secs(backoff_secs);
+                let delay = backoff_secs + jitter;
+                tracing::warn!(
                     host = %alias,
-                    "Starting SSH tunnel using RemoteForward from ~/.ssh/config"
+                    retry_in_secs = delay,
+                    base_secs = backoff_secs,
+                    jitter_secs = jitter,
+                    "{reason}; skipping attempt until a remote port is configured"
                 );
-            } else {
-                tracing::info!(
-                    host = %alias,
-                    forward = %remote_forward_spec(listen_addr),
-                    "Starting SSH reverse tunnel"
-                );
+                if wait_for_retry(&mut shutdown_rx, delay).await {
+                    break;
+                }
+                backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
+                continue;
             }
-            logged_mode = Some(has_remote_forward);
+        };
+        if configured_remote_port.is_some() && has_remote_forward {
+            tracing::warn!(
+                host = %alias,
+                remote_port = configured_remote_port,
+                "~/.ssh/config also defines RemoteForward; adding explicit hub.json remote_port alongside it"
+            );
+        }
+        if logged_mode != Some(remote_port) {
+            match remote_port {
+                Some(port) => {
+                    tracing::info!(
+                        host = %alias,
+                        forward = %remote_forward_spec(port, listen_addr),
+                        "Starting SSH reverse tunnel"
+                    );
+                }
+                None => {
+                    tracing::info!(
+                        host = %alias,
+                        "Starting SSH tunnel using RemoteForward from ~/.ssh/config"
+                    );
+                }
+            }
+            logged_mode = Some(remote_port);
         }
 
-        let args = build_ssh_args(&alias, listen_addr, has_remote_forward);
+        let args = build_ssh_args(&alias, listen_addr, remote_port);
         let started = Instant::now();
         let mut child = match Command::new("ssh")
             .args(&args)
@@ -983,21 +1056,40 @@ mod tests {
 
         let filtered = filter_valid_ssh_hosts_in(
             &[
-                "".into(),
-                "-bad-flag".into(),
-                "missing-host".into(),
-                "good-a".into(),
-                "good-a".into(),
-                "good-b".into(),
+                SshHostEntry::Name("".into()),
+                SshHostEntry::Name("-bad-flag".into()),
+                SshHostEntry::Name("missing-host".into()),
+                SshHostEntry::WithPort {
+                    host: "good-a".into(),
+                    remote_port: Some(0),
+                },
+                SshHostEntry::Name("good-a".into()),
+                SshHostEntry::Name("good-a".into()),
+                SshHostEntry::WithPort {
+                    host: "good-b".into(),
+                    remote_port: Some(28983),
+                },
             ],
             &config_path,
             &ssh_dir,
             Some(dir.path()),
         );
-        assert_eq!(filtered, vec!["good-a", "good-b"]);
+        assert_eq!(
+            filtered,
+            vec![
+                ResolvedSshHost {
+                    alias: "good-a".into(),
+                    remote_port: None,
+                },
+                ResolvedSshHost {
+                    alias: "good-b".into(),
+                    remote_port: Some(28983),
+                },
+            ]
+        );
 
         let no_config = filter_valid_ssh_hosts_in(
-            &["good-a".into()],
+            &[SshHostEntry::Name("good-a".into())],
             &dir.path().join("does-not-exist"),
             &ssh_dir,
             Some(dir.path()),
@@ -1057,9 +1149,17 @@ mod tests {
     }
 
     #[test]
+    fn effective_remote_forward_port_requires_explicit_port_or_remote_forward() {
+        assert!(effective_remote_forward_port(None, false).is_err());
+        assert_eq!(effective_remote_forward_port(None, true), Ok(None));
+        assert_eq!(effective_remote_forward_port(Some(28983), false), Ok(Some(28983)));
+        assert_eq!(effective_remote_forward_port(Some(28983), true), Ok(Some(28983)));
+    }
+
+    #[test]
     fn build_ssh_args_adds_reverse_forward_only_when_not_in_ssh_config() {
-        let addr: SocketAddr = "0.0.0.0:8983".parse().unwrap();
-        let with_r = build_ssh_args("cluster-a", addr, false);
+        let addr: SocketAddr = "0.0.0.0:3000".parse().unwrap();
+        let with_custom_r = build_ssh_args("cluster-a", addr, Some(28983));
         for expected in [
             "-N",
             "-T",
@@ -1078,15 +1178,15 @@ mod tests {
             "ControlPersist=no",
         ] {
             assert!(
-                with_r.iter().any(|a| a == expected),
-                "missing expected ssh arg '{expected}' in {with_r:?}"
+                with_custom_r.iter().any(|a| a == expected),
+                "missing expected ssh arg '{expected}' in {with_custom_r:?}"
             );
         }
-        let r_idx = with_r.iter().position(|a| a == "-R").unwrap();
-        assert_eq!(with_r[r_idx + 1], "127.0.0.1:8983:127.0.0.1:8983");
-        assert_eq!(&with_r[with_r.len() - 2..], &["--", "cluster-a"]);
+        let r_idx = with_custom_r.iter().position(|a| a == "-R").unwrap();
+        assert_eq!(with_custom_r[r_idx + 1], "127.0.0.1:28983:127.0.0.1:3000");
+        assert_eq!(&with_custom_r[with_custom_r.len() - 2..], &["--", "cluster-a"]);
 
-        let without_r = build_ssh_args("cluster-a", addr, true);
+        let without_r = build_ssh_args("cluster-a", addr, None);
         assert!(!without_r.iter().any(|a| a == "-R"));
         assert_eq!(&without_r[without_r.len() - 2..], &["--", "cluster-a"]);
     }

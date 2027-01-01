@@ -11,9 +11,9 @@ struct TomlConfig {
     port_forward: Option<bool>,
     trusted_ports: Option<String>,
     hub: Option<String>,
-    /// Optional local port forwarded by the Hub's SSH reverse tunnel.
-    /// When set, the Agent connects to `ws://127.0.0.1:<ssh_tunnel_port>`
-    /// without needing to modify `hub` or set `FILEBOX_ALLOW_INSECURE_HUB=1`.
+    /// Explicit remote loopback port forwarded by the Hub's SSH reverse tunnel.
+    /// No hidden default port, no `ws://`, no `127.0.0.1`, and no
+    /// `FILEBOX_ALLOW_INSECURE_HUB=1` required.
     ssh_tunnel_port: Option<u16>,
     token: Option<String>,
     name: Option<String>,
@@ -90,15 +90,15 @@ impl AgentConfig {
             port
         });
 
-        let (hub_url, via_ssh_tunnel) =
+        let (hub_url, ssh_tunnel_port) =
             resolve_hub_url(env_ssh_port, env_hub, toml_ssh_port, toml_config.hub)
                 .unwrap_or_else(|| {
                     eprintln!("[agent] FATAL: no hub URL or ssh_tunnel_port configured.");
-                    eprintln!("[agent] Set 'hub' (or 'ssh_tunnel_port') in agent.toml, or FILEBOX_AGENT_HUB / FILEBOX_AGENT_SSH_TUNNEL_PORT.");
+                    eprintln!("[agent] Set 'hub = \"https://...\"' or 'ssh_tunnel_port = <port>' in agent.toml.");
                     std::process::exit(1);
                 });
-        if via_ssh_tunnel {
-            eprintln!("[agent] connecting via local SSH reverse tunnel at {hub_url}");
+        if let Some(port) = ssh_tunnel_port {
+            eprintln!("[agent] connecting via Hub SSH reverse tunnel (port {port})");
         }
 
         let token = std::env::var("FILEBOX_AGENT_TOKEN")
@@ -161,17 +161,17 @@ fn resolve_hub_url(
     env_hub: Option<String>,
     toml_ssh_port: Option<u16>,
     toml_hub: Option<String>,
-) -> Option<(String, bool)> {
+) -> Option<(String, Option<u16>)> {
     if let Some(port) = env_ssh_port {
-        return Some((format!("ws://127.0.0.1:{port}"), true));
+        return Some((format!("ws://127.0.0.1:{port}"), Some(port)));
     }
     if let Some(url) = env_hub {
-        return Some((url, false));
+        return Some((url, None));
     }
     if let Some(port) = toml_ssh_port {
-        return Some((format!("ws://127.0.0.1:{port}"), true));
+        return Some((format!("ws://127.0.0.1:{port}"), Some(port)));
     }
-    toml_hub.map(|url| (url, false))
+    toml_hub.map(|url| (url, None))
 }
 
 fn trusted_ports_from_options(env: Option<&str>, file: Option<&str>) -> Result<crate::trusted_ports::TrustedPorts, String> {
@@ -187,19 +187,40 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
     eprintln!("Filebox Agent configuration");
     eprintln!();
 
-    let (hub_url, insecure) = loop {
-        let value = prompt_line("Hub URL", Some("https://hub.example.com"))?;
-        if is_secure_hub_url(&value) || is_loopback_hub_url(&value) {
-            break (value.trim_end_matches('/').to_string(), false);
+    let mode = loop {
+        let value = prompt_line("Connection mode (direct/ssh)", Some("direct"))?;
+        match value.trim().to_ascii_lowercase().as_str() {
+            "direct" => break false,
+            "ssh" => break true,
+            _ => eprintln!("Enter 'direct' or 'ssh'."),
         }
-        let lower = value.trim_start().to_ascii_lowercase();
-        if lower.starts_with("http://") || lower.starts_with("ws://") {
-            if prompt_yes_no("Use plaintext for local development", false)? {
-                break (value.trim_end_matches('/').to_string(), true);
+    };
+
+    let (hub_url, ssh_tunnel_port, insecure) = if mode {
+        let port = loop {
+            let value = prompt_line("SSH tunnel port (matches Hub remote_port / RemoteForward)", None)?;
+            match parse_ssh_tunnel_port(&value) {
+                Ok(port) => break port,
+                Err(error) => eprintln!("{error}"),
             }
-        } else {
-            eprintln!("URL must start with https:// or wss:// (or use ws://127.0.0.1:<port> for an SSH tunnel).");
-        }
+        };
+        (None, Some(port), false)
+    } else {
+        let (url, insecure) = loop {
+            let value = prompt_line("Hub URL", Some("https://hub.example.com"))?;
+            if is_secure_hub_url(&value) || is_loopback_hub_url(&value) {
+                break (value.trim_end_matches('/').to_string(), false);
+            }
+            let lower = value.trim_start().to_ascii_lowercase();
+            if lower.starts_with("http://") || lower.starts_with("ws://") {
+                if prompt_yes_no("Use plaintext for local development", false)? {
+                    break (value.trim_end_matches('/').to_string(), true);
+                }
+            } else {
+                eprintln!("URL must start with https:// or wss://.");
+            }
+        };
+        (Some(url), None, insecure)
     };
 
     let token = prompt_nonempty_secret("Agent token")?;
@@ -221,8 +242,8 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
     let config = TomlConfig {
         port_forward: None,
         trusted_ports: None,
-        hub: Some(hub_url),
-        ssh_tunnel_port: None,
+        hub: hub_url,
+        ssh_tunnel_port,
         token: Some(token),
         name: Some(name),
         data_dir: Some(data_dir.to_string_lossy().into_owned()),
@@ -385,7 +406,7 @@ mod tests {
             port_forward: None,
             trusted_ports: None,
             hub: Some("https://hub.example.com".to_string()),
-            ssh_tunnel_port: Some(8983),
+            ssh_tunnel_port: Some(28983),
             token: Some("secret-token".to_string()),
             name: Some("Lab Server".to_string()),
             data_dir: Some("/var/lib/filebox".to_string()),
@@ -396,7 +417,7 @@ mod tests {
         let contents = toml::to_string_pretty(&config).unwrap();
         let reparsed: TomlConfig = toml::from_str(&contents).unwrap();
         assert_eq!(reparsed.hub.as_deref(), Some("https://hub.example.com"));
-        assert_eq!(reparsed.ssh_tunnel_port, Some(8983));
+        assert_eq!(reparsed.ssh_tunnel_port, Some(28983));
         assert_eq!(reparsed.token.as_deref(), Some("secret-token"));
         assert_eq!(reparsed.name.as_deref(), Some("Lab Server"));
         assert_eq!(reparsed.data_dir.as_deref(), Some("/var/lib/filebox"));
@@ -442,7 +463,7 @@ mod tests {
                 Some(8983),
                 Some("https://toml.example.com".into()),
             ),
-            Some(("ws://127.0.0.1:9000".into(), true))
+            Some(("ws://127.0.0.1:9000".into(), Some(9000)))
         );
         assert_eq!(
             resolve_hub_url(
@@ -451,7 +472,7 @@ mod tests {
                 Some(8983),
                 Some("https://toml.example.com".into()),
             ),
-            Some(("https://env.example.com".into(), false))
+            Some(("https://env.example.com".into(), None))
         );
         assert_eq!(
             resolve_hub_url(
@@ -460,11 +481,11 @@ mod tests {
                 Some(8983),
                 Some("https://toml.example.com".into()),
             ),
-            Some(("ws://127.0.0.1:8983".into(), true))
+            Some(("ws://127.0.0.1:8983".into(), Some(8983)))
         );
         assert_eq!(
             resolve_hub_url(None, None, None, Some("https://toml.example.com".into())),
-            Some(("https://toml.example.com".into(), false))
+            Some(("https://toml.example.com".into(), None))
         );
         assert_eq!(resolve_hub_url(None, None, None, None), None);
     }
