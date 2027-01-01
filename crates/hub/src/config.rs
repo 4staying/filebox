@@ -17,6 +17,44 @@ pub struct UserConfig {
     pub password_hash: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+pub enum SshHostEntry {
+    /// Host alias from ~/.ssh/config using its `RemoteForward` if present,
+    /// or `filebox_protocol::link::DEFAULT_SSH_TUNNEL_PORT` (18983) otherwise.
+    Name(String),
+    /// Host alias with an explicit remote loopback port override, completely
+    /// decoupled from the Hub's local `listen_addr`.
+    WithPort {
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote_port: Option<u16>,
+    },
+}
+
+impl SshHostEntry {
+    pub fn host(&self) -> &str {
+        match self {
+            Self::Name(name) => name,
+            Self::WithPort { host, .. } => host,
+        }
+    }
+
+    pub fn remote_port(&self) -> Option<u16> {
+        match self {
+            Self::Name(_) => None,
+            Self::WithPort { remote_port, .. } => *remote_port,
+        }
+    }
+
+    pub fn display_label(&self) -> String {
+        match self.remote_port() {
+            Some(port) => format!("{}:{}", self.host().trim(), port),
+            None => self.host().trim().to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct HubConfig {
     #[serde(default = "default_listen_addr")]
@@ -26,7 +64,7 @@ pub struct HubConfig {
     /// Optional Host aliases from ~/.ssh/config for Hub-initiated SSH reverse
     /// tunnels. Direct outbound Agent connections stay active simultaneously.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ssh_hosts: Vec<String>,
+    pub ssh_hosts: Vec<SshHostEntry>,
 }
 
 fn default_listen_addr() -> SocketAddr {
@@ -120,7 +158,8 @@ impl HubConfig {
         eprintln!("[hub] config: {}", path.display());
         eprintln!("[hub] users: {}", config.users.iter().map(|u| u.username.as_str()).collect::<Vec<_>>().join(", "));
         if !config.ssh_hosts.is_empty() {
-            eprintln!("[hub] ssh_hosts: {} (alongside direct connections)", config.ssh_hosts.join(", "));
+            let labels: Vec<String> = config.ssh_hosts.iter().map(SshHostEntry::display_label).collect();
+            eprintln!("[hub] ssh_hosts: {} (alongside direct connections)", labels.join(", "));
         }
 
         if config.users.is_empty() {
@@ -178,8 +217,8 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
         if hosts.is_empty() {
             break Vec::new();
         }
-        match crate::ssh_tunnel::validate_ssh_hosts(&hosts) {
-            Ok(validated) => break validated,
+        match crate::ssh_tunnel::validate_ssh_host_names(&hosts) {
+            Ok(validated) => break validated.into_iter().map(SshHostEntry::Name).collect(),
             Err(error) => eprintln!("{error}"),
         }
     };
@@ -367,9 +406,26 @@ mod tests {
         let json = r#"{
             "agent_token_hash": "$2b$12$abc",
             "users": [],
-            "ssh_hosts": ["cluster-a", "cluster-b"]
+            "ssh_hosts": [
+                "cluster-a",
+                {"host": "cluster-b", "remote_port": 28983},
+                {"host": "cluster-c"}
+            ]
         }"#;
         let config: HubConfig = serde_json::from_str(json).unwrap();
-        assert_eq!(config.ssh_hosts, vec!["cluster-a", "cluster-b"]);
+        assert_eq!(
+            config.ssh_hosts,
+            vec![
+                SshHostEntry::Name("cluster-a".into()),
+                SshHostEntry::WithPort {
+                    host: "cluster-b".into(),
+                    remote_port: Some(28983),
+                },
+                SshHostEntry::WithPort {
+                    host: "cluster-c".into(),
+                    remote_port: None,
+                },
+            ]
+        );
     }
 }

@@ -2,6 +2,11 @@
 //! Each peer measures its own handshake rather than trusting a remote timeout.
 use std::time::Duration;
 
+/// Dedicated default remote loopback port for Hub-initiated SSH reverse tunnels.
+/// Kept completely independent of the Hub's local `listen_addr` so changing the
+/// Hub listener port or putting it behind nginx never breaks SSH tunnels.
+pub const DEFAULT_SSH_TUNNEL_PORT: u16 = 18983;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum LinkTiming {
     #[default]

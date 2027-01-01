@@ -18,7 +18,7 @@ Full install steps: [Install Hub](/guide/install-hub).
 | `listen_addr` | Listen address | `0.0.0.0:3000` |
 | `agent_token_hash` | bcrypt hash of the Agent token | set at init |
 | `users` | Login accounts | set at init |
-| `ssh_hosts` | Optional host aliases from `~/.ssh/config` for Hub-initiated SSH reverse tunnels (alongside direct outbound Agents) | `[]` |
+| `ssh_hosts` | Optional `~/.ssh/config` host entries for Hub-initiated SSH reverse tunnels (`"alias"` or `{"host": "alias", "remote_port": 28983}`) | `[]` |
 
 Env vars: `FILEBOX_DEV_MODE`, `FILEBOX_LISTEN_ADDR`, `FILEBOX_FRONTEND_DIR`, `FILEBOX_CONFIG_PATH`, `FILEBOX_TRUST_XFF`, `FILEBOX_QUIC_LISTEN_ADDR` (QUIC is **off** by default; set to `on`/`true`/`1` or a socket address to opt in).
 
@@ -28,18 +28,28 @@ When a remote machine has slow or blocked outbound connectivity to the Hub while
 
 ```json
 {
-  "listen_addr": "127.0.0.1:8983",
+  "listen_addr": "127.0.0.1:3000",
   "agent_token_hash": "...",
   "users": [...],
-  "ssh_hosts": ["my-cluster"]
+  "ssh_hosts": [
+    "my-cluster",
+    { "host": "shared-cluster", "remote_port": 28983 }
+  ]
 }
 ```
 
+And on the remote Agent (`agent.toml`), no `hub`, no `ws://`, no `127.0.0.1`, and no `FILEBOX_ALLOW_INSECURE_HUB=1`:
+
+```toml
+ssh_tunnel = true       # default port 18983 (or e.g. ssh_tunnel = 28983)
+token = "..."
+name = "my-cluster"
+```
+
 - Every alias must match an explicit `Host` entry in `~/.ssh/config` (or its `Include` files; catch-all `Host *` is rejected). Keep hostname, user, port, keys, `ProxyJump`, and optional `RemoteForward` in `~/.ssh/config`.
+- **Decoupled from `listen_addr`**: plain `"my-cluster"` reuses `RemoteForward` from `~/.ssh/config` if configured, or defaults to the dedicated port `18983` (never coupled to Hub's local `3000` or nginx port). Use `{"host": "...", "remote_port": ...}` to override per host.
 - Fault-isolated: each host runs in its own task. Missing configs, bad aliases, missing `ssh`, or unreachable machines only log warnings and skip/retry that single host — they never crash the Hub or affect other hosts or direct Agents.
-- Existing `RemoteForward` entries are reused; otherwise the Hub passes `-R 127.0.0.1:<port>:<local_target>`. Config entries and `RemoteForward` are re-checked on reconnect so edits take effect automatically.
 - Uses `BatchMode=yes`, `ConnectTimeout=15`, `ConnectionAttempts=1`, `ServerAliveInterval=15`, `ServerAliveCountMax=3`, `TCPKeepAlive=no`, `Compression=no`, `ForwardAgent=no`, `PermitLocalCommand=no`, `ControlMaster=no`, `ControlPath=none`, `ControlPersist=no`, and `ExitOnForwardFailure=yes`, with 1s–60s jittered backoff (reset after 30s stable uptime) and bounded shutdown abort.
-- On the remote Agent, just set `ssh_tunnel_port = 8983` in `agent.toml` (or `FILEBOX_AGENT_SSH_TUNNEL_PORT=8983`). You can keep your original `hub = "https://..."` line unchanged — comment out `ssh_tunnel_port` to switch back to direct mode. Literal loopback connections (`127.0.0.1` / `[::1]`) do not require `FILEBOX_ALLOW_INSECURE_HUB=1`.
 
 ## HTTPS and WebSocket
 

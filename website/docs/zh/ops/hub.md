@@ -18,7 +18,7 @@ Hub 是唯一需要被浏览器与 Agent 都可达的中心服务。生产环境
 | `listen_addr` | 监听地址 | `0.0.0.0:3000` |
 | `agent_token_hash` | Agent token 的 bcrypt hash | 初始化时写入 |
 | `users` | 登录账号 | 初始化时写入 |
-| `ssh_hosts` | 可选，`~/.ssh/config` 中定义的主机别名列表，用于 Hub 主动建立 SSH 反向隧道（与直连 Agent 并存） | `[]` |
+| `ssh_hosts` | 可选，`~/.ssh/config` 主机条目列表（`"alias"` 或 `{"host": "alias", "remote_port": 28983}`），用于 Hub 主动建立 SSH 反向隧道（与直连 Agent 并存） | `[]` |
 
 环境变量：`FILEBOX_DEV_MODE`、`FILEBOX_LISTEN_ADDR`、`FILEBOX_FRONTEND_DIR`、`FILEBOX_CONFIG_PATH`、`FILEBOX_TRUST_XFF`、`FILEBOX_QUIC_LISTEN_ADDR`（QUIC 默认**关闭**，设为 `on`/`true`/`1` 或显式监听地址才会启用）。
 
@@ -28,18 +28,28 @@ Hub 是唯一需要被浏览器与 Agent 都可达的中心服务。生产环境
 
 ```json
 {
-  "listen_addr": "127.0.0.1:8983",
+  "listen_addr": "127.0.0.1:3000",
   "agent_token_hash": "...",
   "users": [...],
-  "ssh_hosts": ["my-cluster"]
+  "ssh_hosts": [
+    "my-cluster",
+    { "host": "shared-cluster", "remote_port": 28983 }
+  ]
 }
 ```
 
+远端 Agent（`agent.toml`）不用写 `hub`、`ws://`、`127.0.0.1` 或 `FILEBOX_ALLOW_INSECURE_HUB=1`：
+
+```toml
+ssh_tunnel = true       # 默认使用专用端口 18983（冲突时可写 ssh_tunnel = 28983）
+token = "..."
+name = "my-cluster"
+```
+
 - 每个别名必须匹配 `~/.ssh/config`（或其 `Include` 文件）中明确定义的 `Host` 条目（拒绝 `Host *` 泛匹配）。主机地址、用户、端口、密钥、`ProxyJump` 和可选的 `RemoteForward` 均保留在 `~/.ssh/config` 中。
+- **与 `listen_addr` 彻底解耦**：简写 `"my-cluster"` 在 `~/.ssh/config` 配了 `RemoteForward` 时直接复用；否则默认转发到专用端口 `18983`（不再和 Hub 本地端口或 nginx 端口绑定）。撞端口时可用 `{"host": "...", "remote_port": ...}` 按机器覆盖。
 - 单机故障隔离：每台机器运行在独立任务中。配置缺失、别名非法/不存在、缺少 `ssh` 或远端不可达时，只会记录警告并跳过或重试该主机，绝不会拖累 Hub、其他 SSH 主机或直连 Agent。
-- 若 `~/.ssh/config` 已配置 `RemoteForward` 则直接复用，否则自动加上 `-R 127.0.0.1:<port>:<local_target>`；每次重连会重新检查配置并探测 `RemoteForward`，修改 `~/.ssh/config` 可自动生效。
 - 默认使用 `BatchMode=yes`、`ConnectTimeout=15`、`ConnectionAttempts=1`、`ServerAliveInterval=15`、`ServerAliveCountMax=3`、`TCPKeepAlive=no`、`Compression=no`、`ForwardAgent=no`、`PermitLocalCommand=no`、`ControlMaster=no`、`ControlPath=none`、`ControlPersist=no`、`ExitOnForwardFailure=yes`，按 1s–60s（带抖动，稳定 30s 重置）指数退避重连，并在 Hub 退出超时时主动终止残留任务。
-- 远端 Agent 只需在 `agent.toml` 中加上 `ssh_tunnel_port = 8983`（或环境变量 `FILEBOX_AGENT_SSH_TUNNEL_PORT=8983`）即可，原有的 `hub = "https://..."` 可以原样保留，注释掉 `ssh_tunnel_port` 即可切回直连。本机回环地址（`127.0.0.1` / `[::1]`）不再需要 `FILEBOX_ALLOW_INSECURE_HUB=1`。
 
 ## HTTPS 与 WebSocket
 
