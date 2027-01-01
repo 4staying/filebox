@@ -23,6 +23,7 @@ cd filebox-hub-*
 1. **监听地址**（默认 `0.0.0.0:3000`）
 2. **管理员用户名 / 密码**
 3. **Agent token**（明文只打印一次；配置里只存 bcrypt hash）
+4. **SSH 主机别名**（可选；逗号分隔的 `~/.ssh/config` `Host` 名称，留空表示仅使用直连 Agent）
 
 写入：
 
@@ -38,6 +39,7 @@ cd filebox-hub-*
 | `listen_addr` | 监听地址 | `0.0.0.0:3000` |
 | `agent_token_hash` | Agent token 的 hash | 初始化时写入 |
 | `users` | 登录账号 | 初始化时写入 |
+| `ssh_hosts` | 可选，`~/.ssh/config` 主机别名列表，用于 Hub 主动建立 SSH 反向隧道（与直连 Agent 并存） | `[]` |
 
 也可用环境变量覆盖部分行为（开发常用）：
 
@@ -48,6 +50,7 @@ cd filebox-hub-*
 | `FILEBOX_FRONTEND_DIR` | 绝对路径指向 `frontend/dist` |
 | `FILEBOX_CONFIG_PATH` | `hub.json` 路径 |
 | `FILEBOX_TRUST_XFF` | 信任 `X-Forwarded-For`（登录限流 IP） |
+| `FILEBOX_QUIC_LISTEN_ADDR` | 按需开启 Web 转发的原生 QUIC：`on`/`true`/`1`（使用 HTTP 监听 IP + UDP 443）或显式监听地址。默认关闭（未设/空/`off`/`false`/`0`）。 |
 
 ## HTTPS（生产必做）
 

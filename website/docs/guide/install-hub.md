@@ -23,6 +23,7 @@ cd filebox-hub-*
 1. **Listen address** (default `0.0.0.0:3000`)
 2. **Admin username / password**
 3. **Agent token** (plaintext printed once; config stores only a bcrypt hash)
+4. **SSH host aliases** (optional; comma-separated `Host` names from `~/.ssh/config`, leave blank for direct outbound Agents only)
 
 It writes:
 
@@ -38,6 +39,7 @@ Save the Agent token to a password manager or Agent config immediately; plaintex
 | `listen_addr` | Listen address | `0.0.0.0:3000` |
 | `agent_token_hash` | Hash of the Agent token | set at init |
 | `users` | Login accounts | set at init |
+| `ssh_hosts` | Optional `~/.ssh/config` host aliases for Hub-initiated SSH reverse tunnels (alongside direct Agents) | `[]` |
 
 Environment variables can override some behavior (common in development):
 
@@ -48,6 +50,7 @@ Environment variables can override some behavior (common in development):
 | `FILEBOX_FRONTEND_DIR` | Absolute path to `frontend/dist` |
 | `FILEBOX_CONFIG_PATH` | Path to `hub.json` |
 | `FILEBOX_TRUST_XFF` | Trust `X-Forwarded-For` (login rate-limit IP) |
+| `FILEBOX_QUIC_LISTEN_ADDR` | Opt in to native QUIC for Web forwarding: `on`/`true`/`1` (UDP 443 on HTTP listener IP) or an explicit socket address. Off by default (`off`/`false`/`0`/empty/unset). |
 
 ## HTTPS (required in production)
 
