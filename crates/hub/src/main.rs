@@ -90,6 +90,11 @@ async fn main() {
     tokio::spawn(session_cleanup_loop(cleanup_state));
 
     let activity = state.activity.clone();
+    if !dev_mode {
+        if let Err(error) = fwd::quic::start(&state.tunnels, config.listen_addr) {
+            tracing::warn!(%error, "Forward QUIC unavailable, continuing with WSS");
+        }
+    }
     let app = routes::create_router(state);
 
     let listener = tokio::net::TcpListener::bind(&config.listen_addr)

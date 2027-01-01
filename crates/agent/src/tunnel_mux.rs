@@ -25,7 +25,7 @@ use tokio_tungstenite::connect_async_with_config;
 
 use filebox_protocol::link::LinkTiming;
 use filebox_protocol::tunnel_pair::{self, Frame};
-use filebox_protocol::tunnel_resume as resume;
+use filebox_protocol::{forward_quic, message::QuicOffer, tunnel_resume as resume};
 use filebox_protocol::tunnel_mux::{
     self, AdaptiveCompressor, MuxKind, MUX_HEADER_LEN, MUX_INITIAL_WINDOW,
     MUX_INTERACTIVE_THRESHOLD, MUX_MAX_WINDOW,
@@ -42,26 +42,47 @@ const COALESCE_MAX_FRAMES: usize = 16;
 const PER_STREAM_QUEUE_CAP: usize = 4;
 const INTERACTIVE_BURST_LIMIT: usize = 8;
 
+// Removing a port drops its only sender and permanently invalidates all
+// outstanding leases. Re-adding the same number cannot revive a stale dial.
+#[derive(Clone, Default)]
+pub struct AllowedPorts(Arc<RwLock<HashMap<u16, tokio::sync::watch::Sender<()>>>>);
+
+impl AllowedPorts {
+    pub fn replace(&self, ports: HashSet<u16>) {
+        let mut live = self.0.write().unwrap();
+        live.retain(|port, _| ports.contains(port));
+        for port in ports {
+            live.entry(port).or_insert_with(|| tokio::sync::watch::channel(()).0);
+        }
+    }
+}
+
+impl FromIterator<u16> for AllowedPorts {
+    fn from_iter<T: IntoIterator<Item = u16>>(iter: T) -> Self {
+        let ports = Self::default();
+        ports.replace(iter.into_iter().collect());
+        ports
+    }
+}
+
 /// Live forward-access policy evaluated on every multiplexed `Open`.
 #[derive(Clone)]
 pub struct ForwardPolicy {
     pub enabled: bool,
     pub trusted_ports: TrustedPorts,
-    pub allowed_ports: Arc<RwLock<HashSet<u16>>>,
+    pub allowed_ports: AllowedPorts,
 }
 
 impl ForwardPolicy {
-    fn check(&self, port: u16) -> Result<(), u8> {
+    fn subscribe(&self, port: u16) -> Result<tokio::sync::watch::Receiver<()>, u8> {
         if !self.enabled {
             return Err(RST_DISABLED);
         }
         if !self.trusted_ports.allows(port) {
             return Err(RST_PORT_NOT_TRUSTED);
         }
-        if !self.allowed_ports.read().unwrap().contains(&port) {
-            return Err(RST_NOT_ALLOWED);
-        }
-        Ok(())
+        self.allowed_ports.0.read().unwrap().get(&port)
+            .map(|sender| sender.subscribe()).ok_or(RST_NOT_ALLOWED)
     }
 }
 
@@ -276,6 +297,30 @@ impl LaneOutbound {
 
 type DataSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+fn quic_dialer(
+    url: &str, offers: mpsc::Receiver<QuicOffer>, quality: resume::Quality,
+) -> Option<resume::Repair<forward_quic::Connection>> {
+    let url = reqwest::Url::parse(url).ok()?;
+    if url.scheme() != "wss" { return None; }
+    let host = url.host_str()?.trim_matches(['[', ']']).to_owned();
+    let offers = Arc::new(tokio::sync::Mutex::new((offers, forward_quic::Dialer::default())));
+    Some(Arc::new(move |_| {
+        let (offers, host, link) = (offers.clone(), host.clone(), quality.current());
+        Box::pin(async move {
+            let mut pending = offers.lock().await;
+            let (rx, dialer) = &mut *pending;
+            let offer = rx.recv().await.ok_or(())?;
+            match tokio::time::timeout(link.lane_open(), dialer.dial(&host, &offer)).await {
+                Ok(Ok(connection)) => Ok(connection),
+                _ => {
+                    tracing::debug!("Forward QUIC unavailable, keeping WSS");
+                    Err(())
+                }
+            }
+        })
+    }))
+}
+
 async fn dial_lane(url: String, agent: String, ticket: String, link: LinkTiming) -> Result<DataSocket, Error> {
     let mut request = url.into_client_request()?;
     request.headers_mut().insert("x-filebox-ticket", ticket.parse()?);
@@ -302,6 +347,12 @@ async fn dial_lane(url: String, agent: String, ticket: String, link: LinkTiming)
     Ok(socket)
 }
 
+pub struct Recovery {
+    pub slots: [mpsc::Receiver<String>; 2],
+    pub lease: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
+    pub offers: mpsc::Receiver<QuicOffer>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_lane(
     url: String,
@@ -313,16 +364,16 @@ pub async fn run_lane(
     admission: Arc<Semaphore>,
     bandwidth: Arc<crate::connection::SessionBandwidth>,
     link: LinkTiming,
-    recovery: Option<([mpsc::Receiver<String>; 2], tokio::sync::watch::Receiver<Option<tokio::time::Instant>>)>,
+    recovery: Option<Recovery>,
 ) -> Result<(), Error> {
     let quality = resume::Quality::new(link);
-    let paired = mirror.is_some();
     let dial = |ticket| -> tunnel_pair::Dial<_, Error> {
         Box::pin(dial_lane(url.clone(), agent.clone(), ticket, link))
     };
-    let socket = tunnel_pair::connect(dial(ticket), mirror.map(dial)).await?;
-    let lease = recovery.as_ref().map(|(_, lease)| lease.clone());
-    let transport = if let Some((slots, _)) = recovery {
+    let (primary, secondary) = (dial(ticket), mirror.map(dial));
+    let lease = recovery.as_ref().map(|r| r.lease.clone());
+    let transport = if let Some(Recovery { slots, offers, .. }) = recovery {
+        let quic = quic_dialer(&url, offers, quality.clone());
         let slots = slots.map(|rx| Arc::new(tokio::sync::Mutex::new(rx)));
         let dial_quality = quality.clone();
         let repair: resume::Repair<_> = Arc::new(move |slot| {
@@ -341,9 +392,10 @@ pub async fn run_lane(
             heartbeat: || Message::Pong(Bytes::new()),
             closed: |m| matches!(m, Message::Close(_) | Message::Text(_)),
         };
-        resume::split(socket, paired, true, repair, codec, quality.clone(), None)
+        let socket = resume::connect(primary, secondary, quic, link.lane_open()).await?;
+        resume::split(socket, true, repair, codec, quality.clone(), None)
     } else {
-        socket.split(link, |msg| match msg {
+        tunnel_pair::connect(primary, secondary).await?.split(link, |msg| match msg {
             Message::Binary(_) => Frame::Binary,
             Message::Ping(_) | Message::Pong(_) => Frame::Control,
             _ => Frame::Close,
@@ -377,7 +429,7 @@ where
 {
     let link = quality.current();
     let write_timeout = if lease.is_some() { resume::RECOVERY } else { link.lane_write() };
-    let idle_timeout = if lease.is_some() { resume::RECOVERY } else { link.lane_idle() };
+    let idle_timeout = if lease.is_some() { resume::RECOVERY + link.lane_idle() } else { link.lane_idle() };
     let (outbound, mut control_rx) = LaneOutbound::new();
     let streams: Arc<Mutex<HashMap<u32, StreamHandle>>> = Arc::new(Mutex::new(HashMap::new()));
 
@@ -464,10 +516,13 @@ where
                                 reader_outbound.send_rst(header.stream_id, RST_BUSY);
                                 continue;
                             }
-                            if let Err(code) = policy.check(port) {
-                                reader_outbound.send_rst(header.stream_id, code);
-                                continue;
-                            }
+                            let access = match policy.subscribe(port) {
+                                Ok(access) => access,
+                                Err(code) => {
+                                    reader_outbound.send_rst(header.stream_id, code);
+                                    continue;
+                                }
+                            };
                             let Ok(permit) = admission.clone().try_acquire_owned() else {
                                 reader_outbound.send_rst(header.stream_id, RST_BUSY);
                                 continue;
@@ -488,7 +543,7 @@ where
                                     send_window.clone(), send_window_notify.clone(),
                                     recv_budget.clone(), cancelled.clone(),
                                     reader_outbound.clone(), reader_streams.clone(), permit, quality.clone(),
-                                    policy.clone(), dial(port),
+                                    access, dial(port),
                                 ));
                                 map.insert(header.stream_id, StreamHandle {
                                     worker, inbound_tx, send_window, send_window_notify, recv_budget, cancelled,
@@ -611,7 +666,7 @@ async fn run_stream<R, W>(
     streams: Arc<Mutex<HashMap<u32, StreamHandle>>>,
     _permit: OwnedSemaphorePermit,
     quality: resume::Quality,
-    policy: ForwardPolicy,
+    mut access: tokio::sync::watch::Receiver<()>,
     dial: impl std::future::Future<Output = std::io::Result<(R, W)>>,
 ) where
     R: tokio::io::AsyncRead + Unpin,
@@ -620,9 +675,16 @@ async fn run_stream<R, W>(
     // This deadline belongs to the local service. A long WAN recovery
     // budget should not pin an admission permit on a stuck local accept.
     let dial_timeout = Duration::from_secs(if quality.current() == LinkTiming::Normal { 5 } else { 15 });
-    let (mut tcp_read, mut tcp_write) = match tokio::time::timeout(dial_timeout, dial).await
-        .map_err(std::io::Error::from).and_then(|result| result)
-    {
+    let connected = tokio::select! {
+        biased;
+        _ = access.changed() => {
+            streams.lock().unwrap().remove(&stream_id);
+            outbound.send_rst(stream_id, RST_NOT_ALLOWED);
+            return;
+        }
+        result = tokio::time::timeout(dial_timeout, dial) => result,
+    };
+    let (mut tcp_read, mut tcp_write) = match connected.map_err(std::io::Error::from).and_then(|r| r) {
         Ok(stream) => stream,
         Err(error) => {
             tracing::debug!(port, ?error, "Forward loopback connection failed");
@@ -631,11 +693,6 @@ async fn run_stream<R, W>(
             return;
         }
     };
-    if let Err(code) = policy.check(port) {
-        streams.lock().unwrap().remove(&stream_id);
-        outbound.send_rst(stream_id, code);
-        return;
-    }
 
     let tx_outbound = outbound.clone();
     let tx_cancelled = cancelled.clone();
@@ -753,12 +810,16 @@ async fn run_stream<R, W>(
         Ok(())
     };
 
-    let outcome = tokio::try_join!(to_hub, to_local);
+    let reset = tokio::select! {
+        biased;
+        _ = access.changed() => Some(RST_NOT_ALLOWED),
+        result = async { tokio::try_join!(to_hub, to_local) } => result.err().map(|_| RST_CLOSED),
+    };
     let was_cancelled = cancelled.swap(true, Ordering::AcqRel);
     send_window_notify.notify_waiters();
     streams.lock().unwrap().remove(&stream_id);
-    if outcome.is_err() && !was_cancelled {
-        outbound.send_rst(stream_id, RST_CLOSED);
+    if let Some(code) = reset.filter(|_| !was_cancelled) {
+        outbound.send_rst(stream_id, code);
     }
 }
 
@@ -774,7 +835,7 @@ mod tests {
             let port = local.local_addr().unwrap().port();
             let policy = ForwardPolicy {
                 enabled: true, trusted_ports: TrustedPorts::Ranges(vec![(port, port)]),
-                allowed_ports: Arc::new(RwLock::new(HashSet::from([port]))),
+                allowed_ports: [port].into_iter().collect(),
             };
             let limit = Arc::new(Semaphore::new(2));
             let task = tokio::spawn(run_lane(
@@ -826,7 +887,7 @@ mod tests {
         let policy = ForwardPolicy {
             enabled: true,
             trusted_ports: TrustedPorts::Ranges(vec![(port, port)]),
-            allowed_ports: Arc::new(RwLock::new(HashSet::from([port]))),
+            allowed_ports: [port].into_iter().collect(),
         };
         let limit = Arc::new(Semaphore::new(1));
         let task = tokio::spawn(run_lane(

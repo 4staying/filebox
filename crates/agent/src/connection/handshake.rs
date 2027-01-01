@@ -97,7 +97,7 @@ pub(super) async fn connect_and_register(
     capabilities.port_forward = config.port_forward;
     capabilities.switchboard = true;
     capabilities.tunnel_mux = config.port_forward;
-    capabilities.tunnel_resume_v2 = config.port_forward.then_some(runtime.forwarding.instance);
+    capabilities.tunnel_resume_v3 = config.port_forward.then_some(runtime.forwarding.instance);
     capabilities.workspace_search = true;
     capabilities.workspace_search_folders = true;
     // <FILEBOX_SPECIFIC_CODE>

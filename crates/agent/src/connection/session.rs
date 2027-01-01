@@ -45,7 +45,7 @@ pub(super) struct ConnectionSession<'a> {
     dir_tx: mpsc::Sender<AgentMessage>,
     fs_admission: Arc<Semaphore>,
     tunnel_admission: Arc<Semaphore>,
-    allowed_forward_ports: Arc<std::sync::RwLock<std::collections::HashSet<u16>>>,
+    allowed_forward_ports: crate::tunnel_mux::AllowedPorts,
     stats_admission: Arc<Semaphore>,
     dir_list_admission: Arc<Semaphore>,
     fs_cancellations: FsCancellationMap,
@@ -102,7 +102,7 @@ impl<'a> ConnectionSession<'a> {
             bandwidth.clone(), link.clone(),
         )));
         let allowed_forward_ports = runtime.forwarding.allowed.clone();
-        *allowed_forward_ports.write().unwrap() = runtime.resource_mgr.config.forwards.iter().map(|f| f.port).collect();
+        allowed_forward_ports.replace(runtime.resource_mgr.config.forwards.iter().map(|f| f.port).collect());
         let tunnel_admission = runtime.forwarding.admission.clone();
         Self {
             runtime, link, assigned_agent_id, writer, control_tx, search_tx, office_tx, session_failures, bandwidth,
@@ -254,6 +254,12 @@ impl<'a> ConnectionSession<'a> {
                 self.runtime.forwarding.bind(epoch);
                 Ok(())
             }
+            HubMessage::TunnelQuic { epoch, lane, offer } => {
+                if self.runtime.port_forward {
+                    self.runtime.forwarding.offer_quic(epoch, lane, offer);
+                }
+                Ok(())
+            }
             HubMessage::TunnelRepair { epoch, lane, slot, ticket } => {
                 let result = if self.runtime.port_forward {
                     self.runtime.forwarding.repair(epoch, lane, slot, ticket.clone())
@@ -318,7 +324,7 @@ impl<'a> ConnectionSession<'a> {
                 let response = match self.runtime.resource_mgr.apply_forwards_desired(desired_revision, forwards) {
                     Ok(forwards_revision) => {
                         let next_ports: std::collections::HashSet<u16> = self.runtime.resource_mgr.config.forwards.iter().map(|f| f.port).collect();
-                        *self.allowed_forward_ports.write().unwrap() = next_ports;
+                        self.allowed_forward_ports.replace(next_ports);
                         AgentMessage::ForwardsApplied {
                             req_id, forwards_revision,
                             forwards: self.runtime.resource_mgr.reported_forwards(),

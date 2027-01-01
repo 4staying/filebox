@@ -36,7 +36,7 @@ impl Registration {
         let mut inner = state.inner.write().await;
         // Only the same authenticated process with the same trusted port
         // policy may carry a forwarding generation through a control outage.
-        let instance = self.capabilities.tunnel_resume_v2.take()
+        let instance = self.capabilities.tunnel_resume_v3.take()
             .filter(|id| !id.is_nil() && self.capabilities.tunnel_mux && self.capabilities.port_forward);
         let mut resume = None;
         // Drain the old generation's waiters BEFORE publishing its replacement.

@@ -434,7 +434,7 @@ pub async fn run_connection_loop(config: &AgentConfig) {
         // Compute sleep duration for THIS retry. A connection that just
         // demonstrated the network is healthy (lasted ≥ threshold) gets a
         // 1s sleep; a flapping connection sleeps the current backoff.
-        let base = if was_stable { 1 } else { backoff_secs };
+        let base = if was_stable { 1 } else { runtime.forwarding.reconnect_base(backoff_secs) };
         // Jitter prevents thundering herd when many agents drop at once
         // (e.g., hub restart or network partition healing).
         let jitter = if base > 1 {
