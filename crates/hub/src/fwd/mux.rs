@@ -1,4 +1,4 @@
-//! Hub-side multi-lane multiplexed WebSocket transport for web port forwarding.
+//! Hub-side multiplexed web forwarding over replaceable QUIC and WSS paths.
 //!
 //! Architecture:
 //! - Each online agent generation owns a `MuxPool` of up to `MAX_MUX_LANES` (default 4)
@@ -379,14 +379,19 @@ impl MuxLane {
         self.alive.load(Ordering::Acquire) && !self.cancel.is_cancelled()
     }
 
-    fn accepts_open(&self) -> bool { self.is_alive() && self.paths.available() }
+    fn accepts_open(&self) -> bool {
+        self.is_alive() && self.paths.available() && self.next_stream_id.load(Ordering::Acquire) != u32::MAX
+    }
 
     fn reusable(&self) -> bool {
         if !self.is_alive() { return false; }
         // A partial dial can still serve its first request. After a path
         // failure keep live sessions intact, then renew both single-use
         // tickets on the next request once the lane has drained.
-        if self.degraded.load(Ordering::Acquire) && self.next_stream_id.load(Ordering::Relaxed) > 1 {
+        // Stream IDs double as replay identities. Drain the lane rather
+        // than wrapping into a still-live or previously retired ID.
+        let next = self.next_stream_id.load(Ordering::Acquire);
+        if next == u32::MAX || (self.degraded.load(Ordering::Acquire) && next > 1) {
             let streams = self.streams.lock().unwrap();
             if streams.is_empty() && self.active_count() == 0 {
                 self.cancel.cancel();
@@ -400,11 +405,13 @@ impl MuxLane {
         self.active_streams.load(Ordering::Relaxed)
     }
 
-    fn spawn(socket: tunnel_pair::Ready<WebSocket, StatusCode>, cancel: CancellationToken, link: LinkTiming,
-        repair: Option<resume::Repair<WebSocket>>, paired: bool, paths: Arc<resume::Paths>) -> Arc<Self> {
+    async fn spawn(primary: tunnel_pair::Dial<WebSocket, StatusCode>,
+        secondary: Option<tunnel_pair::Dial<WebSocket, StatusCode>>, cancel: CancellationToken, link: LinkTiming,
+        repair: Option<resume::Repair<WebSocket>>, paths: Arc<resume::Paths>,
+        quic: Option<resume::Repair<filebox_protocol::forward_quic::Connection>>) -> Result<Arc<Self>, StatusCode> {
         let quality = resume::Quality::new(link);
         let resumable = repair.is_some();
-        let degraded = if resumable { Arc::new(AtomicBool::new(false)) } else { socket.degraded.clone() };
+        let degraded;
         let transport = if let Some(repair) = repair {
             let codec = resume::Codec {
                 data: |m| if let Message::Binary(b) = m { Some(b.as_ref()) } else { None },
@@ -412,15 +419,19 @@ impl MuxLane {
                 heartbeat: || Message::Pong(Bytes::new()),
                 closed: |m| matches!(m, Message::Close(_) | Message::Text(_)),
             };
-            resume::split(socket, paired, false, repair, codec, quality.clone(), Some(paths.clone()))
+            degraded = Arc::new(AtomicBool::new(false));
+            let socket = resume::connect(primary, secondary, quic, link.lane_open()).await?;
+            resume::split(socket, false, repair, codec, quality.clone(), Some(paths.clone()))
         } else {
+            let socket = tunnel_pair::connect(primary, secondary).await?;
+            degraded = socket.degraded.clone();
             socket.split(link, |msg| match msg {
                 Message::Binary(_) => Frame::Binary,
                 Message::Ping(_) | Message::Pong(_) => Frame::Control,
                 _ => Frame::Close,
             })
         };
-        Self::serve(transport, cancel, quality, degraded, resumable, paths)
+        Ok(Self::serve(transport, cancel, quality, degraded, resumable, paths))
     }
 
     fn serve(
@@ -433,7 +444,7 @@ impl MuxLane {
     ) -> Arc<Self> {
         let link = quality.current();
         let write_timeout = if resumable { resume::RECOVERY } else { link.lane_write() };
-        let idle_timeout = if resumable { resume::RECOVERY } else { link.lane_idle() };
+        let idle_timeout = if resumable { resume::RECOVERY + link.lane_idle() } else { link.lane_idle() };
         let (outbound, mut control_rx) = LaneOutbound::new();
         let lane = Arc::new(Self {
             paths, quality: quality.clone(), streaming: AtomicUsize::new(0), degraded,
@@ -654,12 +665,7 @@ impl MuxLane {
         if !self.accepts_open() || cancel.is_cancelled() {
             return Err(permit);
         }
-        let stream_id = loop {
-            let id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
-            if id != 0 {
-                break id;
-            }
-        };
+        let stream_id;
 
         let (inbound_tx, inbound_rx) = mpsc::channel(4096 + 2); // Reserve FIN and RST slots.
         let send_window = Arc::new(AtomicUsize::new(MUX_INITIAL_WINDOW as usize));
@@ -673,6 +679,9 @@ impl MuxLane {
             if !self.accepts_open() || cancel.is_cancelled() {
                 return Err(permit);
             }
+            // Allocation and registration share the same critical section.
+            // Failed admission must not leave holes in retired ID ranges.
+            stream_id = self.next_stream_id.fetch_add(1, Ordering::AcqRel);
             self.active_streams.fetch_add(1, Ordering::Relaxed);
             map.insert(
                 stream_id,
@@ -687,10 +696,11 @@ impl MuxLane {
             );
         }
 
-        // 0-RTT Open: queued on the control plane, which always drains ahead of
-        // the stream's first Data frame and coalesces into the same WS flush.
-        self.outbound
-            .send_control(Message::Binary(tunnel_mux::encode_open(stream_id, port).into()));
+        // OPEN belongs in the same FIFO as the first application bytes.
+        // A concurrent writer may have checked the control queue just before
+        // this call and could otherwise dequeue DATA ahead of OPEN.
+        self.outbound.push_stream_item(stream_id,
+            Message::Binary(tunnel_mux::encode_open(stream_id, port).into()), 0, true);
 
         Ok(MuxStream {
             lane: self.clone(),
@@ -712,6 +722,7 @@ impl MuxLane {
             cancel,
             _permit: permit,
             ordinary_permit: None,
+            application_permit: None,
         })
     }
 }
@@ -736,12 +747,16 @@ pub(super) struct MuxStream {
     cancel: CancellationToken,
     _permit: OwnedSemaphorePermit,
     pub(super) ordinary_permit: Option<OwnedSemaphorePermit>,
+    pub(super) application_permit: Option<OwnedSemaphorePermit>,
 }
 
 impl Drop for MuxStream {
     fn drop(&mut self) {
-        self.lane.active_streams.fetch_sub(1, Ordering::Relaxed);
         self.lane.streams.lock().unwrap().remove(&self.stream_id);
+        if self.lane.active_streams.fetch_sub(1, Ordering::AcqRel) == 1
+            && self.lane.next_stream_id.load(Ordering::Acquire) == u32::MAX {
+            self.lane.paths.wake_waiters();
+        }
         let peer_reset = self.cancelled.swap(true, Ordering::AcqRel);
         if !peer_reset && (!self.write_fin_sent || !self.read_eof) && self.lane.is_alive() {
             self.lane.outbound.send_rst(self.stream_id, RST_CLOSED);
@@ -1189,12 +1204,9 @@ async fn establish_lane(
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     drop(inner);
-    let ready = tokio::select! {
-        _ = generation_cancel.cancelled() => return Err(StatusCode::SERVICE_UNAVAILABLE),
-        result = tunnel_pair::connect(primary, secondary) => result?,
-    };
     let cancel = generation_cancel.child_token();
     let paths = resume::Paths::new(pool_ready);
+    let quic = epoch.and_then(|epoch| super::quic::repair(&state, &agent, generation, epoch, lane));
     let repair = epoch.map(|epoch| -> resume::Repair<WebSocket> {
         let cancel = cancel.clone();
         let paths = paths.clone();
@@ -1235,7 +1247,10 @@ async fn establish_lane(
             })
         })
     });
-    Ok(MuxLane::spawn(ready, cancel, link, repair, paired, paths))
+    tokio::select! {
+        _ = generation_cancel.cancelled() => Err(StatusCode::SERVICE_UNAVAILABLE),
+        result = MuxLane::spawn(primary, secondary, cancel, link, repair, paths, quic) => result,
+    }
 }
 
 /// Prewarm only after the Agent has confirmed a trusted forward.
@@ -1278,7 +1293,7 @@ pub(super) async fn open_stream(
             if lane.is_some() {
                 tokio::spawn(opening);
             } else {
-                // Dropping a v2 browser request cannot strand an Agent lane
+                // Dropping a resumable browser request cannot strand an Agent lane
                 // waiting for repair tickets for the next five minutes.
                 // Only the bounded lane handshake continues, never the request.
                 if resumable {
@@ -1428,6 +1443,23 @@ mod scheduling_tests {
         assert_eq!(waiting.await.unwrap(), Some(StatusCode::BAD_GATEWAY));
         assert_eq!(permits.available_permits(), 2);
         assert!(state.tunnels.mux_tickets.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn exhausted_ids_drain_without_reuse_or_aborting_live_streams() {
+        let lane = lane(0);
+        lane.next_stream_id.store(u32::MAX - 1, Ordering::Release);
+        let permits = Arc::new(tokio::sync::Semaphore::new(2));
+        let open = || lane.open_stream(9012, CancellationToken::new(),
+            permits.clone().try_acquire_owned().unwrap());
+        let last = open().unwrap();
+        assert_eq!(last.stream_id, u32::MAX - 1);
+        assert!(open().is_err());
+        assert!(lane.reusable() && !lane.accepts_open());
+        drop(last);
+        assert!(!lane.reusable());
+        assert!(lane.cancel.is_cancelled());
+        assert_eq!(permits.available_permits(),2);
     }
 
     fn lane(streams: usize) -> Arc<MuxLane> {

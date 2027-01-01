@@ -13,6 +13,7 @@ mod pool;
 mod lifecycle;
 mod manifest;
 mod mux;
+pub(crate) mod quic;
 #[cfg(test)]
 mod tests;
 pub use proxy::referer_fallback;
@@ -33,6 +34,7 @@ struct Generation {
     cancel: CancellationToken,
     limit: Arc<Semaphore>,
     ordinary: Arc<Semaphore>,
+    applications: HashMap<u16, std::sync::Weak<Semaphore>>,
 }
 
 impl Default for Generation {
@@ -41,15 +43,31 @@ impl Default for Generation {
             cancel: CancellationToken::new(),
             limit: Arc::new(Semaphore::new(STREAM_LIMIT)),
             ordinary: Arc::new(Semaphore::new(STREAM_LIMIT - STREAM_RESERVE)),
+            applications: HashMap::new(),
         }
     }
 }
+impl Generation {
+    // A single forwarded application cannot consume every HTTP or streaming
+    // slot. Waiters take this quota before acquiring either shared semaphore.
+    fn application(&mut self, port: u16) -> Arc<Semaphore> {
+        if let Some(slots) = self.applications.get(&port).and_then(|s| s.upgrade()) {
+            return slots;
+        }
+        self.applications.retain(|_, s| s.strong_count() > 0);
+        let slots = Arc::new(Semaphore::new(STREAM_LIMIT - 2 * STREAM_RESERVE));
+        self.applications.insert(port, Arc::downgrade(&slots));
+        slots
+    }
+}
+
 struct Ticket {
     agent: String, generation: u64, expires: Instant, port: u16,
     tx: oneshot::Sender<Result<WebSocket, StatusCode>>,
 }
 #[derive(Default)]
 pub struct TunnelStore {
+    quic: std::sync::OnceLock<Arc<quic::Listener>>,
     tickets: Mutex<HashMap<String, Ticket>>,
     mux_tickets: Mutex<HashMap<String, mux::MuxTicket>>,
     generations: Mutex<HashMap<(String, u64), Generation>>,
@@ -62,6 +80,7 @@ pub struct TunnelStore {
 }
 impl TunnelStore {
     pub fn disconnect(&self, agent: &str, generation: u64) {
+        if let Some(q) = self.quic.get() { q.disconnect(agent, generation); }
         if let Some(entry) = self.generations.lock().unwrap().remove(&(agent.into(), generation)) { entry.cancel.cancel(); }
         self.streaming.lock().unwrap().remove(&(agent.into(), generation));
         self.mux_pools.lock().unwrap().retain(|(id, gen, _), _| id != agent || *gen != generation);
@@ -173,23 +192,30 @@ fn current_target(
 }
 
 async fn open(state: &AppState, agent: &str, generation: u64, port: u16, streaming: bool) -> Result<Opened, StatusCode> {
-    let (use_mux, generation_cancel, cancel, limit, ordinary) = {
+    let (use_mux, generation_cancel, cancel, limit, ordinary, app) = {
         let inner = state.inner.read().await;
         let connection = current_target(inner.agents.get(agent), generation, port)?;
         let use_mux = connection.capabilities.tunnel_mux;
-        let (gen_cancel, child_cancel, limit, ordinary) = {
+        let (gen_cancel, child_cancel, limit, ordinary, app) = {
             let mut generations = state.tunnels.generations.lock().unwrap();
             let entry = generations.entry((agent.into(), generation)).or_default();
             let reserve = connection.forward_instance.is_some() && !streaming
                 && matches!(mux::Group::select(connection.link,true,false), mux::Group::Ordinary(_));
             (entry.cancel.clone(), entry.cancel.child_token(), entry.limit.clone(),
-                reserve.then(|| entry.ordinary.clone()))
+                reserve.then(|| entry.ordinary.clone()), use_mux.then(|| entry.application(port)))
         };
-        (use_mux, gen_cancel, child_cancel, limit, ordinary)
+        (use_mux, gen_cancel, child_cancel, limit, ordinary, app)
     };
     if limit.available_permits() == 0 || ordinary.as_ref().is_some_and(|s| s.available_permits() == 0) {
         state.tunnels.evict_idle(agent);
     }
+    let application_permit = if let Some(app) = app {
+        if app.available_permits() == 0 {
+            let idle = state.tunnels.idle.lock().unwrap().remove(&(agent.to_owned(), port));
+            drop(idle);
+        }
+        Some(admission(app, &cancel, None).await?.0)
+    } else { None };
     let (permit, ordinary_permit) = admission(limit, &cancel, ordinary).await?;
 
     if use_mux {
@@ -204,6 +230,7 @@ async fn open(state: &AppState, agent: &str, generation: u64, port: u16, streami
         };
         let (mut stream, affinity) = mux::open_stream(state, agent, generation, port, cancel.clone(), generation_cancel, permit, selection).await?;
         stream.ordinary_permit = ordinary_permit;
+        stream.application_permit = application_permit;
         let reset_code = stream.reset_code.clone();
         let received_any_data = stream.received_any_data.clone();
         return Ok(Opened { affinity: Some(affinity), stream: mux::TunnelIo::Mux(stream), cancel, reset_code, received_any_data });

@@ -179,7 +179,7 @@ pub struct Capabilities {
     /// Per-process, memory-only proof of continuity over an authenticated
     /// registration. Taken out of the capabilities before publishing them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tunnel_resume_v2: Option<uuid::Uuid>,
+    pub tunnel_resume_v3: Option<uuid::Uuid>,
     /// Only advertise dedicated sockets. A peer using the old inline protocol
     /// must not send multi-MiB session replies on the main WebSocket.
     #[serde(default, rename = "session_manager_data")]
@@ -216,7 +216,7 @@ impl Default for Capabilities {
             binary_file_chunks: false,
             tunnel_mux: false,
             tunnel_pair: false,
-            tunnel_resume_v2: None,
+            tunnel_resume_v3: None,
             session_manager: false,
             session_scan_tasks: false,
         }

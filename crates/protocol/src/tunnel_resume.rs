@@ -1,9 +1,11 @@
-//! Resumable mux v2. A lane has exactly one mux at each end, and one or
-//! two replaceable WebSockets. Epoch, lane and slot are bound by a fresh
-//! single-use ticket on the authenticated control connection. Sequence
-//! numbers are per direction and cover ALL mux frames, including credit,
-//! OPEN, FIN and RST. A repair never opens a new application connection.
-use crate::{link::LinkTiming, tunnel_mux::MUX_MAX_WS_MESSAGE, tunnel_pair::{Dial, Reader, Ready, Writer}};
+//! Resumable forward v3. WSS and QUIC share one bounded replay journal,
+//! with separate sequence and ACK counters per stream and direction. The
+//! lifetime of a loopback application socket is independent of path repair.
+mod journal;
+mod quic_path;
+use journal::{Journal, QUIC};
+use crate::forward_quic::Connection;
+use crate::{link::LinkTiming, tunnel_mux::MUX_MAX_WS_MESSAGE, tunnel_pair::{Dial, Reader, Writer}};
 use futures_util::{future::BoxFuture, Sink, SinkExt, Stream, StreamExt};
 use std::{collections::VecDeque, io, sync::{Arc, Mutex}, time::Duration};
 
@@ -34,9 +36,9 @@ use tokio::{sync::{mpsc, Notify}, time::{Instant, sleep, timeout}};
 
 pub const CONTROL_GRACE: Duration = Duration::from_secs(180);
 pub const RECOVERY: Duration = Duration::from_secs(300);
-const HEADER: usize = 17;
+pub const HEADER: usize = 21;
 pub const MAX_MESSAGE: usize = MUX_MAX_WS_MESSAGE + HEADER;
-const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BYTES: usize = 4 * 1024 * 1024 + MUX_MAX_WS_MESSAGE;
 const MAX_FRAMES: usize = 4096;
 const HEARTBEAT: Duration = Duration::from_secs(12);
 
@@ -121,62 +123,117 @@ impl Window {
 
 #[derive(Default)]
 struct Shared {
-    window: Mutex<Window>,
+    journal: Mutex<Journal>,
+    writers: Notify,
     changed: Notify,
 }
 
 fn invalid() -> io::Error { io::Error::new(io::ErrorKind::InvalidData, "invalid mux resume frame") }
 
-fn encode(seq: u64, ack: u64, body: &[u8]) -> Vec<u8> {
+fn encode(id: u32, seq: u64, ack: u64, body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER + body.len());
-    out.push(2);
+    out.push(3);
+    out.extend_from_slice(&id.to_be_bytes());
     out.extend_from_slice(&seq.to_be_bytes());
     out.extend_from_slice(&ack.to_be_bytes());
     out.extend_from_slice(body);
     out
 }
 
-fn decode(raw: &[u8]) -> io::Result<(u64, u64, &[u8])> {
-    if !(HEADER..=MAX_MESSAGE).contains(&raw.len()) || raw[0] != 2 { return Err(invalid()); }
-    let seq = u64::from_be_bytes(raw[1..9].try_into().unwrap());
-    let ack = u64::from_be_bytes(raw[9..17].try_into().unwrap());
-    if (seq == 0) != (raw.len() == HEADER) { return Err(invalid()); }
-    Ok((seq, ack, &raw[HEADER..]))
+fn decode(raw: &[u8]) -> io::Result<(u32, u64, u64, &[u8])> {
+    if !(HEADER..=MAX_MESSAGE).contains(&raw.len()) || raw[0] != 3 { return Err(invalid()); }
+    let id = u32::from_be_bytes(raw[1..5].try_into().unwrap());
+    let seq = u64::from_be_bytes(raw[5..13].try_into().unwrap());
+    let ack = u64::from_be_bytes(raw[13..21].try_into().unwrap());
+    if (seq == 0) != (raw.len() == HEADER) || (id == 0 && (seq != 0 || ack != 0)) {
+        return Err(invalid());
+    }
+    Ok((id, seq, ack, &raw[HEADER..]))
 }
 
-// Each writer pulls independently from the same bounded log. A slow writer
-// can advance over ACKed frames, never over a missing unacknowledged frame.
-// No per-socket backlog or local path eviction on queue pressure.
+struct Online {
+    shared: Arc<Shared>,
+    slot: usize,
+    _guard: Option<Attached>,
+}
+impl Drop for Online {
+    fn drop(&mut self) {
+        self.shared.journal.lock().unwrap().detach(self.slot);
+        self.shared.changed.notify_waiters();
+    }
+}
+
+impl Shared {
+    fn attach(self: &Arc<Self>, slot: usize, paths: Option<&Arc<Paths>>) -> Online {
+        self.journal.lock().unwrap().attach(slot);
+        self.changed.notify_waiters();
+        self.writers.notify_one();
+        Online { shared: self.clone(), slot, _guard: paths.map(Paths::attach) }
+    }
+
+    fn wake(&self) {
+        self.changed.notify_waiters();
+        self.writers.notify_one();
+    }
+
+    async fn receive<M>(&self, raw: &[u8], tx: &mpsc::Sender<M>, codec: &Codec<M>, quality: &Quality) -> io::Result<()> {
+        if raw.len() == HEADER {
+            let reset = self.journal.lock().unwrap().dispatch(raw, quality)?;
+            if let Some(frame) = reset {
+                self.wake();
+                return tx.send((codec.binary)(frame)).await.map_err(|_| invalid());
+            }
+            // During a long one-way transfer the only incoming frames may
+            // be ACKs. They prove liveness, but do not invite another ACK.
+            let _ = tx.try_send((codec.heartbeat)());
+        } else {
+            // Reserve before committing delivery. Queue insertion and the
+            // ACK update are synchronous under the same lock across paths.
+            let permit = tx.reserve().await.map_err(|_| invalid())?;
+            let mut journal = self.journal.lock().unwrap();
+            if let Some(body) = journal.dispatch(raw, quality)? {
+                permit.send((codec.binary)(body));
+            }
+        }
+        self.wake();
+        Ok(())
+    }
+}
+
 async fn write_path<M, W: Sink<M> + Unpin>(
-    mut sink: W, state: &Shared, codec: &Codec<M>, quality: &Quality,
+    mut sink: W, state: &Shared, slot: usize, codec: &Codec<M>, quality: &Quality,
 ) -> io::Result<()> {
-    let mut cursor = 1;
-    let mut sent_ack = 0;
-    let mut last_send = Instant::now().checked_sub(HEARTBEAT).unwrap_or_else(Instant::now);
+    let mut after = 0;
+    let mut heartbeat = Instant::now() + HEARTBEAT;
     loop {
         let changed = state.changed.notified();
-        let (data, ack) = {
-            let w = state.window.lock().unwrap();
-            cursor = cursor.max(w.acked + 1);
-            (w.outstanding.get((cursor - w.acked - 1) as usize).map(|(_, bytes)| bytes.clone()), w.delivered)
-        };
-        let next = last_send + if ack > sent_ack { Duration::from_millis(12) } else { HEARTBEAT };
-        if data.is_none() && Instant::now() < next {
-            tokio::select! { _ = changed => {}, _ = tokio::time::sleep_until(next) => {} }
-            continue;
-        }
-        let frame = match data {
-            Some(bytes) => {
-                let seq = cursor;
-                cursor += 1;
-                encode(seq, ack, &bytes)
+        let mut wait = heartbeat;
+        let next = state.journal.lock().unwrap().next_ws(slot, &mut after, quality.current(), &mut wait);
+        let frame = match next {
+            Some(frame) => frame,
+            None if heartbeat <= Instant::now() => encode(0, 0, 0, &[]),
+            None => {
+                tokio::select! { _ = changed => {}, _ = tokio::time::sleep_until(wait) => {} }
+                continue;
             }
-            None => encode(0, ack, &[]),
         };
-        timeout(quality.current().lane_write(), sink.send((codec.binary)(frame))).await?
+        // Coalesce only records that are ready now. In particular a sequence
+        // of tiny SSE/WS events must not pay a blocked flush per event.
+        let write = async {
+            let mut size = frame.len();
+            sink.feed((codec.binary)(frame)).await?;
+            for _ in 1..16 {
+                if size >= quality.chunk_bytes() { break; }
+                let next = state.journal.lock().unwrap().next_ws(slot, &mut after, quality.current(), &mut wait);
+                let Some(next) = next else { break; };
+                size += next.len();
+                sink.feed((codec.binary)(next)).await?;
+            }
+            sink.flush().await
+        };
+        timeout(quality.current().lane_write(), write).await?
             .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        sent_ack = ack;
-        last_send = Instant::now();
+        heartbeat = Instant::now() + HEARTBEAT;
     }
 }
 
@@ -186,24 +243,7 @@ async fn read_path<M, R, E>(
 where R: Stream<Item = Result<M, E>> + Unpin {
     while let Some(Ok(message)) = timeout(quality.current().lane_idle(), source.next()).await? {
         if (codec.closed)(&message) { break; }
-        let Some(raw) = (codec.data)(&message) else { continue; };
-        let (seq, ack, body) = decode(raw)?;
-        if state.window.lock().unwrap().acknowledge(ack, quality)? { state.changed.notify_waiters(); }
-        if seq == 0 {
-            // Only renew the mux receive deadline. Never echo ACKs as data.
-            let _ = tx.try_send((codec.heartbeat)());
-            continue;
-        }
-        // Reserve before advancing the ACK. No await between deduplication and
-        // handoff, even if the socket is cancelled in the middle of replay.
-        let permit = tx.reserve().await.map_err(|_| invalid())?;
-        let mut w = state.window.lock().unwrap();
-        if seq <= w.delivered { continue; }
-        if seq != w.delivered + 1 { return Err(invalid()); }
-        permit.send((codec.binary)(body.to_vec()));
-        w.delivered = seq;
-        drop(w);
-        state.changed.notify_waiters();
+        if let Some(raw) = (codec.data)(&message) { state.receive(raw, tx, codec, quality).await?; }
     }
     Ok(())
 }
@@ -240,14 +280,14 @@ impl<S, M> Lane<S, M> {
             tokio::pin!(next);
             let started = Instant::now();
             if let Some(socket) = current {
-                let _attached = self.paths.as_ref().map(Paths::attach);
+                let _attached = self.state.attach(slot, self.paths.as_ref());
                 let (sink, source) = socket.split();
                 tokio::select! {
                     result = &mut next, if self.passive => {
                         current = result.ok();
                         continue;
                     }
-                    _ = write_path(sink, &self.state, &self.codec, &self.quality) => {}
+                    _ = write_path(sink, &self.state, slot, &self.codec, &self.quality) => {}
                     _ = read_path(source, &self.state, &self.tx, &self.codec, &self.quality) => {}
                 }
             }
@@ -263,45 +303,119 @@ impl<S, M> Lane<S, M> {
     }
 }
 
+pub struct Ready<S, E> {
+    slots: [Option<Dial<S, E>>; 2],
+    paired: bool,
+    quic: Option<(Repair<Connection>, Dial<Connection, ()>)>,
+}
+
+/// Race all data handshakes after the authenticated control lease. Keep
+/// pending futures alive: dropping one would burn its single-use ticket.
+/// In particular, a failed or blocked WSS upgrade cannot strand good UDP.
+pub async fn connect<S: Send + 'static, E: Send + 'static>(
+    primary: Dial<S, E>, secondary: Option<Dial<S, E>>, quic: Option<Repair<Connection>>,
+    limit: Duration,
+) -> Result<Ready<S, E>, E> {
+    let paired = secondary.is_some();
+    let mut a = Some(primary);
+    let mut b = secondary;
+    let mut udp = quic.map(|dial| {
+        let first = dial(QUIC);
+        (dial, first)
+    });
+    let mut error = None;
+    let mut udp_failed = false;
+    let deadline = Instant::now() + limit;
+    loop {
+        let (slot, result) = tokio::select! {
+            result = async { a.as_mut().unwrap().await }, if a.is_some() => (0, result),
+            result = async { b.as_mut().unwrap().await }, if b.is_some() => (1, result),
+            result = async { (&mut udp.as_mut().unwrap().1).await }, if udp.is_some() && !udp_failed => {
+                if let Ok(conn) = result {
+                    udp.as_mut().unwrap().1 = Box::pin(async move { Ok(conn) });
+                    break;
+                }
+                // WSS may already be connected. Start retries in the lane
+                // driver with backoff instead of failing the entire open.
+                if a.is_none() && b.is_none() { return Err(error.unwrap()); }
+                udp_failed = true;
+                udp.as_mut().unwrap().1 = Box::pin(async { Err(()) });
+                continue;
+            }
+            _ = tokio::time::sleep_until(deadline), if a.is_none() && b.is_none() => {
+                return Err(error.unwrap());
+            }
+        };
+        let target = if slot == 0 { &mut a } else { &mut b };
+        match result {
+            Ok(socket) => {
+                *target = Some(Box::pin(async move { Ok(socket) }));
+                break;
+            }
+            Err(err) => {
+                *target = None;
+                if a.is_none() && b.is_none() && (udp.is_none() || udp_failed) { return Err(err); }
+                error = Some(err);
+            }
+        }
+    }
+    Ok(Ready { slots: [a,b], paired, quic: udp })
+}
+
 pub fn split<S, M, E, X>(
-    ready: Ready<S, E>, paired: bool, passive: bool, repair: Repair<S>, codec: Codec<M>, quality: Quality,
+    ready: Ready<S, E>, passive: bool, repair: Repair<S>, codec: Codec<M>, quality: Quality,
     paths: Option<Arc<Paths>>,
 ) -> Transport<M>
 where
     S: Sink<M, Error = X> + Stream<Item = Result<M, X>> + Unpin + Send + 'static,
     M: Send + Sync + 'static, E: Send + 'static, X: Send + 'static,
 {
-    let [a, b] = ready.slots();
+    let Ready { slots: [a, b], paired, quic } = ready;
     let (tx, rx) = mpsc::channel(32);
     let state = Arc::new(Shared::default());
     let data = codec.data;
+    let binary = codec.binary;
+    let local = tx.clone();
     let lane = Lane { state: state.clone(), tx, codec, repair, passive, quality, paths };
     let driver = async move {
         let watchdog = async {
             loop {
-                sleep(HEARTBEAT).await;
-                if lane.state.window.lock().unwrap().last_progress.is_some_and(|at| at.elapsed() >= RECOVERY) {
-                    break;
+                let tick = Instant::now() + HEARTBEAT;
+                let next = lane.state.journal.lock().unwrap().outage_deadline()
+                    .map_or(tick, |deadline| deadline.min(tick));
+                tokio::time::sleep_until(next).await;
+                let resets = {
+                    let mut journal = lane.state.journal.lock().unwrap();
+                    if journal.outage_deadline().is_some_and(|end| end <= Instant::now()) { break; }
+                    // Quinn validates liveness via its own keepalives/idle timer.
+                    if journal.online(QUIC) { let _ = lane.tx.try_send((lane.codec.heartbeat)()); }
+                    journal.expire()
+                };
+                lane.state.wake();
+                for reset in resets {
+                    if lane.tx.send(binary(reset)).await.is_err() { return; }
                 }
             }
         };
         tokio::select! {
             _ = lane.run(0, a) => {}
             _ = lane.run(1, b), if paired => {}
+            _ = async {
+                if let Some((dial, first)) = quic { lane.run_quic(dial, first).await; }
+                std::future::pending::<()>().await
+            } => {}
             _ = watchdog => {}
         }
     };
-    let sink = futures_util::sink::unfold(state, move |state, msg: M| async move {
+    let sink = futures_util::sink::unfold((state, local), move |(state, local), msg: M| async move {
         if let Some(bytes) = data(&msg) {
-            if bytes.is_empty() || bytes.len() > MUX_MAX_WS_MESSAGE { return Err(invalid()); }
-            loop {
-                let changed = state.changed.notified();
-                if state.window.lock().unwrap().push(bytes) { break; }
-                changed.await;
+            let reset = state.journal.lock().unwrap().queue(bytes)?;
+            state.wake();
+            if let Some(reset) = reset {
+                local.send(binary(reset)).await.map_err(|_| invalid())?;
             }
-            state.changed.notify_waiters();
         }
-        Ok(state)
+        Ok((state, local))
     });
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|msg| (Ok(msg), rx))
@@ -335,10 +449,10 @@ mod tests {
     #[test]
     fn malformed_envelopes_do_not_change_stream_position() {
         assert!(decode(&[]).is_err());
-        assert!(decode(&encode(1, 0, &[])).is_err());
-        assert!(decode(&encode(0, 1, &[0])).is_err());
-        assert!(decode(&encode(7, 4, &vec![0; MUX_MAX_WS_MESSAGE + 1])).is_err());
-        assert_eq!(decode(&encode(3, 4, &[7])).unwrap(), (3, 4, &[7][..]));
+        assert!(decode(&encode(1, 1, 0, &[])).is_err());
+        assert!(decode(&encode(1, 0, 1, &[0])).is_err());
+        assert!(decode(&encode(1, 7, 4, &vec![0; MUX_MAX_WS_MESSAGE + 1])).is_err());
+        assert_eq!(decode(&encode(1, 3, 4, &[7])).unwrap(), (1, 3, 4, &[7][..]));
     }
 
     #[test]

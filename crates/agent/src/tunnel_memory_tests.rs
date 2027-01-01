@@ -15,11 +15,17 @@ struct Fixture {
     policy: ForwardPolicy,
     cuts: Vec<oneshot::Sender<()>>,
     repairs: Arc<AtomicUsize>,
+    replacement_cuts: Arc<std::sync::Mutex<[Option<oneshot::Sender<()>>; 2]>>,
     counts: Arc<[AtomicUsize; 2]>,
     _workers: tokio::task::JoinSet<()>,
 }
 
 async fn fixture(rtt_ms: u64, local_delay: Duration, paired: bool) -> Fixture {
+    mixed_fixture(rtt_ms, local_delay, paired, [None, None], 20).await
+}
+
+async fn mixed_fixture(rtt_ms: u64, local_delay: Duration, paired: bool,
+    [hub_quic, agent_quic]: [Option<resume::Repair<quinn::Connection>>; 2], repair_secs: u64) -> Fixture {
     let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
     let (mut a1,mut b1) = path(0,0).await;
     let (mut a2,mut b2) = path(0,0).await;
@@ -41,12 +47,18 @@ async fn fixture(rtt_ms: u64, local_delay: Duration, paired: bool) -> Fixture {
     let slots = [rx,ry].map(|rx| Arc::new(Mutex::new(rx)));
     let repairs = Arc::new(AtomicUsize::new(0));
     let meter = repairs.clone();
+    let replacement_cuts = Arc::new(std::sync::Mutex::new([None, None]));
+    let handles = replacement_cuts.clone();
     let hub: resume::Repair<_> = Arc::new(move |slot| {
         let signal = signals[slot].clone();
         let meter = meter.clone();
+        let handles = handles.clone();
         Box::pin(async move {
-            sleep(Duration::from_secs(20)).await;
-            let (a,b) = path(1000,1000).await;
+            sleep(Duration::from_secs(repair_secs)).await;
+            let (mut a,b) = path(1000,1000).await;
+            let (cut, signal_cut) = oneshot::channel();
+            a.get_mut().cut = Some(signal_cut);
+            handles.lock().unwrap()[slot] = Some(cut);
             signal.send(b).await.map_err(|_| ())?;
             meter.fetch_add(1, Relaxed);
             Ok(a)
@@ -57,20 +69,20 @@ async fn fixture(rtt_ms: u64, local_delay: Duration, paired: bool) -> Fixture {
         Box::pin(async move { slot.lock().await.recv().await.ok_or(()) })
     });
     let timing = LinkTiming::from_round_trip(Duration::from_millis(rtt_ms));
-    let (tx,rx,driver) = endpoint_with_quality(a1,paired.then_some(a2),false,hub,resume::Quality::new(timing),None).await;
+    let (tx,rx,driver) = endpoint_with_quic(a1,paired.then_some(a2),false,hub,resume::Quality::new(timing),None,hub_quic).await;
     let quality = resume::Quality::new(timing);
-    let transport = endpoint_with_quality(b1,paired.then_some(b2),true,agent,quality.clone(),None).await;
+    let transport = endpoint_with_quic(b1,paired.then_some(b2),true,agent,quality.clone(),None,agent_quic).await;
     let (accept,local) = mpsc::channel(4);
     let policy = ForwardPolicy {
         enabled: true,
-        trusted_ports: TrustedPorts::Ranges(vec![(PORT,PORT)]),
-        allowed_ports: Arc::new(std::sync::RwLock::new([PORT].into_iter().collect())),
+        trusted_ports: TrustedPorts::Ranges(vec![(PORT,PORT+1)]),
+        allowed_ports: [PORT,PORT+1].into_iter().collect(),
     };
     let permits = Arc::new(Semaphore::new(2));
     let (lease,status) = watch::channel(None);
     let run = serve_mux(transport, true, policy.clone(), permits.clone(),
         Arc::new(crate::connection::SessionBandwidth::new()), quality, Some(status), move |port| {
-            assert_eq!(port, PORT);
+            assert!([PORT,PORT+1].contains(&port));
             let accept = accept.clone();
             async move {
                 let (a,b) = duplex(32768);
@@ -82,7 +94,7 @@ async fn fixture(rtt_ms: u64, local_delay: Duration, paired: bool) -> Fixture {
     let mut workers = tokio::task::JoinSet::new();
     workers.spawn(driver);
     workers.spawn(async move { run.await.unwrap(); });
-    Fixture { tx, rx, local, policy, permits, lease, cuts, repairs, counts, _workers: workers }
+    Fixture { tx, rx, local, policy, permits, lease, cuts, repairs, replacement_cuts, counts, _workers: workers }
 }
 
 impl Fixture {
@@ -158,7 +170,7 @@ async fn revocation_or_reset_during_dial_does_not_leak_a_request_or_permit() {
             if id == 1 {
                 f.send(tunnel_mux::encode_rst(id,0)).await;
             } else {
-                f.policy.allowed_ports.write().unwrap().clear();
+                f.policy.allowed_ports.replace(Default::default());
                 assert_eq!(f.next().await,(id,MuxKind::Rst,vec![RST_NOT_ALLOWED]));
             }
             assert_eq!(app.read(&mut [0;8]).await.unwrap(),0);
@@ -256,4 +268,27 @@ async fn reset_churn_does_not_grow_the_ready_rings() {
     let state = q.fair.lock().unwrap();
     assert!(state.queues.is_empty() && state.enqueued.is_empty());
     assert!(state.interactive_ring.is_empty() && state.bulk_ring.is_empty());
+}
+
+#[path = "tunnel_quic_tests.rs"]
+mod quic;
+
+#[tokio::test(start_paused = true)]
+async fn revoking_a_live_port_cancels_its_worker_even_if_readded_before_the_next_poll() {
+    timeout(Duration::from_secs(5), async {
+        let mut f = fixture(0, Duration::ZERO, true).await;
+        let mut a = f.open(1).await;
+        f.send(tunnel_mux::encode_open(2, PORT+1)).await;
+        let mut b = f.local.recv().await.unwrap();
+        f.policy.allowed_ports.replace([PORT+1].into_iter().collect());
+        f.policy.allowed_ports.replace([PORT, PORT+1].into_iter().collect());
+        assert_eq!(a.read(&mut [0]).await.unwrap(), 0);
+        assert_eq!(f.next().await, (1, MuxKind::Rst, vec![RST_NOT_ALLOWED]));
+        assert_eq!(f.permits.available_permits(),1);
+        b.write_all(b"unchanged").await.unwrap();
+        assert_eq!(f.next().await, (2,MuxKind::Data,b"unchanged".to_vec()));
+        let mut fresh = f.open(3).await;
+        fresh.write_all(b"new").await.unwrap();
+        assert_eq!(f.next().await, (3, MuxKind::Data, b"new".to_vec()));
+    }).await.unwrap();
 }

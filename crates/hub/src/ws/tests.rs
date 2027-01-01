@@ -646,7 +646,7 @@ async fn forward_lease_requires_same_instance_policy_and_unexpired_grace() {
         if let AgentMessage::Register { capabilities, forwards_revision, .. } = &mut request {
             capabilities.tunnel_mux = true;
             capabilities.port_forward = true;
-            capabilities.tunnel_resume_v2 = Some(id);
+            capabilities.tunnel_resume_v3 = Some(id);
             *forwards_revision = rev;
         }
         let (tx, mut rx) = mpsc::channel(16);
@@ -655,7 +655,7 @@ async fn forward_lease_requires_same_instance_policy_and_unexpired_grace() {
         let HubMessage::TunnelLease { epoch } = rx.recv().await.unwrap() else { panic!("expected lease"); };
         let inner = state.inner.read().await;
         let agent = inner.agents.get("agent").unwrap();
-        assert!(agent.capabilities.tunnel_resume_v2.is_none());
+        assert!(agent.capabilities.tunnel_resume_v3.is_none());
         assert!(!serde_json::to_string(&agent.to_info()).unwrap().contains(&id.to_string()));
         (context, tx, epoch)
     }

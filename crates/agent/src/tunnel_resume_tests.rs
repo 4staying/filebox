@@ -56,15 +56,20 @@ async fn endpoint(a: Ws, b: Ws, passive: bool, repair: resume::Repair<Ws>) -> re
 
 async fn endpoint_with_quality(a: Ws, b: Option<Ws>, passive: bool, repair: resume::Repair<Ws>,
     quality: resume::Quality, paths: Option<Arc<resume::Paths>>) -> resume::Transport<Message> {
-    let paired = b.is_some();
+    endpoint_with_quic(a, b, passive, repair, quality, paths, None).await
+}
+
+async fn endpoint_with_quic(a: Ws, b: Option<Ws>, passive: bool, repair: resume::Repair<Ws>,
+    quality: resume::Quality, paths: Option<Arc<resume::Paths>>,
+    quic: Option<resume::Repair<quinn::Connection>>) -> resume::Transport<Message> {
     let dial = |ws| -> tunnel_pair::Dial<Ws,()> { Box::pin(async move { Ok(ws) }) };
-    let ready = tunnel_pair::connect(dial(a), b.map(dial)).await.unwrap();
+    let ready = resume::connect(dial(a), b.map(dial), quic, quality.current().lane_open()).await.unwrap();
     let codec = resume::Codec {
         data: |m| if let Message::Binary(b) = m { Some(b.as_ref()) } else { None },
         binary: |b| Message::Binary(b.into()), heartbeat: || Message::Pong(Default::default()),
         closed: |m| matches!(m, Message::Close(_)),
     };
-    resume::split(ready, paired, passive, repair, codec, quality, paths)
+    resume::split(ready, passive, repair, codec, quality, paths)
 }
 
 fn frame(n: u64) -> Message {
@@ -130,14 +135,15 @@ async fn both_paths_lost_after_delivery_before_ack_replay_once_in_order() {
         let mut b1 = b1;
         let mut b2 = b2;
         let raw = |n: u64, ack: u64, msg: Message| {
-            let mut data = vec![2];
+            let mut data = vec![3];
+            data.extend_from_slice(&1u32.to_be_bytes());
             data.extend_from_slice(&n.to_be_bytes());
             data.extend_from_slice(&ack.to_be_bytes());
             data.extend_from_slice(&msg.into_data());
             Message::Binary(data.into())
         };
         tx.send(frame(11)).await.unwrap();
-        while b1.next().await.unwrap().unwrap().len() == 17 {}
+        while b1.next().await.unwrap().unwrap().len() == resume::HEADER {}
         b1.send(raw(1,0,frame(21))).await.unwrap();
         assert_eq!(receive(&mut rx).await, frame(21));
         b2.send(raw(1,0,frame(21))).await.unwrap();
@@ -149,7 +155,7 @@ async fn both_paths_lost_after_delivery_before_ack_replay_once_in_order() {
             for n in 1..=2 {
                 loop {
                     let msg = ws.next().await.unwrap().unwrap();
-                    if msg.len() == 17 { continue; }
+                    if msg.len() == resume::HEADER { continue; }
                     assert_eq!(msg, raw(n,1,frame(10+n)));
                     break;
                 }

@@ -405,6 +405,42 @@ Allowlist ports on the Agent (`trusted_ports = "8888,6006"` in `agent.toml` or
 `FILEBOX_AGENT_TRUSTED_PORTS`) and restart it. Then open **Ports** in the UI,
 add a port and label, and click **Open** to reach it at `/_fwd/<agent>/<port>/`.
 
+#### Resilient forwarding
+
+Upgrade the Hub and Agent together for forwarding protocol v3. The browser,
+Hub URL, credentials and configuration files stay the same. Agents authenticate
+over WSS first. For Web forwards they race outbound QUIC and WSS data paths.
+The first working path carries traffic while the others connect. Streaming
+lanes keep a second WSS available for UDP outages within the existing WSS
+lane budget. Ordinary HTTP lanes retain their own WSS fallback.
+
+In production the Hub tries UDP 443 on the same IP as its HTTP listener.
+The Agent needs outbound UDP to that port on the configured Hub hostname.
+An HTTP reverse proxy can continue to handle TCP 443. Native Filebox QUIC
+needs direct UDP reachability or UDP forwarding to the Hub. A loopback-only
+bind stays local. If UDP 443 is occupied by HTTP/3 or requires privileges,
+the optional Hub environment variable `FILEBOX_QUIC_LISTEN_ADDR` accepts a
+socket address or `off`. The advertised UDP port matches the bound port.
+QUIC is disabled in development mode. Failure to bind or reach UDP leaves
+WSS operational. Check Hub logs for `Forward QUIC listening` and either
+peer for `Forward QUIC path attached`.
+
+The authenticated control session supplies a temporary certificate and
+one-use ticket. Each application connection has separate QUIC streams,
+ordering, credit and replay state. A forwarded port can hold up to 224 of
+the 256 concurrent slots per Agent. Small messages race across paths.
+Large payloads get a head start on QUIC before WSS copies unconfirmed data.
+The standby WSS defers bulk copies while that stream keeps making progress.
+Cancelling a stream discards its pending journal entries before recovery.
+Data already sent can still reach the app. Removing a port closes existing
+Agent connections for that port, even if the port is immediately added back.
+Replay is bounded and stays in memory. If a stream stops making ACK progress
+for five minutes or exceeds its replay budget, it can be reset independently.
+Existing streams have a three-minute grace period after control loss is
+detected. Recovery requires the same processes, forwarding policy and live
+application sockets. Application timeouts or process restarts can still
+end a session.
+
 ### Keep a fixed local address (Ports → Switchboard)
 
 Reserve a port on the selected Agent or leave **Fixed port** blank for automatic

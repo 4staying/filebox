@@ -239,10 +239,13 @@ pub enum HubMessage {
         update: Option<crate::switchboard::SwitchboardUpdate>,
     },
     TunnelOpen { ticket: String, port: u16, compression: bool },
-    /// Never sent unless the registration negotiated resumable mux v2.
+    /// Never sent unless the registration negotiated resumable mux v3.
     TunnelProbe { measured_ms: u64 },
     TunnelLease { epoch: uuid::Uuid },
     TunnelStart { epoch: uuid::Uuid, lane: uuid::Uuid, ticket: String, mirror: Option<String> },
+    /// Single-use credential and ephemeral trust anchor delivered only over
+    /// the authenticated control connection. The host always comes from Agent config.
+    TunnelQuic { epoch: uuid::Uuid, lane: uuid::Uuid, offer: QuicOffer },
     TunnelRepair { epoch: uuid::Uuid, lane: uuid::Uuid, slot: u8, ticket: String },
     TunnelMuxOpen {
         ticket: String,
@@ -1352,4 +1355,11 @@ mod tests {
             _ => panic!("wrong variant"),
         }
     }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct QuicOffer {
+    pub ticket: uuid::Uuid,
+    pub port: u16,
+    pub cert_der: Vec<u8>,
 }
