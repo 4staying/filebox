@@ -92,7 +92,7 @@ async fn forwards_reconnect_replays_latest_intent_and_stale_connections_cannot_a
         *forwards = vec![ForwardConfig { port: 9001, name: "persisted".into(), keep_prefix: false, trusted: false }];
     }
     let (tx, mut rx) = mpsc::channel(8);
-    let current = registration::Registration::from_message(registration, "temporary".into()).unwrap().install(state.clone(), tx, Arc::new(Notify::new())).await;
+    let current = registration::Registration::from_message(registration, "temporary".into(), None).unwrap().install(state.clone(), tx, Arc::new(Notify::new())).await;
     let HubMessage::ForwardsSetDesired { req_id, desired_revision, forwards } = rx.recv().await.unwrap() else { panic!("expected forward replay"); };
     assert_eq!(desired_revision, 6);
     assert_eq!(forwards, desired);
@@ -119,7 +119,7 @@ async fn forwards_reconnect_replays_latest_intent_and_stale_connections_cannot_a
 
 async fn install(state: &AppState) -> (AgentContext, mpsc::Receiver<HubMessage>) {
     let (sender, receiver) = mpsc::channel(8);
-    let context = registration::Registration::from_message(register_message(), "temporary".into())
+    let context = registration::Registration::from_message(register_message(), "temporary".into(), None)
         .unwrap().install(state.clone(), sender, Arc::new(Notify::new())).await;
     (context, receiver)
 }
@@ -653,7 +653,7 @@ async fn forward_lease_requires_same_instance_policy_and_unexpired_grace() {
             *forwards_revision = rev;
         }
         let (tx, mut rx) = mpsc::channel(16);
-        let context = registration::Registration::from_message(request, "temporary".into()).unwrap()
+        let context = registration::Registration::from_message(request, "temporary".into(), None).unwrap()
             .install(state.clone(), tx.clone(), Arc::new(Notify::new())).await;
         let HubMessage::TunnelLease { epoch } = rx.recv().await.unwrap() else { panic!("expected lease"); };
         let inner = state.inner.read().await;
@@ -687,4 +687,35 @@ async fn forward_lease_requires_same_instance_policy_and_unexpired_grace() {
     tokio::task::yield_now().await;
     let (_, _, after_expiry) = register(&state, replacement, 2).await;
     assert_ne!(fresh_epoch, after_expiry);
+}
+
+#[test]
+fn ssh_origin_fills_missing_agent_name_without_overriding_explicit_name() {
+    let empty_name = AgentMessage::Register {
+        agent_id: Some("ssh-agent".into()),
+        name: String::new(),
+        resource_revision: 0,
+        roots: vec![],
+        collections_revision: 0,
+        collections: vec![],
+        capabilities: Default::default(),
+        temp_root: None,
+        forwards_revision: 0,
+        forwards: vec![],
+    };
+    let filled = registration::Registration::from_message(
+        empty_name,
+        "temp".into(),
+        Some("my-cluster".into()),
+    )
+    .unwrap();
+    assert_eq!(filled.name, "my-cluster");
+
+    let explicit = registration::Registration::from_message(
+        register_message(),
+        "temp".into(),
+        Some("my-cluster".into()),
+    )
+    .unwrap();
+    assert_eq!(explicit.name, "test agent");
 }

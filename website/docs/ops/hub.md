@@ -42,7 +42,7 @@ And on the remote Agent (`agent.toml`), no `hub`, no `ws://`, no `127.0.0.1`, an
 ```toml
 ssh_tunnel_port = 28983 # matches remote_port above
 token = "..."
-name = "Lab GPU"        # display name in the sidebar only; unrelated to SSH alias
+# name is optional: Hub automatically uses "my-cluster" from ssh_hosts
 ```
 
 > If `~/.ssh/config` already defines `RemoteForward`, you can also write `"my-cluster"` directly in `ssh_hosts`.

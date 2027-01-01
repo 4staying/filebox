@@ -35,6 +35,7 @@ pub async fn ws_handler(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
+    ssh_origin: Option<axum::Extension<crate::ssh_tunnel::SshHostOrigin>>,
 ) -> Response {
     let ip = client_ip(&headers, addr);
     if let Err(remaining) = state.ws_rate_limiter.check(&ip) {
@@ -46,10 +47,11 @@ pub async fn ws_handler(
     // Auth still consume from a bounded budget. A valid token clears it below.
     state.ws_rate_limiter.record_failure(&ip);
 
+    let origin = ssh_origin.map(|axum::Extension(origin)| origin.0);
     ws.max_message_size(MAX_AGENT_WS_MESSAGE_SIZE)
         .max_frame_size(MAX_AGENT_WS_MESSAGE_SIZE)
         .write_buffer_size(256 * 1024)
-        .on_upgrade(|socket| handle_socket(socket, state, ip))
+        .on_upgrade(move |socket| handle_socket(socket, state, ip, origin))
         .into_response()
 }
 
@@ -71,9 +73,14 @@ pub(super) struct AgentContext {
     connection_id: u64,
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState, client_ip: String) {
+async fn handle_socket(
+    socket: WebSocket,
+    state: AppState,
+    client_ip: String,
+    ssh_origin: Option<String>,
+) {
     let (mut sink, mut reader) = socket.split();
-    let Some(registration) = handshake::authenticate(&mut sink, &mut reader, &state, &client_ip).await else {
+    let Some(registration) = handshake::authenticate(&mut sink, &mut reader, &state, &client_ip, ssh_origin).await else {
         return;
     };
     let (tx, rx) = mpsc::channel(AGENT_OUTBOUND_QUEUE_CAPACITY);

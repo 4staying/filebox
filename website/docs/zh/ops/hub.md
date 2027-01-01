@@ -42,7 +42,7 @@ Hub 是唯一需要被浏览器与 Agent 都可达的中心服务。生产环境
 ```toml
 ssh_tunnel_port = 28983 # 与上面 Hub 的 remote_port 保持一致
 token = "..."
-name = "Lab GPU"        # 仅用于网页侧边栏显示，随便起名，无需和 SSH 别名相同
+# 无需填写 name：Hub 会自动用 ssh_hosts 里的 "my-cluster" 命名（如需自定义再填 name）
 ```
 
 > 如果 `~/.ssh/config` 里已经写好了 `RemoteForward`，`ssh_hosts` 里也可以简写为 `"my-cluster"`。

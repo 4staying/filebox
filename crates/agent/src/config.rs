@@ -124,8 +124,16 @@ impl AgentConfig {
 
         let agent_name = std::env::var("FILEBOX_AGENT_NAME")
             .ok()
-            .or(toml_config.name)
-            .unwrap_or_else(|| "default-agent".to_string());
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| toml_config.name.filter(|v| !v.trim().is_empty()))
+            .unwrap_or_else(|| {
+                if ssh_tunnel_port.is_some() {
+                    // Leave empty so the Hub fills in its SSH host alias from hub.json.
+                    String::new()
+                } else {
+                    "default-agent".to_string()
+                }
+            });
 
         let data_dir = std::env::var("FILEBOX_AGENT_DATA_DIR")
             .ok()
@@ -236,12 +244,21 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
     };
 
     let token = prompt_nonempty_secret("Agent token")?;
-    let default_name = std::env::var("HOSTNAME")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .unwrap_or_else(|| "default-agent".to_string());
-    let name = prompt_line("Agent name", Some(&default_name))?;
+    let name = if ssh_tunnel_port.is_some() {
+        let value = prompt_line(
+            "Display name (optional; blank uses Hub ssh_hosts alias)",
+            Some(""),
+        )?;
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    } else {
+        let default_name = std::env::var("HOSTNAME")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| std::env::var("COMPUTERNAME").ok())
+            .unwrap_or_else(|| "default-agent".to_string());
+        Some(prompt_line("Agent name", Some(&default_name))?)
+    };
     let default_data_dir = dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("filebox");
@@ -257,7 +274,7 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
         hub: hub_url,
         ssh_tunnel_port,
         token: Some(token),
-        name: Some(name),
+        name,
         data_dir: Some(data_dir.to_string_lossy().into_owned()),
         temp_dir: None,
         temp_upload_name: None,

@@ -105,7 +105,7 @@ async fn main() {
     eprintln!("[hub] listening on {}", config.listen_addr);
     let config_path = config::resolve_config_path();
     let address = listener.local_addr().expect("bound Hub address");
-    let ssh_supervisor = ssh_tunnel::SshSupervisor::start(&config.ssh_hosts, address);
+    let ssh_supervisor = ssh_tunnel::SshSupervisor::start(&config.ssh_hosts, address, app.clone());
     let history_path = activity::database_path(
         config_path.is_file().then_some(config_path.as_path()),
         address,

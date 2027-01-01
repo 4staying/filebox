@@ -16,11 +16,20 @@ pub(super) struct Registration {
 }
 
 impl Registration {
-    pub(super) fn from_message(message: AgentMessage, temporary_id: String) -> Option<Self> {
+    pub(super) fn from_message(
+        message: AgentMessage,
+        temporary_id: String,
+        ssh_origin: Option<String>,
+    ) -> Option<Self> {
         let AgentMessage::Register {
             agent_id, name, resource_revision, roots, collections_revision,
             collections, capabilities, temp_root, forwards_revision, forwards,
         } = message else { return None; };
+        let name = if !name.trim().is_empty() {
+            name
+        } else {
+            ssh_origin.unwrap_or_else(|| "default-agent".to_string())
+        };
         Some(Self {
             link: LinkTiming::Normal,
             forwards_revision, forwards,

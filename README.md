@@ -333,9 +333,12 @@ continue to connect normally at the same time — no mode switch is needed:
   stable uptime). Bounded stderr draining prevents memory/task leaks, and
   Hub shutdown aborts any task that misses the teardown deadline.
 - All existing WebSocket auth, streaming, and forwarding paths are reused
-  unchanged. On the remote machine, set `ssh_tunnel_port = 28983` (matching
-  `remote_port` or `RemoteForward`) in `agent.toml` — no `ws://`, no
-  `127.0.0.1`, no `hub` URL, and no `FILEBOX_ALLOW_INSECURE_HUB=1` required.
+  unchanged. Each explicit `remote_port` entry binds a private ephemeral
+  loopback listener that tags incoming connections with the SSH host alias.
+  On the remote machine, set only `ssh_tunnel_port = 28983` and `token` in
+  `agent.toml` — no `name` (Hub uses the `ssh_hosts` alias automatically
+  unless overridden), no `ws://`, no `127.0.0.1`, no `hub` URL, and no
+  `FILEBOX_ALLOW_INSECURE_HUB=1` required.
 
 ### Agent (`agent.toml`, created by `--init-config`)
 
