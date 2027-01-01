@@ -166,7 +166,9 @@ export class ScanProgressController {
       const key = `${next.taskId}:${next.generation}:${next.state}:${next.revision}:${next.completedAt ?? ""}`;
       if (key !== this.lastTerminalKey) {
         this.lastTerminalKey = key;
-        listRevision++;
+        // Joining an already-terminal Agent state on mount/refresh must not bump
+        // listRevision and trigger a second full catalog fetch.
+        if (prev !== null) listRevision++;
       }
     } else if (
       active &&
@@ -186,27 +188,35 @@ export class ScanProgressController {
 
   private async tick() {
     if (this.disposed || this.listeners.size === 0 || this.polling) return;
+    if (document.hidden) {
+      this.schedule(10_000);
+      return;
+    }
     this.polling = true;
     this.rerunAfterCurrent = false;
     const controller = new AbortController();
     this.abort = controller;
     const tickEpoch = this.epoch;
     try {
+      const prevState = this.state.snapshot?.state;
       const statusRes = await this.transport.send({ type: "get_session_scan_status" }, controller.signal);
       if (controller.signal.aborted || this.disposed || tickEpoch !== this.epoch) return;
       if (statusRes.type === "session_scan") {
         this.applySnapshot(statusRes.status);
       }
-      const terminal = this.state.snapshot ? TERMINAL_STATES.has(this.state.snapshot.state) : false;
-      const cacheStale = !this.state.cacheInfo || Date.now() - this.cacheInfoFetchedAt > 30_000;
-      let ftsWanted = Boolean(this.state.indexStatus) || this.state.detailsOpen;
-      if (this.state.detailsOpen || terminal || cacheStale) {
+      const nextState = this.state.snapshot?.state;
+      const enteredTerminal = Boolean(
+        nextState && TERMINAL_STATES.has(nextState) && prevState !== undefined && !TERMINAL_STATES.has(prevState),
+      );
+      const cacheStale = !this.state.cacheInfo || Date.now() - this.cacheInfoFetchedAt > 60_000;
+      let ftsWanted = this.state.detailsOpen || Boolean(this.state.cacheInfo?.ftsEnabled);
+      if (this.state.detailsOpen || enteredTerminal || cacheStale) {
         const cacheRes = await this.transport.send({ type: "get_session_cache_info" }, controller.signal);
         if (controller.signal.aborted || this.disposed || tickEpoch !== this.epoch) return;
         if (cacheRes.type === "cache_info") {
           this.cacheInfoFetchedAt = Date.now();
           this.patch({ cacheInfo: cacheRes.info });
-          ftsWanted = ftsWanted || cacheRes.info.ftsEnabled;
+          ftsWanted = this.state.detailsOpen || cacheRes.info.ftsEnabled;
         }
       }
       if (ftsWanted) {
@@ -262,20 +272,41 @@ export class ScanProgressController {
     }
   }
 
-  /** Join (or start once per view mount) the shared Agent scan. Never re-triggers on list refreshes. */
+  /** Join (or start once when the Agent is idle) the shared Agent scan. Never restarts on browser refresh. */
   ensureInitialScan(): Promise<SessionScanSnapshot> {
     if (!this.initialStart) {
       const runEpoch = this.epoch;
-      this.initialStart = this.transport
-        .send({ type: "start_session_scan", force: false })
-        .then((res) => {
-          if (res.type !== "session_scan") throw new Error("Unexpected start_session_scan response");
+      const startIfIdle = (status: SessionScanSnapshot): Promise<SessionScanSnapshot> => {
+        // Browser refreshes and additional tabs create a fresh controller, while the
+        // Agent keeps its scan state. Only kick off a scan when the Agent is still idle;
+        // explicit Refresh / Retry / Rebuild buttons call start() directly.
+        if (status.state !== "idle") {
           if (runEpoch === this.epoch) {
-            this.applySnapshot(res.status, true);
+            this.applySnapshot(status, true);
             this.refreshNow();
           }
-          return res.status;
-        })
+          return Promise.resolve(status);
+        }
+        return this.transport
+          .send({ type: "start_session_scan", force: false })
+          .then((res) => {
+            if (res.type !== "session_scan") throw new Error("Unexpected start_session_scan response");
+            if (runEpoch === this.epoch) {
+              this.applySnapshot(res.status, true);
+              this.refreshNow();
+            }
+            return res.status;
+          });
+      };
+      const existing = this.state.snapshot;
+      const check = existing && existing.state !== "idle"
+        ? Promise.resolve(existing)
+        : this.transport.send({ type: "get_session_scan_status" }).then((res) => {
+            if (res.type !== "session_scan") throw new Error("Unexpected get_session_scan_status response");
+            return res.status;
+          });
+      this.initialStart = check
+        .then(startIfIdle)
         .catch((error) => {
           this.initialStart = null;
           throw error;

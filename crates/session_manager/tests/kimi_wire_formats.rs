@@ -239,4 +239,94 @@ fn loop_only_wire_uses_model_alias_from_profile_bind() {
     assert_eq!(msgs.len(), 1);
     assert_eq!(msgs[0].meta.as_ref().unwrap().model.as_deref(), Some("kimi-k2-thinking"));
 }
+
+#[test]
+fn empty_loop_tool_result_does_not_suppress_later_non_empty_result() {
+    let (_dir, path) = write_wire(&[
+        json!({"type":"context.append_loop_event","time":10,"event":{"type":"tool.result","result":{"toolCallId":"t1","output":""}}}),
+        json!({"type":"context.append_loop_event","time":20,"event":{"type":"tool.result","result":{"toolCallId":"t1","output":"actual output"}}}),
+    ]);
+    let msgs = load_messages(&path).unwrap();
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert_eq!(msgs[0].role, "tool");
+    assert!(msgs[0].content.contains("actual output"), "{msgs:?}");
+}
+
+#[test]
+fn flat_loop_tool_events_use_event_prefixed_pointers() {
+    use session_manager::session_manager::content::resolve_content_ref;
+    use session_manager::session_manager::model::{ContentRef, SessionBlock};
+
+    let long_args = "a".repeat(600);
+    let long_out = "b\n".repeat(400);
+    let (_dir, path) = write_wire(&[
+        json!({"type":"context.append_loop_event","time":10,"event":{"type":"step.begin","uuid":"s1"}}),
+        json!({"type":"context.append_loop_event","time":20,"event":{"type":"tool.call","stepUuid":"s1","id":"c1","name":"Bash","arguments":{"command":long_args}}}),
+        json!({"type":"context.append_loop_event","time":30,"event":{"type":"tool.result","toolCallId":"c1","output":long_out}}),
+    ]);
+    let msgs = load_messages(&path).unwrap();
+    assert_eq!(msgs.len(), 2, "{msgs:?}");
+    let source = validate(&path);
+    let Some(SessionBlock::ToolCall { input_full: Some(ref args_ref), .. }) = msgs[0].blocks.first() else {
+        panic!("expected truncated tool call ref: {:?}", msgs[0].blocks);
+    };
+    assert!(matches!(args_ref, ContentRef::Jsonl { pointer, .. } if pointer == "/event/arguments"), "{args_ref:?}");
+    assert!(resolve_content_ref(&source, args_ref).unwrap().contains(&long_args));
+
+    let Some(SessionBlock::ToolResult { full: Some(ref out_ref), .. }) = msgs[1].blocks.first() else {
+        panic!("expected truncated tool result ref: {:?}", msgs[1].blocks);
+    };
+    assert!(matches!(out_ref, ContentRef::Jsonl { pointer, .. } if pointer == "/event/output"), "{out_ref:?}");
+    assert!(resolve_content_ref(&source, out_ref).unwrap().contains("b\nb\n"));
+}
+
+#[test]
+fn late_step_uuid_event_does_not_rewind_last_slot_or_empty_message_id() {
+    let (_dir, path) = write_wire(&[
+        json!({"type":"context.append_loop_event","time":10,"event":{"type":"step.begin","uuid":"s1"}}),
+        json!({"type":"context.append_loop_event","time":20,"event":{"type":"content.part","stepUuid":"s1","part":{"type":"text","text":"step1-a"}}}),
+        json!({"type":"context.append_loop_event","time":30,"event":{"type":"step.begin","uuid":"s2"}}),
+        json!({"type":"context.append_loop_event","time":40,"event":{"type":"content.part","stepUuid":"s2","part":{"type":"text","text":"step2-a"}}}),
+        // Late part for s1 must not rewind last_slot away from s2.
+        json!({"type":"context.append_loop_event","time":50,"event":{"type":"content.part","stepUuid":"s1","part":{"type":"text","text":"step1-b"}}}),
+        // Untagged part and step.end should still attach to s2.
+        json!({"type":"context.append_loop_event","time":60,"event":{"type":"content.part","part":{"type":"text","text":"step2-b"}}}),
+        json!({"type":"context.append_loop_event","time":70,"event":{"type":"step.end","messageId":""}}),
+        json!({"type":"context.append_loop_event","time":80,"event":{"type":"step.end","messageId":"m-s2"}}),
+    ]);
+    let msgs = load_messages(&path).unwrap();
+    assert_eq!(msgs.len(), 2, "{msgs:?}");
+    assert!(msgs[0].content.contains("step1-a") && msgs[0].content.contains("step1-b"), "{msgs:?}");
+    assert!(msgs[1].content.contains("step2-a") && msgs[1].content.contains("step2-b"), "{msgs:?}");
+    assert_eq!(msgs[1].id.as_deref(), Some("m-s2"));
+}
+
+#[test]
+fn merge_by_message_id_updates_content_and_dedup_state() {
+    let (_dir, path) = write_wire(&[
+        json!({"type":"agent.message.appended","time":10,"message":{"message":{"role":"assistant","content":[{"type":"text","text":"Done."}]},"meta":{"messageId":"m1"}}}),
+        json!({"type":"agent.message.appended","time":20,"message":{"message":{"role":"assistant","content":[{"type":"text","text":"Done."}]},"meta":{"messageId":"m2"}}}),
+        // Loop step matching m1 adds tool call tc-1.
+        json!({"type":"context.append_loop_event","time":30,"event":{"type":"content.part","stepUuid":"s1","part":{"type":"text","text":"Done."}}}),
+        json!({"type":"context.append_loop_event","time":40,"event":{"type":"tool.call","stepUuid":"s1","call":{"id":"tc-1","name":"Read","arguments":{"path":"a.rs"}}}}),
+        json!({"type":"context.append_loop_event","time":50,"event":{"type":"step.end","uuid":"s1","messageId":"m1"}}),
+        // Loop step matching m2 consumes m2's text count.
+        json!({"type":"context.append_loop_event","time":52,"event":{"type":"content.part","stepUuid":"s2m","part":{"type":"text","text":"Done."}}}),
+        json!({"type":"context.append_loop_event","time":54,"event":{"type":"step.end","uuid":"s2m","messageId":"m2"}}),
+        // Separate tool-call-only step referencing tc-1 must be deduped against the merged call.
+        json!({"type":"context.append_loop_event","time":60,"event":{"type":"tool.call","stepUuid":"s2","call":{"id":"tc-1","name":"Read","arguments":{"path":"a.rs"}}}}),
+        // Third distinct loop step with the same text "Done." must survive because m1 and m2 already matched.
+        json!({"type":"context.append_loop_event","time":70,"event":{"type":"content.part","stepUuid":"s3","part":{"type":"text","text":"Done."}}}),
+        json!({"type":"context.append_loop_event","time":80,"event":{"type":"step.end","uuid":"s3","messageId":"m3"}}),
+    ]);
+    let msgs = load_messages(&path).unwrap();
+    assert_eq!(msgs.len(), 3, "{msgs:?}");
+    let m1 = msgs.iter().find(|m| m.id.as_deref() == Some("m1")).unwrap();
+    assert!(m1.content.contains("[Tool: Read]"), "merged content should be recomputed: {}", m1.content);
+    let total_calls: usize = msgs.iter()
+        .flat_map(|m| &m.blocks)
+        .filter(|b| matches!(b, session_manager::session_manager::model::SessionBlock::ToolCall { .. }))
+        .count();
+    assert_eq!(total_calls, 1, "merged tc-1 must dedup subsequent tool-call-only loop step");
+}
 // </FILEBOX_SPECIFIC_CODE>

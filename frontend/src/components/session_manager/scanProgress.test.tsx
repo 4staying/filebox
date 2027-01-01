@@ -72,14 +72,21 @@ it("never fabricates a percentage or ETA when total is unknown", () => {
   expect(formatEta(45)).toBe("~45s remaining");
 });
 
-it("deduplicates initial scan start and applies cancel feedback immediately", async () => {
+it("deduplicates initial scan start when idle and applies cancel feedback immediately", async () => {
   const requests: SessionManagerRequest[] = [];
+  let scanState: SessionScanSnapshot["state"] = "idle";
   const transport: SessionManagerTransport = {
     send: async (req) => {
       requests.push(req);
-      if (req.type === "start_session_scan") return { type: "session_scan", status: makeSnapshot({ state: "scanning" }) };
-      if (req.type === "cancel_session_scan") return { type: "session_scan", status: makeSnapshot({ state: "cancelling", revision: 2 }) };
-      if (req.type === "get_session_scan_status") return { type: "session_scan", status: makeSnapshot({ state: "scanning" }) };
+      if (req.type === "start_session_scan") {
+        scanState = "scanning";
+        return { type: "session_scan", status: makeSnapshot({ state: "scanning" }) };
+      }
+      if (req.type === "cancel_session_scan") {
+        scanState = "cancelling";
+        return { type: "session_scan", status: makeSnapshot({ state: "cancelling", revision: 2 }) };
+      }
+      if (req.type === "get_session_scan_status") return { type: "session_scan", status: makeSnapshot({ state: scanState }) };
       if (req.type === "get_session_cache_info") {
         return {
           type: "cache_info",
@@ -166,7 +173,10 @@ it("fetches paginated catalog pages (200 then 500) and refreshes without respawn
   const pageCalls = requests.filter((r) => r.type === "list_session_page");
   expect(pageCalls[0]).toMatchObject({ limit: 200, offset: 0 });
   expect(pageCalls[1]).toMatchObject({ limit: 500, offset: 200 });
-  expect(scanRuns).toBe(1);
+  // Agent already reported completed, so mounting/refreshing must not respawn a scan
+  // or trigger a second full pagination pass via listRevision.
+  expect(scanRuns).toBe(0);
+  expect(pageCalls).toHaveLength(2);
 
   const latest = snapshots[snapshots.length - 1];
   expect(latest).toHaveLength(520);
@@ -174,7 +184,7 @@ it("fetches paginated catalog pages (200 then 500) and refreshes without respawn
     rerenderTick();
     await Promise.resolve();
   });
-  expect(requests.filter((r) => r.type === "start_session_scan")).toHaveLength(1);
+  expect(requests.filter((r) => r.type === "start_session_scan")).toHaveLength(0);
   expect(snapshots[snapshots.length - 1][0]).toBe(latest[0]);
   act(() => root.unmount());
 });

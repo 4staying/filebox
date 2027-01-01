@@ -222,8 +222,8 @@ export const useSessionTranscript = (
         // Never leave half-streamed messages cached or rendered as a full reply.
         // Skip if aborted, released (unmounted) or superseded by a newer run so
         // a stale failure cannot resurrect or clobber cache state.
-        if (!signal.aborted && queryClient.getOrCreate(queryKey).controller === controller) {
-          queryClient.setQueryData(queryKey, previous?.done ? previous : undefined);
+        if (!signal.aborted && !previous?.done && queryClient.getOrCreate(queryKey).controller === controller) {
+          queryClient.setQueryData(queryKey, undefined);
         }
         throw error;
       }

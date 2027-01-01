@@ -769,7 +769,11 @@ export function SessionReader({
       <div style={{ display: "flex", flex: 1, flexDirection: "column", alignItems: "center",
         justifyContent: "center", gap: 10, paddingInline: 24, textAlign: "center", fontSize: 13, color: c.textSecondary }}>
         <span aria-hidden="true" style={{ width: 20, height: 20, borderRadius: "50%", border: `2px solid ${c.border}`, borderTopColor: c.accent, animation: "spin 0.9s linear infinite" }} />
-        <span role="status">Still loading the transcript from the Agent (receiving messages {transcript.progress.loaded}{transcript.progress.total !== null ? ` / ${transcript.progress.total}` : ""})...</span>
+        <span role="status">
+          {transcript.progress.total !== null || transcript.progress.loaded > 0
+            ? `Still loading the transcript from the Agent (receiving messages ${transcript.progress.loaded}${transcript.progress.total !== null ? ` / ${transcript.progress.total}` : ""})...`
+            : "Still waiting for the first page from the Agent..."}
+        </span>
         <Button variant="neutral" size="regular" onClick={onBack}>Cancel and return</Button>
       </div>
     );

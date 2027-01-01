@@ -328,7 +328,7 @@ impl SessionPool {
         {
             return Err(busy());
         }
-        match tokio::time::timeout(Duration::from_secs(45), rx).await {
+        match tokio::time::timeout(Duration::from_secs(30), rx).await {
             Ok(Ok(socket)) => Ok(socket),
             _ => Err(unavailable()),
         }
@@ -387,7 +387,7 @@ pub async fn session_manager_handler(
     let Ok(_admission) = (if fast { pool.fast_admission.try_acquire() } else { pool.admission.try_acquire() }) else { return busy(); };
     // Consult the bounded registry only on Sessions requests. A contended
     // registry means yield, never wait for a file read or its response.
-    let foreground_busy = state.activity.recent_download(&agent_id) || state.pending_binary_chunks.try_lock().map_or(false, |pending| {
+    let foreground_busy = state.activity.recent_download(&agent_id) || state.pending_binary_chunks.try_lock().map_or(true, |pending| {
         pending.values().any(|p| p.connection_id == generation && p.agent_id == agent_id)
     });
     let request = match serde_json::to_string(&SessionTurn { foreground_busy, request: body }) {
@@ -526,15 +526,26 @@ async fn json_bytes_response(raw: Vec<u8>, accept_encoding: &str) -> Response {
 }
 
 fn accepts_encoding(header: &str, name: &str) -> bool {
-    header.split(',').any(|part| {
+    let mut exact: Option<bool> = None;
+    let mut wildcard: Option<bool> = None;
+    for part in header.split(',') {
         let mut pieces = part.trim().split(';');
         let token = pieces.next().unwrap_or("").trim();
         let q_zero = pieces.any(|param| {
             let param = param.trim();
             param.starts_with("q=") && param[2..].trim().parse::<f32>().is_ok_and(|q| q <= 0.0)
         });
-        (token == name || token == "*") && !q_zero
-    })
+        if token == name {
+            exact = Some(!q_zero);
+        } else if token == "*" {
+            wildcard = Some(!q_zero);
+        }
+    }
+    if let Some(allowed) = exact {
+        return allowed;
+    }
+    // Never opt generic `*` clients into zstd; only return zstd when explicitly advertised.
+    name != "zstd" && wildcard == Some(true)
 }
 
 async fn compress_zstd(raw: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -1083,7 +1094,15 @@ mod tests {
     #[tokio::test]
     async fn zstd_and_gzip_responses_round_trip() {
         let raw = serde_json::json!({"type": "ack", "data": "你好世界".repeat(2000)}).to_string();
-        for (encoding, want_header) in [("gzip, deflate, br, zstd", "zstd"), ("gzip", "gzip"), ("gzip;q=0", "")] {
+        for (encoding, want_header) in [
+            ("gzip, deflate, br, zstd", "zstd"),
+            ("gzip", "gzip"),
+            ("gzip;q=0", ""),
+            ("zstd;q=0, *", "gzip"),
+            ("*", "gzip"),
+            ("gzip;q=0, zstd;q=0, *", ""),
+            ("gzip;q=0.5, zstd;q=0.0", "gzip"),
+        ] {
             let resp = json_bytes_response(raw.as_bytes().to_vec(), encoding).await;
             assert_eq!(resp.status(), StatusCode::OK);
             assert_eq!(

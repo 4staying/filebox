@@ -48,6 +48,7 @@ function pageRetryBackoffMs(error: unknown, attempt: number): number | null {
       case 'agent_busy':
         return attempt === 0 ? 5_000 : null;
       case 'request_timeout':
+      case 'request_stalled':
         return [5_000, 15_000, 30_000][attempt] ?? null;
       case 'session_unavailable':
       case 'queue_busy':
@@ -57,8 +58,6 @@ function pageRetryBackoffMs(error: unknown, attempt: number): number | null {
         return null;
     }
   }
-  const message = err instanceof Error ? err.message : String(error);
-  if (/Session request stalled/i.test(message)) return [5_000, 15_000, 30_000][attempt] ?? null;
   return null;
 }
 
@@ -217,7 +216,7 @@ export function createFileboxSessionTransport(agentId: string, registrationId?: 
       try { body = JSON.parse(json + decoder.decode()); } catch { body = null; }
     } catch (error) {
       if (signal?.aborted) throw abortError();
-      if (controller.signal.aborted) throw new Error('Session request stalled. Please retry.');
+      if (controller.signal.aborted) throw httpError('Session request stalled. Please retry.', 'request_stalled', 0);
       throw error;
     } finally {
       clearTimeout(timer);

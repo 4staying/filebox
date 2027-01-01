@@ -605,10 +605,15 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                             ts: None,
                             usage: None,
                         });
+                        // Only advance last_slot when allocating a new step so late
+                        // parts for an older stepUuid never hijack subsequent untagged events.
+                        last_slot = Some(new_slot);
                         new_slot
                     }
                 };
-                last_slot = Some(slot);
+                if step_uuid.is_none() || last_slot.is_none() {
+                    last_slot = Some(slot);
+                }
                 let cur = &mut steps[slot];
                 cur.last_idx = (*index).max(cur.last_idx);
                 if event["type"].as_str() == Some("content.part") {
@@ -638,7 +643,7 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                     } else if event.get("toolCall").is_some() {
                         (&event["toolCall"], "/event/toolCall")
                     } else {
-                        (event, "")
+                        (event, "/event")
                     };
                     let name = call["name"]
                         .as_str()
@@ -674,7 +679,7 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                 } else if event.get("toolResult").is_some() {
                     (&event["toolResult"], "/event/toolResult")
                 } else {
-                    (event, "")
+                    (event, "/event")
                 };
                 let call_id = result["toolCallId"]
                     .as_str()
@@ -685,7 +690,7 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                 if !call_id.is_empty()
                     && (context_tool_ids.contains(call_id)
                         || projection_tool_ids.contains(call_id)
-                        || !emitted_tool_ids.insert(call_id.to_string()))
+                        || emitted_tool_ids.contains(call_id))
                 {
                     continue;
                 }
@@ -699,6 +704,9 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                 let text = utils::extract_text(content_val);
                 if text.is_empty() {
                     continue;
+                }
+                if !call_id.is_empty() {
+                    emitted_tool_ids.insert(call_id.to_string());
                 }
                 let output_ptr = format!("{result_ptr}/{content_key}");
                 let is_error = result["isError"].as_bool() == Some(true)
@@ -726,7 +734,10 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                 if let Some(slot) = target {
                     let cur = &mut steps[slot];
                     if cur.message_id.is_none() {
-                        cur.message_id = event["messageId"].as_str().map(str::to_owned);
+                        cur.message_id = event["messageId"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
                     }
                     if cur.ts.is_none() {
                         cur.ts = record.get("time").and_then(utils::parse_timestamp_to_ms);
@@ -785,12 +796,27 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
         let text = text_blocks_only(&msg.blocks);
         if let Some(mid) = &msg.id {
             if let Some(&pos) = assistant_item_by_id.get(mid) {
-                let existing_ids: HashSet<String> =
+                let mut existing_ids: HashSet<String> =
                     block_tool_ids(&out_items[pos].2.blocks).into_iter().collect();
+                let mut added_block = false;
                 for block in msg.blocks {
                     if let SessionBlock::ToolCall { ref id, .. } = block {
-                        if !existing_ids.contains(id) {
+                        if existing_ids.insert(id.clone()) {
+                            assistant_tool_ids.insert(id.clone());
                             out_items[pos].2.blocks.push(block);
+                            added_block = true;
+                        }
+                    }
+                }
+                if added_block {
+                    out_items[pos].2.content =
+                        crate::session_manager::model::project_content(&out_items[pos].2.blocks);
+                }
+                let target_text = text_blocks_only(&out_items[pos].2.blocks);
+                if !target_text.is_empty() {
+                    if let Some(count) = assistant_text_counts.get_mut(&target_text) {
+                        if *count > 0 {
+                            *count -= 1;
                         }
                     }
                 }

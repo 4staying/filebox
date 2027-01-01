@@ -33,7 +33,7 @@ export const SearchField = forwardRef<HTMLInputElement, {
         style={{ ...fieldClass, paddingLeft: 28, paddingRight: value || busy ? 26 : 8 }}
       />
       {busy ? (
-        <Loader2 style={{ position: "absolute", right: 8, width: 13, height: 13, color: c.textSecondary }} />
+        <Loader2 style={{ position: "absolute", right: 8, width: 13, height: 13, color: c.textSecondary, flexShrink: 0, animation: "spin 0.9s linear infinite" }} />
       ) : value ? (
         <button
           type="button"
