@@ -37,12 +37,35 @@ impl Drop for Reservation {
     fn drop(&mut self) { self.0.pending.lock().unwrap().remove(&self.1); }
 }
 
-pub fn start(store: &TunnelStore, tcp: SocketAddr) -> io::Result<()> {
+fn listen_addr(value: Option<&str>, tcp: SocketAddr) -> io::Result<Option<SocketAddr>> {
+    let Some(value) = value.map(str::trim) else {
+        return Ok(None);
+    };
+    if value.is_empty()
+        || value.eq_ignore_ascii_case("off")
+        || value.eq_ignore_ascii_case("false")
+        || value == "0"
+    {
+        return Ok(None);
+    }
     // Never broaden a loopback/private HTTP bind implicitly.
-    let addr = match std::env::var("FILEBOX_QUIC_LISTEN_ADDR") {
-        Ok(value) if value.eq_ignore_ascii_case("off") => return Ok(()),
-        Ok(value) => value.parse::<SocketAddr>().map_err(io::Error::other)?,
-        Err(_) => SocketAddr::new(tcp.ip(), 443),
+    if value.eq_ignore_ascii_case("on")
+        || value.eq_ignore_ascii_case("true")
+        || value == "1"
+    {
+        return Ok(Some(SocketAddr::new(tcp.ip(), 443)));
+    }
+    value.parse::<SocketAddr>().map(Some).map_err(io::Error::other)
+}
+
+pub fn start(store: &TunnelStore, tcp: SocketAddr) -> io::Result<()> {
+    let value = match std::env::var("FILEBOX_QUIC_LISTEN_ADDR") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(io::Error::other(error)),
+    };
+    let Some(addr) = listen_addr(value.as_deref(), tcp)? else {
+        return Ok(());
     };
     let (config, cert) = forward_quic::identity()?;
     let endpoint = Endpoint::server(config, addr)?;
@@ -133,6 +156,22 @@ pub(super) fn repair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quic_is_disabled_unless_explicitly_enabled() {
+        let tcp: SocketAddr = "127.0.0.1:3000".parse().unwrap();
+        let default_udp: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        let custom_udp: SocketAddr = "0.0.0.0:8443".parse().unwrap();
+
+        for disabled in [None, Some(""), Some("  "), Some("off"), Some("OFF"), Some("false"), Some("0")] {
+            assert_eq!(listen_addr(disabled, tcp).unwrap(), None);
+        }
+        for enabled_default in [Some("on"), Some("ON"), Some("true"), Some("1"), Some(" on ")] {
+            assert_eq!(listen_addr(enabled_default, tcp).unwrap(), Some(default_udp));
+        }
+        assert_eq!(listen_addr(Some("0.0.0.0:8443"), tcp).unwrap(), Some(custom_udp));
+        assert!(listen_addr(Some("not-an-addr"), tcp).is_err());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn tickets_are_once_only_expire_and_follow_their_generation() {

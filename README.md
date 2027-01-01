@@ -412,21 +412,23 @@ add a port and label, and click **Open** to reach it at `/_fwd/<agent>/<port>/`.
 
 Upgrade the Hub and Agent together for forwarding protocol v3. The browser,
 Hub URL, credentials and configuration files stay the same. Agents authenticate
-over WSS first. For Web forwards they race outbound QUIC and WSS data paths.
-The first working path carries traffic while the others connect. Streaming
-lanes keep a second WSS available for UDP outages within the existing WSS
-lane budget. Ordinary HTTP lanes retain their own WSS fallback.
+over WSS first. By default Web forwards use WSS only. When QUIC is enabled on
+the Hub, Agents race outbound QUIC and WSS data paths; the first working path
+carries traffic while the others connect. Streaming lanes keep a second WSS
+available for UDP outages within the existing WSS lane budget. Ordinary HTTP
+lanes retain their own WSS fallback.
 
-In production the Hub tries UDP 443 on the same IP as its HTTP listener.
-The Agent needs outbound UDP to that port on the configured Hub hostname.
-An HTTP reverse proxy can continue to handle TCP 443. Native Filebox QUIC
-needs direct UDP reachability or UDP forwarding to the Hub. A loopback-only
-bind stays local. If UDP 443 is occupied by HTTP/3 or requires privileges,
-the optional Hub environment variable `FILEBOX_QUIC_LISTEN_ADDR` accepts a
-socket address or `off`. The advertised UDP port matches the bound port.
-QUIC is disabled in development mode. Failure to bind or reach UDP leaves
-WSS operational. Check Hub logs for `Forward QUIC listening` and either
-peer for `Forward QUIC path attached`.
+QUIC is disabled by default. To opt in on the Hub in production, set
+`FILEBOX_QUIC_LISTEN_ADDR` to `on` / `true` / `1` (binds UDP 443 on the same
+IP as the HTTP listener) or an explicit socket address (for example
+`0.0.0.0:443` or `127.0.0.1:8443`). Empty, unset, `off`, `false`, or `0` keep
+QUIC disabled. The Agent needs outbound UDP to that port on the configured Hub
+hostname. An HTTP reverse proxy can continue to handle TCP 443. Native Filebox
+QUIC needs direct UDP reachability or UDP forwarding to the Hub. A loopback-only
+bind stays local. The advertised UDP port matches the bound port. QUIC is
+disabled in development mode. Failure to bind or reach UDP leaves WSS
+operational. Check Hub logs for `Forward QUIC listening` and either peer for
+`Forward QUIC path attached`.
 
 The authenticated control session supplies a temporary certificate and
 one-use ticket. Each application connection has separate QUIC streams,
