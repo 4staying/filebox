@@ -23,6 +23,7 @@ use tokio::task::JoinHandle;
 const STABLE_CONNECTION_THRESHOLD: Duration = Duration::from_secs(30);
 const INITIAL_BACKOFF_SECS: u64 = 1;
 const MAX_BACKOFF_SECS: u64 = 60;
+const CONNECT_TIMEOUT_SECS: u64 = 15;
 const SERVER_ALIVE_INTERVAL_SECS: u64 = 15;
 const SERVER_ALIVE_COUNT_MAX: u64 = 3;
 const SSH_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -466,13 +467,31 @@ fn build_ssh_args(alias: &str, listen_addr: SocketAddr, has_remote_forward: bool
         "-o".to_string(),
         "ExitOnForwardFailure=yes".to_string(),
         "-o".to_string(),
+        format!("ConnectTimeout={CONNECT_TIMEOUT_SECS}"),
+        "-o".to_string(),
+        "ConnectionAttempts=1".to_string(),
+        "-o".to_string(),
         format!("ServerAliveInterval={SERVER_ALIVE_INTERVAL_SECS}"),
         "-o".to_string(),
         format!("ServerAliveCountMax={SERVER_ALIVE_COUNT_MAX}"),
+        // Rely on encrypted SSH keepalives (~45s detection) instead of
+        // spoofable/aggressive OS TCP keepalives that can drop healthy links.
+        "-o".to_string(),
+        "TCPKeepAlive=no".to_string(),
+        // Filebox already compresses chunks and mux frames with zstd/adaptive
+        // compression; disabling SSH compression avoids double-compression lag.
+        "-o".to_string(),
+        "Compression=no".to_string(),
+        "-o".to_string(),
+        "ForwardAgent=no".to_string(),
+        "-o".to_string(),
+        "PermitLocalCommand=no".to_string(),
         "-o".to_string(),
         "ControlMaster=no".to_string(),
         "-o".to_string(),
         "ControlPath=none".to_string(),
+        "-o".to_string(),
+        "ControlPersist=no".to_string(),
     ];
     if !has_remote_forward {
         args.push("-R".to_string());
@@ -491,6 +510,14 @@ fn next_backoff(uptime: Duration, current_backoff: u64) -> (u64, u64) {
             current_backoff,
             (current_backoff * 2).min(MAX_BACKOFF_SECS),
         )
+    }
+}
+
+fn retry_jitter_secs(base_secs: u64) -> u64 {
+    if base_secs > 1 {
+        rand::random::<u64>() % (base_secs / 2)
+    } else {
+        0
     }
 }
 
@@ -530,8 +557,17 @@ async fn supervise_host(
         {
             Ok(child) => child,
             Err(error) => {
-                tracing::warn!(host = %alias, %error, "Failed to spawn ssh tunnel");
-                if wait_for_retry(&mut shutdown_rx, backoff_secs).await {
+                let jitter = retry_jitter_secs(backoff_secs);
+                let delay = backoff_secs + jitter;
+                tracing::warn!(
+                    host = %alias,
+                    %error,
+                    retry_in_secs = delay,
+                    base_secs = backoff_secs,
+                    jitter_secs = jitter,
+                    "Failed to spawn ssh tunnel"
+                );
+                if wait_for_retry(&mut shutdown_rx, delay).await {
                     break;
                 }
                 backoff_secs = (backoff_secs * 2).min(MAX_BACKOFF_SECS);
@@ -587,7 +623,7 @@ async fn supervise_host(
                 }
                 Some(uptime)
             }
-            _ = shutdown_rx.changed() => {
+            _ = wait_for_shutdown(&mut shutdown_rx) => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 tracing::info!(host = %alias, "Stopped SSH tunnel");
@@ -602,30 +638,42 @@ async fn supervise_host(
         let Some(uptime) = exited_normally else {
             break;
         };
+        if *shutdown_rx.borrow() {
+            break;
+        }
 
         let (base, next) = next_backoff(uptime, backoff_secs);
+        let jitter = retry_jitter_secs(base);
+        let delay = base + jitter;
         backoff_secs = next;
         tracing::info!(
             host = %alias,
-            retry_in_secs = base,
+            retry_in_secs = delay,
+            base_secs = base,
+            jitter_secs = jitter,
+            uptime_secs = uptime.as_secs(),
+            stable = uptime >= STABLE_CONNECTION_THRESHOLD,
             "Reconnecting SSH tunnel"
         );
-        if wait_for_retry(&mut shutdown_rx, base).await {
+        if wait_for_retry(&mut shutdown_rx, delay).await {
             break;
         }
     }
 }
 
-async fn wait_for_retry(shutdown_rx: &mut watch::Receiver<bool>, base_secs: u64) -> bool {
-    let jitter = if base_secs > 1 {
-        rand::random::<u64>() % (base_secs / 2)
-    } else {
-        0
-    };
-    let sleep = tokio::time::sleep(Duration::from_secs(base_secs + jitter));
+async fn wait_for_shutdown(shutdown_rx: &mut watch::Receiver<bool>) {
+    let _ = shutdown_rx.wait_for(|&stopped| stopped).await;
+}
+
+async fn wait_for_retry(shutdown_rx: &mut watch::Receiver<bool>, delay_secs: u64) -> bool {
+    if *shutdown_rx.borrow() {
+        return true;
+    }
+    let sleep = tokio::time::sleep(Duration::from_secs(delay_secs));
     tokio::select! {
+        biased;
+        _ = wait_for_shutdown(shutdown_rx) => true,
         _ = sleep => false,
-        _ = shutdown_rx.changed() => *shutdown_rx.borrow(),
     }
 }
 
@@ -711,6 +759,28 @@ mod tests {
     fn build_ssh_args_adds_reverse_forward_only_when_not_in_ssh_config() {
         let addr: SocketAddr = "0.0.0.0:8983".parse().unwrap();
         let with_r = build_ssh_args("cluster-a", addr, false);
+        for expected in [
+            "-N",
+            "-T",
+            "BatchMode=yes",
+            "ExitOnForwardFailure=yes",
+            "ConnectTimeout=15",
+            "ConnectionAttempts=1",
+            "ServerAliveInterval=15",
+            "ServerAliveCountMax=3",
+            "TCPKeepAlive=no",
+            "Compression=no",
+            "ForwardAgent=no",
+            "PermitLocalCommand=no",
+            "ControlMaster=no",
+            "ControlPath=none",
+            "ControlPersist=no",
+        ] {
+            assert!(
+                with_r.iter().any(|a| a == expected),
+                "missing expected ssh arg '{expected}' in {with_r:?}"
+            );
+        }
         let r_idx = with_r.iter().position(|a| a == "-R").unwrap();
         assert_eq!(with_r[r_idx + 1], "127.0.0.1:8983:127.0.0.1:8983");
         assert_eq!(&with_r[with_r.len() - 2..], &["--", "cluster-a"]);
@@ -718,6 +788,21 @@ mod tests {
         let without_r = build_ssh_args("cluster-a", addr, true);
         assert!(!without_r.iter().any(|a| a == "-R"));
         assert_eq!(&without_r[without_r.len() - 2..], &["--", "cluster-a"]);
+    }
+
+    #[test]
+    fn retry_jitter_is_bounded() {
+        assert_eq!(retry_jitter_secs(1), 0);
+        for _ in 0..32 {
+            assert!(retry_jitter_secs(10) < 5);
+        }
+    }
+
+    #[tokio::test]
+    async fn wait_for_retry_exits_immediately_when_shutdown_already_set() {
+        let (tx, mut rx) = watch::channel(false);
+        tx.send(true).unwrap();
+        assert!(wait_for_retry(&mut rx, 60).await);
     }
 
     #[test]

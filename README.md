@@ -300,9 +300,14 @@ list only the host alias name(s) that already exist in the hub user's
   `RemoteForward`) stay in `~/.ssh/config`.
 - If the entry already configures `RemoteForward`, the hub reuses it;
   otherwise the hub passes `-R 127.0.0.1:<port>:<local_target>`.
-- The hub runs `ssh` in `BatchMode=yes` with keepalives,
-  `ExitOnForwardFailure=yes`, and automatic reconnect backoff, reusing the
-  existing WebSocket auth, streaming, and forwarding paths unchanged.
+- The hub runs `ssh` with `BatchMode=yes`, `ConnectTimeout=15`,
+  `ConnectionAttempts=1`, `ServerAliveInterval=15`,
+  `ServerAliveCountMax=3`, `TCPKeepAlive=no`, `Compression=no`,
+  `ForwardAgent=no`, `PermitLocalCommand=no`, `ControlMaster=no`,
+  `ControlPath=none`, `ControlPersist=no`, and `ExitOnForwardFailure=yes`,
+  with exponential backoff reconnect (1s–60s, reset after 30s stable
+  uptime). All existing WebSocket auth, streaming, and forwarding paths are
+  reused unchanged.
 - On the remote machine, point the agent at the forwarded loopback port (for
   example `ws://127.0.0.1:8983`) with `FILEBOX_ALLOW_INSECURE_HUB=1` (the
   network hop is already encrypted by SSH).
