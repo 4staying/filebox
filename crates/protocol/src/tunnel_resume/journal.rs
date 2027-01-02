@@ -289,19 +289,22 @@ impl Journal {
     }
 
     pub fn next_ws(&mut self, slot: usize, after: &mut u32, link: LinkTiming, wait: &mut Instant) -> Option<Vec<u8>> {
-        // A standby WSS must also cover a *silent* two-path outage, before
-        // either primary reaches its idle timeout. Never hold up the only WSS.
-        let mut hedge = if self.online[QUIC] {
-            match link {
-                LinkTiming::Normal => Duration::from_millis(150),
-                LinkTiming::Slow => Duration::from_secs(3),
-                LinkTiming::Extreme => Duration::from_secs(12),
-            }
-        } else { Duration::ZERO };
+        // A standby WSS must also cover a *silent* outage before the primary
+        // reaches its idle timeout, without duplicating active bulk traffic
+        // when QUIC is disabled. Never hold up the only live path.
+        let base_hedge = match link {
+            LinkTiming::Normal => Duration::from_millis(150),
+            LinkTiming::Slow => Duration::from_secs(3),
+            LinkTiming::Extreme => Duration::from_secs(12),
+        };
+        let hedge = if slot == 1 {
+            if self.online[0] { base_hedge * 2 } else { Duration::ZERO }
+        } else if self.online[QUIC] {
+            base_hedge
+        } else {
+            Duration::ZERO
+        };
         let next = after.wrapping_add(1);
-        if slot == 1 {
-            hedge = if self.online[0] { hedge * 2 } else { Duration::ZERO };
-        }
         // Keep the mux's latency preference during replay as well. After
         // eight interactive records give a waiting bulk stream the first turn.
         let first = self.burst[slot] < 8;
@@ -503,6 +506,37 @@ mod tests {
         assert!(!j.flows[&2].terminal);
         assert_eq!(j.flows[&2].window.outstanding.len(),1);
         assert_eq!(j.flows.values().map(|f| f.window.outstanding.len()).sum::<usize>(),3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn standby_wss_hedges_bulk_without_quic_and_takes_over_on_primary_drop() {
+        let mut j = Journal::default();
+        j.attach(0);
+        j.attach(1);
+        let q = Quality::new(LinkTiming::Normal);
+        let mut encoder = tunnel_mux::AdaptiveCompressor::new(false);
+        j.queue(&encoder.encode_data(1, &[7; 8192]).unwrap()).unwrap();
+        // Primary WS (slot 0) sends bulk immediately when QUIC is disabled.
+        let mut primary_after = 0;
+        let primary = j.next_ws(0, &mut primary_after, q.current(), &mut Instant::now()).unwrap();
+        assert_eq!(decode(&primary).unwrap().0, 1);
+        // Standby WS (slot 1) sends interactive frames immediately...
+        j.queue(&encoder.encode_data(2, b"evt").unwrap()).unwrap();
+        let mut standby_after = 0;
+        let interactive = j.next_ws(1, &mut standby_after, q.current(), &mut Instant::now()).unwrap();
+        assert_eq!(decode(&interactive).unwrap().0, 2);
+        // ...but does NOT duplicate active bulk traffic while slot 0 is healthy.
+        assert!(j.next_ws(1, &mut standby_after, q.current(), &mut Instant::now()).is_none());
+        // If slot 0 stalls past 2x base_hedge (300ms on Normal), slot 1 hedges bulk.
+        tokio::time::advance(Duration::from_millis(300)).await;
+        let hedged = j.next_ws(1, &mut standby_after, q.current(), &mut Instant::now()).unwrap();
+        assert_eq!(decode(&hedged).unwrap().0, 1);
+        // Once slot 0 drops, slot 1 sends new bulk immediately with zero wait.
+        j.queue(&encoder.encode_data(3, &[9; 8192]).unwrap()).unwrap();
+        assert!(j.next_ws(1, &mut standby_after, q.current(), &mut Instant::now()).is_none());
+        j.detach(0);
+        let takeover = j.next_ws(1, &mut standby_after, q.current(), &mut Instant::now()).unwrap();
+        assert_eq!(decode(&takeover).unwrap().0, 3);
     }
 
     #[tokio::test(start_paused = true)]

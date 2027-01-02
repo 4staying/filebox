@@ -467,4 +467,14 @@ mod tests {
         for _ in 0..8 { q.observe(Duration::from_millis(5)); }
         assert_eq!(q.current(), LinkTiming::Normal);
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn connect_fails_fast_when_quic_is_disabled() {
+        let started = Instant::now();
+        let primary: Dial<(), &'static str> = Box::pin(async { Err("ws_failed") });
+        let secondary: Dial<(), &'static str> = Box::pin(async { Err("ws_failed_2") });
+        let result = connect(primary, Some(secondary), None, Duration::from_secs(30)).await;
+        assert!(matches!(result, Err("ws_failed" | "ws_failed_2")));
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
 }

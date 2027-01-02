@@ -1196,8 +1196,9 @@ async fn establish_lane(
         (Some(token), Some(dial))
     } else { (None, None) };
     let lane = uuid::Uuid::new_v4();
+    let quic = epoch.and_then(|epoch| super::quic::repair(&state, &agent, generation, epoch, lane));
     let open = match epoch {
-        Some(epoch) => HubMessage::TunnelStart { epoch, lane, ticket, mirror },
+        Some(epoch) => HubMessage::TunnelStart { epoch, lane, ticket, mirror, quic: quic.is_some() },
         None => HubMessage::TunnelMuxOpen { ticket, compression: true, mirror: None },
     };
     if !inner.agents.send_to_agent(&agent, open) {
@@ -1206,7 +1207,6 @@ async fn establish_lane(
     drop(inner);
     let cancel = generation_cancel.child_token();
     let paths = resume::Paths::new(pool_ready);
-    let quic = epoch.and_then(|epoch| super::quic::repair(&state, &agent, generation, epoch, lane));
     let repair = epoch.map(|epoch| -> resume::Repair<WebSocket> {
         let cancel = cancel.clone();
         let paths = paths.clone();

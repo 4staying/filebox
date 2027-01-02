@@ -348,7 +348,7 @@ async fn dial_lane(url: String, agent: String, ticket: String, link: LinkTiming)
 pub struct Recovery {
     pub slots: [mpsc::Receiver<String>; 2],
     pub lease: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
-    pub offers: mpsc::Receiver<QuicOffer>,
+    pub offers: Option<mpsc::Receiver<QuicOffer>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -371,7 +371,7 @@ pub async fn run_lane(
     let (primary, secondary) = (dial(ticket), mirror.map(dial));
     let lease = recovery.as_ref().map(|r| r.lease.clone());
     let transport = if let Some(Recovery { slots, offers, .. }) = recovery {
-        let quic = quic_dialer(&url, offers, quality.clone());
+        let quic = offers.and_then(|offers| quic_dialer(&url, offers, quality.clone()));
         let slots = slots.map(|rx| Arc::new(tokio::sync::Mutex::new(rx)));
         let dial_quality = quality.clone();
         let repair: resume::Repair<_> = Arc::new(move |slot| {
