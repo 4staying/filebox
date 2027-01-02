@@ -298,7 +298,20 @@ impl Journal {
             LinkTiming::Extreme => Duration::from_secs(12),
         };
         let hedge = if slot == 1 {
-            if self.online[0] { base_hedge * 2 } else { Duration::ZERO }
+            if !self.online[0] {
+                Duration::ZERO
+            } else if self.online[QUIC] {
+                base_hedge * 2
+            } else {
+                // On pure-WSS Normal links (which cover up to ~1s RTT), give
+                // TCP retransmission and jitter room before duplicating bulk
+                // chunks on the standby socket. Interactive frames still bypass
+                // hedge completely (0ms wait on both sockets).
+                match link {
+                    LinkTiming::Normal => Duration::from_secs(1),
+                    LinkTiming::Slow | LinkTiming::Extreme => base_hedge * 2,
+                }
+            }
         } else if self.online[QUIC] {
             base_hedge
         } else {
@@ -527,8 +540,11 @@ mod tests {
         assert_eq!(decode(&interactive).unwrap().0, 2);
         // ...but does NOT duplicate active bulk traffic while slot 0 is healthy.
         assert!(j.next_ws(1, &mut standby_after, q.current(), &mut Instant::now()).is_none());
-        // If slot 0 stalls past 2x base_hedge (300ms on Normal), slot 1 hedges bulk.
-        tokio::time::advance(Duration::from_millis(300)).await;
+        // ...and does NOT duplicate bulk under ordinary jitter/RTO (< 1s on Normal).
+        tokio::time::advance(Duration::from_millis(400)).await;
+        assert!(j.next_ws(1, &mut standby_after, q.current(), &mut Instant::now()).is_none());
+        // If slot 0 stalls past 1s on pure-WSS Normal, slot 1 hedges bulk.
+        tokio::time::advance(Duration::from_millis(600)).await;
         let hedged = j.next_ws(1, &mut standby_after, q.current(), &mut Instant::now()).unwrap();
         assert_eq!(decode(&hedged).unwrap().0, 1);
         // Once slot 0 drops, slot 1 sends new bulk immediately with zero wait.
