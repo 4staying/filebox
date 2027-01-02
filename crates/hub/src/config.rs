@@ -23,12 +23,15 @@ pub enum SshHostEntry {
     /// Host alias from ~/.ssh/config whose `RemoteForward` entry defines the
     /// remote-to-local tunnel mapping.
     Name(String),
-    /// Host alias with an explicit remote loopback port override, completely
-    /// decoupled from the Hub's local `listen_addr`.
-    WithPort {
+    /// Host alias with an explicit remote loopback TCP port OR private Unix
+    /// socket path (mutually exclusive), completely decoupled from the Hub's
+    /// local `listen_addr`.
+    WithTarget {
         host: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         remote_port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote_socket: Option<String>,
     },
 }
 
@@ -36,21 +39,29 @@ impl SshHostEntry {
     pub fn host(&self) -> &str {
         match self {
             Self::Name(name) => name,
-            Self::WithPort { host, .. } => host,
+            Self::WithTarget { host, .. } => host,
         }
     }
 
     pub fn remote_port(&self) -> Option<u16> {
         match self {
             Self::Name(_) => None,
-            Self::WithPort { remote_port, .. } => *remote_port,
+            Self::WithTarget { remote_port, .. } => *remote_port,
+        }
+    }
+
+    pub fn remote_socket(&self) -> Option<&str> {
+        match self {
+            Self::Name(_) => None,
+            Self::WithTarget { remote_socket, .. } => remote_socket.as_deref(),
         }
     }
 
     pub fn display_label(&self) -> String {
-        match self.remote_port() {
-            Some(port) => format!("{}:{}", self.host().trim(), port),
-            None => self.host().trim().to_string(),
+        match (self.remote_port(), self.remote_socket()) {
+            (Some(port), None) => format!("{}:{port}", self.host().trim()),
+            (None, Some(sock)) => format!("{}:{}", self.host().trim(), sock.trim()),
+            _ => self.host().trim().to_string(),
         }
     }
 }
@@ -221,44 +232,61 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
             Ok(validated) => {
                 let mut entries = Vec::with_capacity(validated.len());
                 for alias in validated {
-                    let remote_port = loop {
-                        let port_str = prompt_line(
+                    let entry = loop {
+                        let target_str = prompt_line(
                             &format!(
-                                "Remote tunnel port for '{alias}' (1-65535; blank to use RemoteForward in ~/.ssh/config)"
+                                "Remote tunnel for '{alias}' (/abs/path.sock, port 1-65535, or blank for RemoteForward in ~/.ssh/config)"
                             ),
                             Some(""),
                         )?;
-                        let trimmed = port_str.trim();
+                        let trimmed = target_str.trim();
                         if trimmed.is_empty() {
                             match crate::ssh_tunnel::host_has_remote_forward_sync(&alias) {
-                                Ok(true) => break None,
+                                Ok(true) => break SshHostEntry::Name(alias.clone()),
                                 Ok(false) => {
                                     eprintln!(
-                                        "No RemoteForward found for '{alias}' in ~/.ssh/config. Enter a remote port (1-65535), or add RemoteForward there later."
+                                        "No RemoteForward found for '{alias}' in ~/.ssh/config. Enter a socket path or remote port, or add RemoteForward there later."
                                     );
                                     if prompt_yes_no("Keep blank and configure RemoteForward later", false)? {
-                                        break None;
+                                        break SshHostEntry::Name(alias.clone());
                                     }
                                     continue;
                                 }
                                 Err(error) => {
                                     eprintln!("WARNING: could not verify RemoteForward for '{alias}': {error}");
-                                    break None;
+                                    break SshHostEntry::Name(alias.clone());
+                                }
+                            }
+                        }
+                        if trimmed.starts_with('/') {
+                            match crate::ssh_tunnel::validate_remote_socket_path(trimmed) {
+                                Ok(socket) => {
+                                    break SshHostEntry::WithTarget {
+                                        host: alias.clone(),
+                                        remote_port: None,
+                                        remote_socket: Some(socket),
+                                    };
+                                }
+                                Err(error) => {
+                                    eprintln!("{error}");
+                                    continue;
                                 }
                             }
                         }
                         match trimmed.parse::<u16>().ok().filter(|&p| p > 0) {
-                            Some(port) => break Some(port),
-                            None => eprintln!("Enter a port between 1 and 65535, or leave blank."),
+                            Some(port) => {
+                                break SshHostEntry::WithTarget {
+                                    host: alias.clone(),
+                                    remote_port: Some(port),
+                                    remote_socket: None,
+                                };
+                            }
+                            None => eprintln!(
+                                "Enter an absolute Unix socket path (/.../hub.sock), a port between 1 and 65535, or leave blank."
+                            ),
                         }
                     };
-                    entries.push(match remote_port {
-                        Some(port) => SshHostEntry::WithPort {
-                            host: alias,
-                            remote_port: Some(port),
-                        },
-                        None => SshHostEntry::Name(alias),
-                    });
+                    entries.push(entry);
                 }
                 break entries;
             }
@@ -452,7 +480,8 @@ mod tests {
             "ssh_hosts": [
                 "cluster-a",
                 {"host": "cluster-b", "remote_port": 28983},
-                {"host": "cluster-c"}
+                {"host": "cluster-c", "remote_socket": "/home/me/.local/share/filebox/hub.sock"},
+                {"host": "cluster-d"}
             ]
         }"#;
         let config: HubConfig = serde_json::from_str(json).unwrap();
@@ -460,13 +489,20 @@ mod tests {
             config.ssh_hosts,
             vec![
                 SshHostEntry::Name("cluster-a".into()),
-                SshHostEntry::WithPort {
+                SshHostEntry::WithTarget {
                     host: "cluster-b".into(),
                     remote_port: Some(28983),
+                    remote_socket: None,
                 },
-                SshHostEntry::WithPort {
+                SshHostEntry::WithTarget {
                     host: "cluster-c".into(),
                     remote_port: None,
+                    remote_socket: Some("/home/me/.local/share/filebox/hub.sock".into()),
+                },
+                SshHostEntry::WithTarget {
+                    host: "cluster-d".into(),
+                    remote_port: None,
+                    remote_socket: None,
                 },
             ]
         );

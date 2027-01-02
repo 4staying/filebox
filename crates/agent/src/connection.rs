@@ -7,7 +7,6 @@ use filebox_protocol::link::LinkTiming;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use tokio::sync::{mpsc, Notify, Semaphore};
 use tokio::task::JoinSet;
-use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::Message;
 
 use filebox_protocol::message::{AgentMessage, HubMessage};
@@ -271,6 +270,9 @@ fn queue_frame(tx: &mpsc::Sender<Message>, message: Message) -> bool {
 /// ending in /ws/agent.
 fn build_ws_url(hub_url: &str) -> String {
     let trimmed = hub_url.trim_end_matches('/');
+    if let Some(socket) = trimmed.strip_prefix("unix://") {
+        return format!("unix://{}/ws/agent", socket.trim_end_matches('/'));
+    }
     let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
         ("wss://", rest)
     } else if let Some(rest) = trimmed.strip_prefix("http://") {

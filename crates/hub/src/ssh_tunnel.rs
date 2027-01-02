@@ -54,10 +54,20 @@ impl Drop for AbortOnDrop {
     }
 }
 
+const MAX_UNIX_SOCKET_PATH_BYTES: usize = 103;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RemoteForwardTarget {
+    Port(u16),
+    Socket(String),
+    FromSshConfig,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ResolvedSshHost {
     alias: String,
     remote_port: Option<u16>,
+    remote_socket: Option<String>,
 }
 
 impl SshSupervisor {
@@ -128,9 +138,58 @@ pub fn validate_ssh_host_names(hosts: &[String]) -> Result<Vec<String>, String> 
     validate_ssh_hosts_in(hosts, &config_path, &ssh_dir, Some(&home))
 }
 
+/// Validate an explicit remote Unix domain socket path for `ssh -R`.
+/// OpenSSH does not expand `~` or `$HOME` in `-R` paths and splits on `:`,
+/// and POSIX `sun_path` caps length at 104 bytes on macOS / 108 on Linux.
+pub fn validate_remote_socket_path(raw: &str) -> Result<String, String> {
+    let path = raw.trim();
+    if path.is_empty() {
+        return Err("remote_socket cannot be empty".to_string());
+    }
+    if !path.starts_with('/') {
+        return Err(format!(
+            "Invalid remote_socket '{path}': must be an absolute path (OpenSSH -R does not expand '~')"
+        ));
+    }
+    if path.ends_with('/') {
+        return Err(format!(
+            "Invalid remote_socket '{path}': must point to a socket file, not a directory"
+        ));
+    }
+    if path.len() > MAX_UNIX_SOCKET_PATH_BYTES {
+        return Err(format!(
+            "Invalid remote_socket '{path}': length {} exceeds {MAX_UNIX_SOCKET_PATH_BYTES}-byte Unix socket path limit",
+            path.len()
+        ));
+    }
+    if path.chars().any(|c| c.is_control() || c == ':') {
+        return Err(format!(
+            "Invalid remote_socket '{path}': cannot contain control characters or ':'"
+        ));
+    }
+    let parsed = Path::new(path);
+    if parsed.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!(
+            "Invalid remote_socket '{path}': cannot contain '..'"
+        ));
+    }
+    let Some(parent) = parsed.parent() else {
+        return Err(format!(
+            "Invalid remote_socket '{path}': missing parent directory"
+        ));
+    };
+    if parent.as_os_str().is_empty() {
+        return Err(format!(
+            "Invalid remote_socket '{path}': missing parent directory"
+        ));
+    }
+    Ok(path.to_string())
+}
+
 /// Pure in-memory startup filter: validates alias syntax, rejects `remote_port: 0`,
-/// and deduplicates hosts without touching disk. Actual `~/.ssh/config` lookup
-/// runs inside each host's async task with a timeout.
+/// rejects invalid `remote_socket`, enforces mutual exclusion between
+/// `remote_port` and `remote_socket`, and deduplicates hosts without touching
+/// disk. Actual `~/.ssh/config` lookup runs inside each host's async task.
 fn filter_valid_ssh_host_entries(hosts: &[SshHostEntry]) -> Vec<ResolvedSshHost> {
     let mut seen = HashSet::new();
     let mut accepted = Vec::new();
@@ -145,6 +204,14 @@ fn filter_valid_ssh_host_entries(hosts: &[SshHostEntry]) -> Vec<ResolvedSshHost>
             continue;
         }
         let remote_port = entry.remote_port();
+        let raw_socket = entry.remote_socket();
+        if remote_port.is_some() && raw_socket.is_some() {
+            tracing::warn!(
+                host = %alias,
+                "ssh_hosts entry sets both remote_port and remote_socket (mutually exclusive); skipping this SSH host while others and direct connections remain active"
+            );
+            continue;
+        }
         if remote_port == Some(0) {
             tracing::warn!(
                 host = %alias,
@@ -152,6 +219,19 @@ fn filter_valid_ssh_host_entries(hosts: &[SshHostEntry]) -> Vec<ResolvedSshHost>
             );
             continue;
         }
+        let remote_socket = match raw_socket {
+            Some(raw) => match validate_remote_socket_path(raw) {
+                Ok(validated) => Some(validated),
+                Err(error) => {
+                    tracing::warn!(
+                        host = %alias,
+                        "{error}; skipping this SSH host while others and direct connections remain active"
+                    );
+                    continue;
+                }
+            },
+            None => None,
+        };
         if !seen.insert(alias.to_ascii_lowercase()) {
             tracing::warn!(host = %alias, "Ignoring duplicate entry in ssh_hosts");
             continue;
@@ -159,6 +239,7 @@ fn filter_valid_ssh_host_entries(hosts: &[SshHostEntry]) -> Vec<ResolvedSshHost>
         accepted.push(ResolvedSshHost {
             alias: alias.to_string(),
             remote_port,
+            remote_socket,
         });
     }
     accepted
@@ -546,42 +627,61 @@ fn local_forward_target(listen_addr: SocketAddr) -> String {
     }
 }
 
-fn remote_forward_spec(remote_port: u16, listen_addr: SocketAddr) -> String {
-    format!(
-        "127.0.0.1:{remote_port}:{}",
-        local_forward_target(listen_addr)
-    )
+fn remote_forward_spec(target: &RemoteForwardTarget, listen_addr: SocketAddr) -> String {
+    let local = local_forward_target(listen_addr);
+    match target {
+        RemoteForwardTarget::Port(port) => format!("127.0.0.1:{port}:{local}"),
+        RemoteForwardTarget::Socket(socket) => format!("{socket}:{local}"),
+        RemoteForwardTarget::FromSshConfig => String::new(),
+    }
 }
 
 /// Resolve whether to pass `-R` on the CLI or reuse `RemoteForward` from
 /// `~/.ssh/config`. There is intentionally no hidden default port and no
-/// coupling to the Hub's local `listen_addr`:
-/// - Explicit `remote_port` in `hub.json` passes `-R` for that port.
-/// - Otherwise, reuse `RemoteForward` from `~/.ssh/config` if configured.
-/// - Otherwise, return `Err` so this single host logs a clear warning and
-///   waits until the user configures a port explicitly.
-fn effective_remote_forward_port(
+/// coupling to the Hub's local `listen_addr`.
+fn effective_remote_forward_target(
     configured_remote_port: Option<u16>,
+    configured_remote_socket: Option<&str>,
     ssh_config_has_remote_forward: bool,
-) -> Result<Option<u16>, &'static str> {
+) -> Result<RemoteForwardTarget, &'static str> {
+    if let Some(socket) = configured_remote_socket {
+        return Ok(RemoteForwardTarget::Socket(socket.to_string()));
+    }
     if let Some(port) = configured_remote_port {
-        return Ok(Some(port));
+        return Ok(RemoteForwardTarget::Port(port));
     }
     if ssh_config_has_remote_forward {
-        Ok(None)
+        Ok(RemoteForwardTarget::FromSshConfig)
     } else {
-        Err("no remote_port in hub.json and no RemoteForward in ~/.ssh/config")
+        Err("no remote_socket/remote_port in hub.json and no RemoteForward in ~/.ssh/config")
     }
 }
 
-fn build_ssh_args(alias: &str, listen_addr: SocketAddr, remote_port: Option<u16>) -> Vec<String> {
-    let mut args = vec![
-        "-N".to_string(),
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Build a safe one-shot POSIX shell command that ensures the socket's parent
+/// directory exists (with mode 0700 via `umask 077`) and unlinks `<socket_path>`
+/// ONLY if it is a real socket file (never a symlink, regular file, or dir).
+fn build_stale_socket_cleanup_cmd(socket_path: &str) -> Option<String> {
+    let parent = Path::new(socket_path).parent()?;
+    let parent_str = parent.to_str()?;
+    if parent_str.is_empty() {
+        return None;
+    }
+    let qp = shell_single_quote(parent_str);
+    let qs = shell_single_quote(socket_path);
+    Some(format!(
+        "umask 077 && mkdir -p -- {qp} && {{ {{ test ! -e {qs} && test ! -L {qs}; }} || {{ test ! -L {qs} && test -S {qs} && rm -f -- {qs}; }}; }}"
+    ))
+}
+
+fn build_ssh_base_options() -> Vec<String> {
+    vec![
         "-T".to_string(),
         "-o".to_string(),
         "BatchMode=yes".to_string(),
-        "-o".to_string(),
-        "ExitOnForwardFailure=yes".to_string(),
         "-o".to_string(),
         format!("ConnectTimeout={CONNECT_TIMEOUT_SECS}"),
         "-o".to_string(),
@@ -608,14 +708,77 @@ fn build_ssh_args(alias: &str, listen_addr: SocketAddr, remote_port: Option<u16>
         "ControlPath=none".to_string(),
         "-o".to_string(),
         "ControlPersist=no".to_string(),
-    ];
-    if let Some(port) = remote_port {
+    ]
+}
+
+fn build_ssh_args(alias: &str, listen_addr: SocketAddr, target: &RemoteForwardTarget) -> Vec<String> {
+    let mut args = Vec::with_capacity(28);
+    args.push("-N".to_string());
+    args.extend(build_ssh_base_options());
+    args.push("-o".to_string());
+    args.push("ExitOnForwardFailure=yes".to_string());
+    if !matches!(target, RemoteForwardTarget::FromSshConfig) {
         args.push("-R".to_string());
-        args.push(remote_forward_spec(port, listen_addr));
+        args.push(remote_forward_spec(target, listen_addr));
     }
     args.push("--".to_string());
     args.push(alias.to_string());
     args
+}
+
+fn build_ssh_cleanup_args(alias: &str, cleanup_cmd: &str) -> Vec<String> {
+    let mut args = build_ssh_base_options();
+    args.push("--".to_string());
+    args.push(alias.to_string());
+    args.push(cleanup_cmd.to_string());
+    args
+}
+
+async fn cleanup_stale_remote_socket(alias: &str, socket_path: &str) {
+    let Some(cmd) = build_stale_socket_cleanup_cmd(socket_path) else {
+        tracing::warn!(host = %alias, socket = %socket_path, "Cannot build stale socket cleanup command");
+        return;
+    };
+    let args = build_ssh_cleanup_args(alias, &cmd);
+    let result = tokio::time::timeout(
+        SSH_PROBE_TIMEOUT,
+        Command::new("ssh")
+            .args(&args)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+    match result {
+        Ok(Ok(output)) if output.status.success() => {
+            tracing::info!(
+                host = %alias,
+                socket = %socket_path,
+                "Prepared remote directory and cleared stale SSH Unix socket"
+            );
+        }
+        Ok(Ok(output)) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            tracing::warn!(
+                host = %alias,
+                socket = %socket_path,
+                status = %output.status,
+                stderr = %stderr.trim(),
+                "Remote Unix socket cleanup failed (refusing to delete non-socket or symlink)"
+            );
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(host = %alias, socket = %socket_path, %error, "Failed to spawn SSH socket cleanup");
+        }
+        Err(_) => {
+            tracing::warn!(host = %alias, socket = %socket_path, "Timed out cleaning up stale remote SSH Unix socket");
+        }
+    }
+}
+
+fn is_forward_bind_failure(stderr_line: &str) -> bool {
+    let lower = stderr_line.to_ascii_lowercase();
+    lower.contains("remote port forwarding failed")
 }
 
 fn next_backoff(uptime: Duration, current_backoff: u64) -> (u64, u64) {
@@ -687,8 +850,9 @@ async fn supervise_host(
 ) {
     let alias = entry.alias;
     let configured_remote_port = entry.remote_port;
+    let configured_remote_socket = entry.remote_socket;
     let mut backoff_secs = INITIAL_BACKOFF_SECS;
-    let mut logged_mode: Option<Option<u16>> = None;
+    let mut logged_mode: Option<RemoteForwardTarget> = None;
 
     loop {
         if *shutdown_rx.borrow() {
@@ -764,8 +928,9 @@ async fn supervise_host(
                 continue;
             }
         };
-        let remote_port = match effective_remote_forward_port(
+        let target = match effective_remote_forward_target(
             configured_remote_port,
+            configured_remote_socket.as_deref(),
             has_remote_forward,
         ) {
             Ok(value) => value,
@@ -775,7 +940,7 @@ async fn supervise_host(
                     host = %alias,
                     retry_in_secs = delay,
                     base_secs = backoff_secs,
-                    "{reason}; skipping attempt until a remote port is configured"
+                    "{reason}; skipping attempt until a remote socket or port is configured"
                 );
                 if wait_for_retry(&mut shutdown_rx, delay).await {
                     break;
@@ -784,33 +949,34 @@ async fn supervise_host(
                 continue;
             }
         };
-        if configured_remote_port.is_some() && has_remote_forward {
+        if (configured_remote_port.is_some() || configured_remote_socket.is_some())
+            && has_remote_forward
+        {
             tracing::warn!(
                 host = %alias,
-                remote_port = configured_remote_port,
-                "~/.ssh/config also defines RemoteForward; adding explicit hub.json remote_port alongside it"
+                "~/.ssh/config also defines RemoteForward; adding explicit hub.json forward alongside it"
             );
         }
-        if logged_mode != Some(remote_port) {
-            match remote_port {
-                Some(port) => {
+        if logged_mode.as_ref() != Some(&target) {
+            match &target {
+                RemoteForwardTarget::Port(_) | RemoteForwardTarget::Socket(_) => {
                     tracing::info!(
                         host = %alias,
-                        forward = %remote_forward_spec(port, listen_addr),
+                        forward = %remote_forward_spec(&target, listen_addr),
                         "Starting SSH reverse tunnel"
                     );
                 }
-                None => {
+                RemoteForwardTarget::FromSshConfig => {
                     tracing::info!(
                         host = %alias,
                         "Starting SSH tunnel using RemoteForward from ~/.ssh/config"
                     );
                 }
             }
-            logged_mode = Some(remote_port);
+            logged_mode = Some(target.clone());
         }
 
-        let args = build_ssh_args(&alias, listen_addr, remote_port);
+        let args = build_ssh_args(&alias, listen_addr, &target);
         let started = Instant::now();
         let mut child = match Command::new("ssh")
             .args(&args)
@@ -838,8 +1004,10 @@ async fn supervise_host(
             }
         };
 
+        let forward_bind_failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stderr_task = child.stderr.take().map(|stderr| {
             let log_alias = alias.clone();
+            let flag = forward_bind_failed.clone();
             AbortOnDrop(tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr);
                 let mut buf = Vec::with_capacity(512);
@@ -850,6 +1018,9 @@ async fn supervise_host(
                             let line = String::from_utf8_lossy(&buf);
                             let trimmed = line.trim_end_matches(['\r', '\n']);
                             if !trimmed.is_empty() {
+                                if is_forward_bind_failure(trimmed) {
+                                    flag.store(true, std::sync::atomic::Ordering::Release);
+                                }
                                 tracing::warn!(
                                     host = %log_alias,
                                     "ssh: {}",
@@ -905,6 +1076,18 @@ async fn supervise_host(
         };
         if *shutdown_rx.borrow() {
             break;
+        }
+
+        // Only clean up a stale Unix socket (and ensure its parent dir exists
+        // with mode 0700) after an actual forwarding bind failure so we never
+        // interfere with another live Hub instance.
+        if forward_bind_failed.load(std::sync::atomic::Ordering::Acquire) {
+            if let RemoteForwardTarget::Socket(socket_path) = &target {
+                cleanup_stale_remote_socket(&alias, socket_path).await;
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
         }
 
         let (base, next) = next_backoff(uptime, backoff_secs);
@@ -1011,22 +1194,40 @@ mod tests {
     }
 
     #[test]
-    fn filter_valid_ssh_host_entries_skips_invalid_zero_port_and_duplicates() {
+    fn filter_valid_ssh_host_entries_skips_invalid_zero_port_conflicts_and_duplicates() {
         let filtered = filter_valid_ssh_host_entries(&[
             SshHostEntry::Name("".into()),
             SshHostEntry::Name("-bad-flag".into()),
-            SshHostEntry::WithPort {
+            SshHostEntry::WithTarget {
                 host: "good-a".into(),
                 remote_port: Some(0),
+                remote_socket: None,
+            },
+            SshHostEntry::WithTarget {
+                host: "both-set".into(),
+                remote_port: Some(28983),
+                remote_socket: Some("/home/me/.local/share/filebox/hub.sock".into()),
+            },
+            SshHostEntry::WithTarget {
+                host: "bad-sock".into(),
+                remote_port: None,
+                remote_socket: Some("~/.local/share/filebox/hub.sock".into()),
             },
             SshHostEntry::Name("good-a".into()),
-            SshHostEntry::WithPort {
+            SshHostEntry::WithTarget {
                 host: "Good-A".into(),
                 remote_port: Some(28983),
+                remote_socket: None,
             },
-            SshHostEntry::WithPort {
+            SshHostEntry::WithTarget {
                 host: "good-b".into(),
                 remote_port: Some(28983),
+                remote_socket: None,
+            },
+            SshHostEntry::WithTarget {
+                host: "good-sock".into(),
+                remote_port: None,
+                remote_socket: Some("/home/me/.local/share/filebox/hub.sock".into()),
             },
         ]);
         assert_eq!(
@@ -1035,13 +1236,110 @@ mod tests {
                 ResolvedSshHost {
                     alias: "good-a".into(),
                     remote_port: None,
+                    remote_socket: None,
                 },
                 ResolvedSshHost {
                     alias: "good-b".into(),
                     remote_port: Some(28983),
+                    remote_socket: None,
+                },
+                ResolvedSshHost {
+                    alias: "good-sock".into(),
+                    remote_port: None,
+                    remote_socket: Some("/home/me/.local/share/filebox/hub.sock".into()),
                 },
             ]
         );
+    }
+
+    #[test]
+    fn validate_remote_socket_path_enforces_safety_and_length() {
+        assert_eq!(
+            validate_remote_socket_path(" /home/me/.local/share/filebox/hub.sock ").unwrap(),
+            "/home/me/.local/share/filebox/hub.sock"
+        );
+        for bad in [
+            "",
+            "relative/hub.sock",
+            "~/.local/share/filebox/hub.sock",
+            "/home/me/dir/",
+            "/home/me/../other/hub.sock",
+            "/home/me/bad:name.sock",
+            "/home/me/bad\nname.sock",
+        ] {
+            assert!(
+                validate_remote_socket_path(bad).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+        let too_long = format!("/{}", "a".repeat(MAX_UNIX_SOCKET_PATH_BYTES));
+        assert!(validate_remote_socket_path(&too_long).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_socket_cleanup_creates_private_dir_and_only_removes_real_sockets() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("private").join("filebox");
+        let sock = nested.join("hub.sock");
+        let cmd = build_stale_socket_cleanup_cmd(sock.to_str().unwrap()).unwrap();
+
+        // Missing parent dir gets created with mode 0700.
+        let status = std::process::Command::new("sh")
+            .args(["-c", &cmd])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let mode = std::fs::metadata(&nested).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+
+        // Real stale socket gets removed.
+        {
+            let listener = UnixListener::bind(&sock).unwrap();
+            drop(listener);
+        }
+        assert!(sock.exists());
+        let status = std::process::Command::new("sh")
+            .args(["-c", &cmd])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(!sock.exists());
+
+        // Regular file is NOT touched and returns failure.
+        std::fs::write(&sock, b"keep-me").unwrap();
+        let status = std::process::Command::new("sh")
+            .args(["-c", &cmd])
+            .status()
+            .unwrap();
+        assert!(!status.success());
+        assert_eq!(std::fs::read(&sock).unwrap(), b"keep-me");
+        std::fs::remove_file(&sock).unwrap();
+
+        // Symlink to a real socket is NOT touched and returns failure.
+        let real_other = dir.path().join("other.sock");
+        let _listener = UnixListener::bind(&real_other).unwrap();
+        std::os::unix::fs::symlink(&real_other, &sock).unwrap();
+        let status = std::process::Command::new("sh")
+            .args(["-c", &cmd])
+            .status()
+            .unwrap();
+        assert!(!status.success());
+        assert!(std::fs::symlink_metadata(&sock).unwrap().file_type().is_symlink());
+        assert!(real_other.exists());
+        std::fs::remove_file(&sock).unwrap();
+
+        // Dangling symlink is NOT touched and returns failure.
+        std::os::unix::fs::symlink(dir.path().join("missing"), &sock).unwrap();
+        let status = std::process::Command::new("sh")
+            .args(["-c", &cmd])
+            .status()
+            .unwrap();
+        assert!(!status.success());
+        assert!(std::fs::symlink_metadata(&sock).unwrap().file_type().is_symlink());
     }
 
     #[test]
@@ -1096,17 +1394,27 @@ mod tests {
     }
 
     #[test]
-    fn effective_remote_forward_port_requires_explicit_port_or_remote_forward() {
-        assert!(effective_remote_forward_port(None, false).is_err());
-        assert_eq!(effective_remote_forward_port(None, true), Ok(None));
-        assert_eq!(effective_remote_forward_port(Some(28983), false), Ok(Some(28983)));
-        assert_eq!(effective_remote_forward_port(Some(28983), true), Ok(Some(28983)));
+    fn effective_remote_forward_target_requires_explicit_socket_port_or_remote_forward() {
+        assert!(effective_remote_forward_target(None, None, false).is_err());
+        assert_eq!(
+            effective_remote_forward_target(None, None, true),
+            Ok(RemoteForwardTarget::FromSshConfig)
+        );
+        assert_eq!(
+            effective_remote_forward_target(Some(28983), None, false),
+            Ok(RemoteForwardTarget::Port(28983))
+        );
+        assert_eq!(
+            effective_remote_forward_target(None, Some("/home/me/hub.sock"), false),
+            Ok(RemoteForwardTarget::Socket("/home/me/hub.sock".into()))
+        );
     }
 
     #[test]
-    fn build_ssh_args_adds_reverse_forward_only_when_not_in_ssh_config() {
+    fn build_ssh_args_handles_port_socket_and_ssh_config_forward() {
         let addr: SocketAddr = "0.0.0.0:3000".parse().unwrap();
-        let with_custom_r = build_ssh_args("cluster-a", addr, Some(28983));
+        let with_custom_r =
+            build_ssh_args("cluster-a", addr, &RemoteForwardTarget::Port(28983));
         for expected in [
             "-N",
             "-T",
@@ -1133,9 +1441,21 @@ mod tests {
         assert_eq!(with_custom_r[r_idx + 1], "127.0.0.1:28983:127.0.0.1:3000");
         assert_eq!(&with_custom_r[with_custom_r.len() - 2..], &["--", "cluster-a"]);
 
-        let without_r = build_ssh_args("cluster-a", addr, None);
+        let with_sock = build_ssh_args(
+            "cluster-a",
+            addr,
+            &RemoteForwardTarget::Socket("/home/me/hub.sock".into()),
+        );
+        let r_idx = with_sock.iter().position(|a| a == "-R").unwrap();
+        assert_eq!(with_sock[r_idx + 1], "/home/me/hub.sock:127.0.0.1:3000");
+
+        let without_r = build_ssh_args("cluster-a", addr, &RemoteForwardTarget::FromSshConfig);
         assert!(!without_r.iter().any(|a| a == "-R"));
         assert_eq!(&without_r[without_r.len() - 2..], &["--", "cluster-a"]);
+        assert!(is_forward_bind_failure(
+            "Error: remote port forwarding failed for listen path /home/me/hub.sock"
+        ));
+        assert!(!is_forward_bind_failure("Permission denied (publickey)."));
     }
 
     #[test]

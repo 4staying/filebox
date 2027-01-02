@@ -1,6 +1,6 @@
 use super::*;
 
-type AgentSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type AgentSocket = crate::ws_connect::HubWebSocket;
 type AgentReader = futures_util::stream::SplitStream<AgentSocket>;
 type AgentSink = futures_util::stream::SplitSink<AgentSocket, Message>;
 
@@ -22,7 +22,7 @@ pub(super) async fn connect_and_register(
     let started = Instant::now();
     let ws_stream = match tokio::time::timeout(
         connect_timeout,
-        connect_async_with_config(ws_url, Some(ws_config), true),
+        crate::ws_connect::connect_hub_ws(ws_url, &[], Some(ws_config)),
     ).await {
         Ok(Ok((s, _))) => {
             tracing::info!("Connected to Hub");
