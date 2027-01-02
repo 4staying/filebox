@@ -1,7 +1,7 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); session list and settings queries.
 // Filebox custom compatibility module (browser + theme tokens, no Tauri/Radix/Tailwind/cc-switch settings).
 // <FILEBOX_SPECIFIC_CODE>
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "../queryRuntime";
 import { useSessionsApi } from "../api/sessions";
 import { useSessionTransport } from "../api/transport";
@@ -49,13 +49,17 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) 
   signal?.addEventListener("abort", done, { once: true });
 });
 
-export function useSessionsQuery(options?: { deferRef?: { readonly current: boolean } }) {
+export function useSessionsQuery(options?: { defer?: boolean; deferRef?: { readonly current: boolean } }) {
   const sessionsApi = useSessionsApi();
   const transport = useSessionTransport();
   const queryClient = useQueryClient();
   const supportsScanTasks = sessionsApi.supportsScanTasks;
   const prevListRevision = useRef<number | null>(null);
   const pendingRefresh = useRef(false);
+  const internalDeferRef = useRef(Boolean(options?.defer ?? options?.deferRef?.current));
+  useLayoutEffect(() => {
+    internalDeferRef.current = Boolean(options?.defer ?? options?.deferRef?.current);
+  });
 
   useEffect(() => {
     if (!supportsScanTasks) return;
@@ -67,7 +71,7 @@ export function useSessionsQuery(options?: { deferRef?: { readonly current: bool
         prevListRevision.current = next;
         // While a session is open, do not reshuffle or replace the underlying
         // list; merge once when the reader closes instead (plan 12.1 / 12.2).
-        if (options?.deferRef?.current) {
+        if (internalDeferRef.current || options?.deferRef?.current) {
           pendingRefresh.current = true;
           return;
         }
@@ -78,7 +82,7 @@ export function useSessionsQuery(options?: { deferRef?: { readonly current: bool
 
   // Runs after every render; flushes deferred scan merges once the reader closes.
   useEffect(() => {
-    if (options?.deferRef?.current || !pendingRefresh.current) return;
+    if (internalDeferRef.current || options?.deferRef?.current || !pendingRefresh.current) return;
     pendingRefresh.current = false;
     void queryClient.invalidateQueries({ queryKey: ["sessions"] });
   });

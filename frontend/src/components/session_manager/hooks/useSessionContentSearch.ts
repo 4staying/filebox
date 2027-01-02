@@ -4,20 +4,9 @@ import { /* <FILEBOX_SPECIFIC_CODE> */ useCallback, /* </FILEBOX_SPECIFIC_CODE> 
 // Deleted @tauri-apps/api/event listen/UnlistenFn import.
 import { useQuery, useQueryClient } from "../queryRuntime";
 import { useSessionsApi } from "../api/sessions";
-import { useSessionTransport } from "../api/transport";
 import { extractErrorMessage } from "../compat/errors";
 import type { SessionContentHit, SessionIndexStatus } from "../types";
 import type { SessionIndexControl } from "../api/protocol";
-
-// Survive view switches (Activity hide/show) and hook remounts so pausing or
-// cancelling the index once never turns back into an automatic sync on every visit.
-// Keyed by the per-Agent transport (stable across hook instances), not useSessionsApi().
-const userStoppedByTransport = new WeakMap<object, { current: boolean }>();
-function userStoppedFlag(transport: object): { current: boolean } {
-  let flag = userStoppedByTransport.get(transport);
-  if (!flag) { flag = { current: false }; userStoppedByTransport.set(transport, flag); }
-  return flag;
-}
 // </FILEBOX_SPECIFIC_CODE>
 
 /** 输入停顿多久后才查正文（毫秒） */
@@ -87,7 +76,6 @@ export function useSessionContentSearch({
   const [status, setStatus] = useState<SessionIndexStatus | null>(null);
   const [debounced, setDebounced] = useState(() => query.trim());
   // <FILEBOX_SPECIFIC_CODE>
-  const userStoppedRef = userStoppedFlag(useSessionTransport());
   const mergeStatus = useCallback((next: SessionIndexStatus) => {
     setStatus((prev) => {
       // Never let legacy partial statuses wipe detailed state/coverage fields.
@@ -96,8 +84,6 @@ export function useSessionContentSearch({
     });
   }, []);
   const controlIndex = useCallback(async (action: SessionIndexControl) => {
-    if (action === "cancel" || action === "pause") userStoppedRef.current = true;
-    else userStoppedRef.current = false;
     const next = await sessionsApi.controlIndex(action);
     mergeStatus(next);
     return next;
@@ -188,7 +174,6 @@ export function useSessionContentSearch({
     // 顺手再同步一次：后端按变化处理，已经在跑时只排一次重跑，重复调用无害；
     // 进度事件会让查询重新执行。
     retry: () => {
-      /* <FILEBOX_SPECIFIC_CODE> */ userStoppedRef.current = false; /* </FILEBOX_SPECIFIC_CODE> */
       void search.refetch();
       sessionsApi
         .syncContentIndex()

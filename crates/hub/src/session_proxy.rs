@@ -572,7 +572,15 @@ fn agent_error_response(err: &str) -> Response {
             "Request was cancelled.",
             false,
         )
-    } else if err.contains("Invalid") || err.contains("exceeds") {
+    } else if err.starts_with("Invalid ")
+        || err.starts_with("Too many ")
+        || err.starts_with("Search query must be")
+        || err.starts_with("Transcript exceeds")
+        || err.starts_with("Single message exceeds")
+        || err.starts_with("Image exceeds")
+        || err.starts_with("Content exceeds")
+        || err.starts_with("Response exceeds")
+    {
         error_response(StatusCode::BAD_REQUEST, "invalid_request", err, false)
     } else {
         error_response(StatusCode::BAD_GATEWAY, "session_error", err, true)

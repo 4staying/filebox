@@ -271,7 +271,9 @@ impl SessionManagerService {
                 }).collect(),
                 match_count: h.match_count,
             }).collect(),
-            status: convert_status(result.status),
+            /* <FILEBOX_SPECIFIC_CODE> */
+            status: search::detailed_status(),
+            /* </FILEBOX_SPECIFIC_CODE> */
         })
     }
 

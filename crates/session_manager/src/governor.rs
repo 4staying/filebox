@@ -119,21 +119,19 @@ impl ResourceGovernor {
             PressureLevel::Idle
         };
 
-        let _effective = if desired >= st.level {
+        if desired > st.level {
             st.recovery_streak = 0;
-            desired
-        } else {
+            st.level = desired;
+            st.last_change = Instant::now();
+        } else if desired < st.level {
             st.recovery_streak = st.recovery_streak.saturating_add(1);
             if st.recovery_streak >= RECOVERY_STREAK_NEEDED && st.last_change.elapsed() >= Duration::from_secs(2) {
                 st.level = desired;
                 st.last_change = Instant::now();
                 st.recovery_streak = 0;
             }
-            st.level
-        };
-        if desired >= st.level && desired != st.level {
-            st.level = desired;
-            st.last_change = Instant::now();
+        } else {
+            st.recovery_streak = 0;
         }
         let level = st.level;
 

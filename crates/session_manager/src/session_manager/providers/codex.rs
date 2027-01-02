@@ -2030,28 +2030,40 @@ fn parse_session_lines(
     let mut created_at: Option<i64> = None;
     let mut first_user_message: Option<String> = None;
 
-    // Extract metadata and first user message from head lines
-    for line in &head {
-        let value: Value = match serde_json::from_str(line) {
-            Ok(parsed) => parsed,
-            Err(_) => continue,
+    // <FILEBOX_SPECIFIC_CODE>
+    // Shared head-line parser used for both HEAD_LINES and the bounded extended head scan.
+    #[derive(PartialEq, Eq)]
+    enum HeadStep {
+        Continue,
+        Done,
+        Subagent,
+    }
+    fn apply_head_line(
+        line: &str,
+        session_id: &mut Option<String>,
+        project_dir: &mut Option<String>,
+        created_at: &mut Option<i64>,
+        first_user_message: &mut Option<String>,
+    ) -> HeadStep {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return HeadStep::Continue;
         };
         if created_at.is_none() {
-            created_at = value.get("timestamp").and_then(parse_timestamp_to_ms);
+            *created_at = value.get("timestamp").and_then(parse_timestamp_to_ms);
         }
         if value.get("type").and_then(Value::as_str) == Some("session_meta") {
             if let Some(payload) = value.get("payload") {
                 if is_subagent_source(payload.get("source")) {
-                    return None;
+                    return HeadStep::Subagent;
                 }
                 if session_id.is_none() {
-                    session_id = payload
+                    *session_id = payload
                         .get("id")
                         .and_then(Value::as_str)
                         .map(|s| s.to_string());
                 }
                 if project_dir.is_none() {
-                    project_dir = payload
+                    *project_dir = payload
                         .get("cwd")
                         .and_then(Value::as_str)
                         .map(|s| s.to_string());
@@ -2061,7 +2073,6 @@ fn parse_session_lines(
                 }
             }
         }
-        // Extract first user message as title candidate
         if first_user_message.is_none()
             && value.get("type").and_then(Value::as_str) == Some("response_item")
         {
@@ -2071,7 +2082,7 @@ fn parse_session_lines(
                 {
                     let text = payload.get("content").map(extract_text).unwrap_or_default();
                     if let Some(title) = title_candidate_from_user_message(&text) {
-                        first_user_message = Some(title);
+                        *first_user_message = Some(title);
                     }
                 }
             }
@@ -2081,9 +2092,77 @@ fn parse_session_lines(
             && created_at.is_some()
             && first_user_message.is_some()
         {
-            break;
+            HeadStep::Done
+        } else {
+            HeadStep::Continue
         }
     }
+
+    for line in &head {
+        match apply_head_line(
+            line,
+            &mut session_id,
+            &mut project_dir,
+            &mut created_at,
+            &mut first_user_message,
+        ) {
+            HeadStep::Subagent => return None,
+            HeadStep::Done => break,
+            HeadStep::Continue => {}
+        }
+    }
+
+    // Read past HEAD_LINES when metadata or first_user_message follows long preamble lines.
+    // Byte budget applies after HEAD_LINES so large injected system prompts in lines 1..=10
+    // never truncate the scan before reaching the first real user prompt.
+    if first_user_message.is_none()
+        && head.len() == HEAD_LINES
+        && !codex_rollout_file::is_compressed(path)
+    {
+        if let Ok(file) = File::open(path) {
+            let mut reader = BufReader::new(file);
+            let mut buf = Vec::new();
+            let mut skipped = 0usize;
+            while skipped < HEAD_LINES {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => skipped += 1,
+                }
+            }
+            const MAX_EXTENDED_BYTES: usize = 4 * 1024 * 1024;
+            let mut scanned_bytes = 0usize;
+            for _ in 0..70 {
+                if scanned_bytes >= MAX_EXTENDED_BYTES {
+                    break;
+                }
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => scanned_bytes = scanned_bytes.saturating_add(n),
+                }
+                if scanned_bytes > MAX_EXTENDED_BYTES {
+                    break;
+                }
+                let Ok(line) = std::str::from_utf8(&buf) else {
+                    continue;
+                };
+                match apply_head_line(
+                    line,
+                    &mut session_id,
+                    &mut project_dir,
+                    &mut created_at,
+                    &mut first_user_message,
+                ) {
+                    HeadStep::Subagent => return None,
+                    HeadStep::Done => break,
+                    HeadStep::Continue => {}
+                }
+            }
+        }
+    }
+
+    // </FILEBOX_SPECIFIC_CODE>
 
     // Extract last_active_at and summary from tail lines (reverse order)
     let mut last_active_at: Option<i64> = None;
@@ -2154,6 +2233,11 @@ fn title_candidate_from_user_message(text: &str) -> Option<String> {
     if trimmed.is_empty()
         || trimmed.starts_with("# AGENTS.md")
         || trimmed.starts_with("<environment_context>")
+        /* <FILEBOX_SPECIFIC_CODE> */
+        || INJECTED_USER_PREFIXES
+            .iter()
+            .any(|prefix| trimmed.starts_with(prefix))
+        /* </FILEBOX_SPECIFIC_CODE> */
     {
         return None;
     }

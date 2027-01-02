@@ -53,7 +53,7 @@ export function SessionSourcesDialog({
             <DialogDescription /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"fontSize": 13, "color": c.textSecondary})}/* </FILEBOX_SPECIFIC_CODE> */>
               {t("sessionManager.whereLead", {
                 defaultValue:
-                  /* <FILEBOX_SPECIFIC_CODE> */ "CC Switch reads sessions from these locations. Claude Desktop has no session records of its own." /* </FILEBOX_SPECIFIC_CODE> */,
+                  /* <FILEBOX_SPECIFIC_CODE> */ "Filebox reads sessions from these locations. Claude Desktop has no session records of its own." /* </FILEBOX_SPECIFIC_CODE> */,
               })}
             </DialogDescription>
           </div>

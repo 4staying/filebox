@@ -29,7 +29,7 @@ pub struct HookContext {
     pub tx: SyncSender<WorkerEvent>,
     pub buffer: Vec<(SessionMeta, u64, Option<i64>)>,
     /// Last streamed signature per session so final post-processed metas only re-send diffs.
-    pub emitted_sigs: std::collections::HashMap<(String, String, String), (Option<String>, Option<i64>, Option<String>)>,
+    pub emitted_sigs: std::collections::HashMap<(String, String, String), (Option<String>, Option<String>, Option<i64>, Option<String>)>,
     pub window_start: Instant,
     pub busy_ms: f64,
 }
@@ -194,7 +194,7 @@ pub fn after_file(meta: Option<&crate::session_manager::SessionMeta>, unchanged:
             let item = to_proto_meta(m);
             ctx.emitted_sigs.insert(
                 (item.provider_id.clone(), item.session_id.clone(), item.source_path.clone().unwrap_or_default()),
-                (item.title.clone(), item.last_active_at, item.resume_command.clone()),
+                (item.title.clone(), item.summary.clone(), item.last_active_at, item.resume_command.clone()),
             );
             ctx.buffer.push((item, len, mtime));
             if ctx.buffer.len() >= METADATA_FLUSH_BATCH {
@@ -276,7 +276,7 @@ pub fn complete_run_metas(metas: &[crate::session_manager::SessionMeta]) {
             // unchanged per-file items were already streamed with real size/mtime fingerprints.
             let diffs: Vec<(SessionMeta, u64, Option<i64>)> = metas.iter().map(to_proto_meta).filter_map(|item| {
                 let key = (item.provider_id.clone(), item.session_id.clone(), item.source_path.clone().unwrap_or_default());
-                let sig = (item.title.clone(), item.last_active_at, item.resume_command.clone());
+                let sig = (item.title.clone(), item.summary.clone(), item.last_active_at, item.resume_command.clone());
                 if ctx.emitted_sigs.get(&key).map(|prev| *prev == sig).unwrap_or(false) {
                     None
                 } else {
