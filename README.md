@@ -277,7 +277,7 @@ Most users never need this — see [`docs/`](docs/) for development details.
 | `listen_addr` | Address the hub listens on | `0.0.0.0:3000` |
 | `agent_token_hash` | Hash of the agent token (set during init) | required |
 | `users` | Login accounts | required |
-| `ssh_hosts` | Optional host aliases from `~/.ssh/config` for Hub-initiated SSH reverse tunnels (alongside direct outbound agents). Each entry is `"alias"` or `{"host": "alias", "remote_port": 28983}`. | `[]` |
+| `ssh_hosts` | Optional host aliases from `~/.ssh/config` for Hub-initiated SSH reverse tunnels (alongside direct outbound agents). Each entry is `{"host": "alias", "remote_socket": "/abs/path.sock"}` (recommended), `{"host": "alias", "remote_port": 28983}`, or `"alias"` when `RemoteForward` is set in `~/.ssh/config`. | `[]` |
 
 Optional Hub environment variables:
 
@@ -298,7 +298,7 @@ continue to connect normally at the same time — no mode switch is needed:
   "agent_token_hash": "...",
   "users": [...],
   "ssh_hosts": [
-    { "host": "my-cluster", "remote_port": 28983 }
+    { "host": "my-cluster", "remote_socket": "/home/you/.local/share/filebox/hub.sock" }
   ]
 }
 ```
@@ -317,13 +317,27 @@ continue to connect normally at the same time — no mode switch is needed:
   timeout on the blocking pool) and re-probes `RemoteForward` with `ssh -G`,
   so config edits take effect automatically.
 - **Decoupled from `listen_addr` (no default port)**: changing Hub's local
-  listener port or putting it behind nginx never changes the remote tunnel
-  port, and no hardcoded global default port is assumed.
-  - Explicit port (`{"host": "my-cluster", "remote_port": 28983}`): forwards
-    remote `127.0.0.1:28983` to the hub's local address.
+  listener port or putting it behind nginx never changes the remote tunnel,
+  and no hardcoded global default port is assumed.
+  - **Private Unix socket (recommended)**:
+    `{"host": "my-cluster", "remote_socket": "/home/you/.local/share/filebox/hub.sock"}`
+    — no TCP port collisions on shared clusters, absolute path required (≤ 103
+    bytes, no `~`, `..`, or `:`). Put it under a private user-owned directory
+    (not `/tmp`) so permissions stay restricted even if `sshd` overrides
+    `StreamLocalBindMask`. Only after a `listen path` forwarding bind failure,
+    the hub runs a one-shot cleanup (`umask 077 && mkdir -p -- '<parent>'`
+    and unlinks `<sock>` only if it is a real non-symlink socket) so stale
+    half-open `sshd` sockets recover immediately without root or touching
+    non-socket files. **Each remote `remote_socket` path must only be used by
+    a single Hub instance** (cleanup cannot distinguish a stale socket from a
+    live listener held by another Hub).
+  - Explicit TCP port (`{"host": "my-cluster", "remote_port": 28983}`):
+    mutually exclusive with `remote_socket`; forwards remote `127.0.0.1:28983`
+    to the hub's local address.
   - Name only (`"my-cluster"`): reuses `RemoteForward` from `~/.ssh/config`.
-    If neither `remote_port` nor `RemoteForward` is configured, that host
-    logs a warning and skips tunnel setup until a port is explicitly set.
+    If neither `remote_socket`, `remote_port`, nor `RemoteForward` is
+    configured, that host logs a warning and skips tunnel setup until
+    explicitly configured.
 - The hub runs `ssh` with `BatchMode=yes`, `ConnectTimeout=15`,
   `ConnectionAttempts=1`, `ServerAliveInterval=15`,
   `ServerAliveCountMax=3`, `TCPKeepAlive=no`, `Compression=no`,
@@ -333,16 +347,18 @@ continue to connect normally at the same time — no mode switch is needed:
   20–40s → 30–60s forever, reset to 10s after 30s stable uptime). Bounded stderr draining prevents memory/task leaks, and
   Hub shutdown aborts any task that misses the teardown deadline.
 - All existing WebSocket auth, streaming, and forwarding paths are reused
-  unchanged. On the remote machine, set `ssh_tunnel_port = 28983` (matching
-  `remote_port` or `RemoteForward`) in `agent.toml` — no `ws://`, no
-  `127.0.0.1`, no `hub` URL, and no `FILEBOX_ALLOW_INSECURE_HUB=1` required.
+  unchanged. On the remote machine, set `ssh_tunnel_socket` (matching
+  `remote_socket`) or `ssh_tunnel_port` (matching `remote_port` /
+  `RemoteForward`) in `agent.toml` — no `ws://`, no `127.0.0.1`, no `hub`
+  URL, and no `FILEBOX_ALLOW_INSECURE_HUB=1` required.
 
 ### Agent (`agent.toml`, created by `--init-config`)
 
 | Field | Environment variable | Description | Default |
 |-------|---------------------|-------------|---------|
-| `hub` | `FILEBOX_AGENT_HUB` | Hub URL (`https://`, `wss://`, or loopback `ws://127.0.0.1` / `ws://[::1]`) | required unless `ssh_tunnel_port` is set |
-| `ssh_tunnel_port` | `FILEBOX_AGENT_SSH_TUNNEL_PORT` | Explicit remote loopback port forwarded by the Hub's SSH reverse tunnel (no hidden default port, no `ws://`, no `127.0.0.1`, and no `FILEBOX_ALLOW_INSECURE_HUB=1` required). | unset |
+| `hub` | `FILEBOX_AGENT_HUB` | Hub URL (`https://`, `wss://`, or loopback `ws://127.0.0.1` / `ws://[::1]`) | required unless `ssh_tunnel_socket` or `ssh_tunnel_port` is set |
+| `ssh_tunnel_socket` | `FILEBOX_AGENT_SSH_TUNNEL_SOCKET` | Private Unix socket path forwarded by the Hub's SSH reverse tunnel (mutually exclusive with `ssh_tunnel_port`; Unix only; no `ws://`, `127.0.0.1`, or `FILEBOX_ALLOW_INSECURE_HUB=1`). | unset |
+| `ssh_tunnel_port` | `FILEBOX_AGENT_SSH_TUNNEL_PORT` | Explicit remote loopback port forwarded by the Hub's SSH reverse tunnel (mutually exclusive with `ssh_tunnel_socket`; no default port, `ws://`, `127.0.0.1`, or `FILEBOX_ALLOW_INSECURE_HUB=1`). | unset |
 | `token` | `FILEBOX_AGENT_TOKEN` | Agent token | required |
 | `name` | `FILEBOX_AGENT_NAME` | Name shown in the sidebar | `default-agent` |
 | `data_dir` | `FILEBOX_AGENT_DATA_DIR` | Where the agent keeps its state | system data dir + `filebox` |

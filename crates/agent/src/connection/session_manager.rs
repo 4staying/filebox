@@ -9,7 +9,7 @@ use filebox_protocol::{session_manager::{
     SessionManagerRequest as SessionReq, SessionManagerResponse as SessionResp, SessionTurn,
     MAX_REQUEST_BYTES, MAX_TRANSFER_BYTES, MAX_PAGE_LIMIT, TICKET_PREFIX,
 }, tunnel};
-use tokio_tungstenite::tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -75,15 +75,19 @@ impl ConnectionSession<'_> {
 }
 
 async fn connect(url: &str, agent: &str, ticket: &str)
-    -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, Error>
+    -> Result<crate::ws_connect::HubWebSocket, Error>
 {
-    let mut request = url.into_client_request()?;
-    request.headers_mut().insert("x-filebox-ticket", ticket.parse()?);
-    request.headers_mut().insert("x-filebox-agent", agent.parse()?);
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_REQUEST_BYTES))
         .max_frame_size(Some(MAX_REQUEST_BYTES));
-    Ok(tokio::time::timeout(CONNECT_TIMEOUT, connect_async_with_config(request, Some(config), true)).await??.0)
+    Ok(tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        crate::ws_connect::connect_hub_ws(
+            url,
+            &[("x-filebox-ticket", ticket), ("x-filebox-agent", agent)],
+            Some(config),
+        ),
+    ).await??.0)
 }
 
 // Per-chunk stall deadline. Flow control on a slow Hub never holds a file

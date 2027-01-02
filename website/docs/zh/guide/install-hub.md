@@ -39,7 +39,7 @@ cd filebox-hub-*
 | `listen_addr` | 监听地址 | `0.0.0.0:3000` |
 | `agent_token_hash` | Agent token 的 hash | 初始化时写入 |
 | `users` | 登录账号 | 初始化时写入 |
-| `ssh_hosts` | 可选，`~/.ssh/config` 主机条目列表（`{"host": "alias", "remote_port": 28983}`，或在 `~/.ssh/config` 已配 `RemoteForward` 时简写 `"alias"`；无默认端口） | `[]` |
+| `ssh_hosts` | 可选，`~/.ssh/config` 主机条目列表（`{"host": "alias", "remote_socket": "/abs/path.sock"}`、`{"host": "alias", "remote_port": 28983}`，或在 `~/.ssh/config` 已配 `RemoteForward` 时简写 `"alias"`；无默认端口） | `[]` |
 
 也可用环境变量覆盖部分行为（开发常用）：
 

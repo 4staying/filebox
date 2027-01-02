@@ -12,9 +12,12 @@ struct TomlConfig {
     trusted_ports: Option<String>,
     hub: Option<String>,
     /// Explicit remote loopback port forwarded by the Hub's SSH reverse tunnel.
-    /// No hidden default port, no `ws://`, no `127.0.0.1`, and no
-    /// `FILEBOX_ALLOW_INSECURE_HUB=1` required.
+    /// Mutually exclusive with `ssh_tunnel_socket`.
     ssh_tunnel_port: Option<u16>,
+    /// Private Unix domain socket path forwarded by the Hub's SSH reverse tunnel.
+    /// Mutually exclusive with `ssh_tunnel_port`. No `ws://`, no `127.0.0.1`,
+    /// no TCP port collision, and no `FILEBOX_ALLOW_INSECURE_HUB=1` required.
+    ssh_tunnel_socket: Option<String>,
     token: Option<String>,
     name: Option<String>,
     data_dir: Option<String>,
@@ -60,6 +63,7 @@ impl AgentConfig {
                 trusted_ports: None,
                 hub: None,
                 ssh_tunnel_port: None,
+                ssh_tunnel_socket: None,
                 token: None,
                 name: None,
                 data_dir: None,
@@ -79,6 +83,19 @@ impl AgentConfig {
                     std::process::exit(1);
                 })
             });
+        let env_ssh_socket = std::env::var("FILEBOX_AGENT_SSH_TUNNEL_SOCKET")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| {
+                validate_ssh_tunnel_socket(&v).unwrap_or_else(|error| {
+                    eprintln!("[agent] FATAL: invalid FILEBOX_AGENT_SSH_TUNNEL_SOCKET: {error}");
+                    std::process::exit(1);
+                })
+            });
+        if env_ssh_port.is_some() && env_ssh_socket.is_some() {
+            eprintln!("[agent] FATAL: FILEBOX_AGENT_SSH_TUNNEL_PORT and FILEBOX_AGENT_SSH_TUNNEL_SOCKET are mutually exclusive.");
+            std::process::exit(1);
+        }
         let env_hub = std::env::var("FILEBOX_AGENT_HUB")
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -87,6 +104,15 @@ impl AgentConfig {
                     .ok()
                     .filter(|v| !v.trim().is_empty())
             });
+        let toml_ssh_socket = toml_config
+            .ssh_tunnel_socket
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| {
+                validate_ssh_tunnel_socket(&v).unwrap_or_else(|error| {
+                    eprintln!("[agent] FATAL: invalid ssh_tunnel_socket in agent.toml: {error}");
+                    std::process::exit(1);
+                })
+            });
         let toml_ssh_port = toml_config.ssh_tunnel_port.map(|port| {
             if port == 0 {
                 eprintln!("[agent] FATAL: invalid ssh_tunnel_port in agent.toml: port must be 1..=65535");
@@ -94,21 +120,40 @@ impl AgentConfig {
             }
             port
         });
+        if toml_ssh_port.is_some() && toml_ssh_socket.is_some() {
+            eprintln!("[agent] FATAL: ssh_tunnel_port and ssh_tunnel_socket in agent.toml are mutually exclusive.");
+            std::process::exit(1);
+        }
 
         let toml_hub = toml_config.hub.filter(|v| !v.trim().is_empty());
         let toml_has_hub = toml_hub.is_some();
-        let (hub_url, ssh_tunnel_port) =
-            resolve_hub_url(env_ssh_port, env_hub, toml_ssh_port, toml_hub)
-                .unwrap_or_else(|| {
-                    eprintln!("[agent] FATAL: no hub URL or ssh_tunnel_port configured.");
-                    eprintln!("[agent] Set 'hub = \"https://...\"' or 'ssh_tunnel_port = <port>' in agent.toml.");
-                    std::process::exit(1);
-                });
-        if let Some(port) = ssh_tunnel_port {
-            eprintln!("[agent] connecting via Hub SSH reverse tunnel (port {port})");
-            if toml_has_hub && env_ssh_port.is_none() {
-                eprintln!("[agent] note: 'hub' in agent.toml is ignored while 'ssh_tunnel_port' is set.");
+        let (hub_url, ssh_override) = resolve_hub_url(
+            env_ssh_socket.clone(),
+            env_ssh_port,
+            env_hub,
+            toml_ssh_socket,
+            toml_ssh_port,
+            toml_hub,
+        )
+        .unwrap_or_else(|| {
+            eprintln!("[agent] FATAL: no hub URL, ssh_tunnel_socket, or ssh_tunnel_port configured.");
+            eprintln!("[agent] Set 'hub = \"https://...\"', 'ssh_tunnel_socket = \"/abs/path.sock\"', or 'ssh_tunnel_port = <port>' in agent.toml.");
+            std::process::exit(1);
+        });
+        match &ssh_override {
+            SshOverride::Socket(path) => {
+                eprintln!("[agent] connecting via Hub SSH Unix socket ({path})");
+                if toml_has_hub && env_ssh_socket.is_none() {
+                    eprintln!("[agent] note: 'hub' in agent.toml is ignored while 'ssh_tunnel_socket' is set.");
+                }
             }
+            SshOverride::Port(port) => {
+                eprintln!("[agent] connecting via Hub SSH reverse tunnel (port {port})");
+                if toml_has_hub && env_ssh_port.is_none() {
+                    eprintln!("[agent] note: 'hub' in agent.toml is ignored while 'ssh_tunnel_port' is set.");
+                }
+            }
+            SshOverride::None => {}
         }
 
         let token = std::env::var("FILEBOX_AGENT_TOKEN")
@@ -155,6 +200,48 @@ impl AgentConfig {
     }
 }
 
+const MAX_UNIX_SOCKET_PATH_BYTES: usize = 103;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SshOverride {
+    None,
+    Port(u16),
+    Socket(String),
+}
+
+fn validate_ssh_tunnel_socket(raw: &str) -> Result<String, String> {
+    let path = raw.trim();
+    if path.is_empty() {
+        return Err("ssh_tunnel_socket cannot be empty".to_string());
+    }
+    if !path.starts_with('/') {
+        return Err(format!(
+            "expected an absolute path (starting with '/'), got '{path}'"
+        ));
+    }
+    if path.ends_with('/') {
+        return Err(format!(
+            "expected a socket file path, not a directory: '{path}'"
+        ));
+    }
+    if path.len() > MAX_UNIX_SOCKET_PATH_BYTES {
+        return Err(format!(
+            "path length {} exceeds {MAX_UNIX_SOCKET_PATH_BYTES}-byte Unix socket limit",
+            path.len()
+        ));
+    }
+    if path.chars().any(|c| c.is_control() || c == ':') {
+        return Err("path cannot contain control characters or ':'".to_string());
+    }
+    if std::path::Path::new(path)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("path cannot contain '..'".to_string());
+    }
+    Ok(path.to_string())
+}
+
 fn parse_ssh_tunnel_port(raw: &str) -> Result<u16, String> {
     let port = raw
         .trim()
@@ -167,21 +254,29 @@ fn parse_ssh_tunnel_port(raw: &str) -> Result<u16, String> {
 }
 
 fn resolve_hub_url(
+    env_ssh_socket: Option<String>,
     env_ssh_port: Option<u16>,
     env_hub: Option<String>,
+    toml_ssh_socket: Option<String>,
     toml_ssh_port: Option<u16>,
     toml_hub: Option<String>,
-) -> Option<(String, Option<u16>)> {
+) -> Option<(String, SshOverride)> {
+    if let Some(socket) = env_ssh_socket {
+        return Some((format!("unix://{socket}"), SshOverride::Socket(socket)));
+    }
     if let Some(port) = env_ssh_port {
-        return Some((format!("ws://127.0.0.1:{port}"), Some(port)));
+        return Some((format!("ws://127.0.0.1:{port}"), SshOverride::Port(port)));
     }
     if let Some(url) = env_hub {
-        return Some((url, None));
+        return Some((url, SshOverride::None));
+    }
+    if let Some(socket) = toml_ssh_socket {
+        return Some((format!("unix://{socket}"), SshOverride::Socket(socket)));
     }
     if let Some(port) = toml_ssh_port {
-        return Some((format!("ws://127.0.0.1:{port}"), Some(port)));
+        return Some((format!("ws://127.0.0.1:{port}"), SshOverride::Port(port)));
     }
-    toml_hub.map(|url| (url, None))
+    toml_hub.map(|url| (url, SshOverride::None))
 }
 
 fn trusted_ports_from_options(env: Option<&str>, file: Option<&str>) -> Result<crate::trusted_ports::TrustedPorts, String> {
@@ -206,15 +301,26 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
         }
     };
 
-    let (hub_url, ssh_tunnel_port, insecure) = if mode {
-        let port = loop {
-            let value = prompt_line("SSH tunnel port (matches Hub remote_port / RemoteForward)", None)?;
-            match parse_ssh_tunnel_port(&value) {
-                Ok(port) => break port,
-                Err(error) => eprintln!("{error}"),
+    let (hub_url, ssh_tunnel_port, ssh_tunnel_socket, insecure) = if mode {
+        let (port, socket) = loop {
+            let value = prompt_line(
+                "SSH tunnel (/abs/path.sock matching Hub remote_socket, or port matching remote_port)",
+                None,
+            )?;
+            let trimmed = value.trim();
+            if trimmed.starts_with('/') {
+                match validate_ssh_tunnel_socket(trimmed) {
+                    Ok(sock) => break (None, Some(sock)),
+                    Err(error) => eprintln!("{error}"),
+                }
+            } else {
+                match parse_ssh_tunnel_port(trimmed) {
+                    Ok(port) => break (Some(port), None),
+                    Err(error) => eprintln!("{error}"),
+                }
             }
         };
-        (None, Some(port), false)
+        (None, port, socket, false)
     } else {
         let (url, insecure) = loop {
             let value = prompt_line("Hub URL", Some("https://hub.example.com"))?;
@@ -230,7 +336,7 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
                 eprintln!("URL must start with https:// or wss://.");
             }
         };
-        (Some(url), None, insecure)
+        (Some(url), None, None, insecure)
     };
 
     let token = prompt_nonempty_secret("Agent token")?;
@@ -254,6 +360,7 @@ pub fn init_interactive(request: filebox_updater::ConfigInitRequest) -> Result<(
         trusted_ports: None,
         hub: hub_url,
         ssh_tunnel_port,
+        ssh_tunnel_socket,
         token: Some(token),
         name: Some(name),
         data_dir: Some(data_dir.to_string_lossy().into_owned()),
@@ -290,6 +397,13 @@ fn expand_home(value: &str) -> PathBuf {
 }
 
 fn enforce_secure_hub_url(hub_url: &str) {
+    if let Some(socket_path) = hub_url.strip_prefix("unix://") {
+        if let Err(error) = validate_ssh_tunnel_socket(socket_path) {
+            eprintln!("[agent] FATAL: invalid Unix socket hub URL '{}': {error}", hub_url);
+            std::process::exit(1);
+        }
+        return;
+    }
     if is_secure_hub_url(hub_url) || is_loopback_hub_url(hub_url) {
         return;
     }
@@ -357,7 +471,8 @@ fn allow_insecure_hub() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_loopback_hub_url, is_secure_hub_url, parse_ssh_tunnel_port, resolve_hub_url, TomlConfig,
+        is_loopback_hub_url, is_secure_hub_url, parse_ssh_tunnel_port, resolve_hub_url,
+        validate_ssh_tunnel_socket, SshOverride, TomlConfig,
     };
 
     #[test]
@@ -417,6 +532,7 @@ mod tests {
             trusted_ports: None,
             hub: Some("https://hub.example.com".to_string()),
             ssh_tunnel_port: Some(28983),
+            ssh_tunnel_socket: Some("/home/me/.local/share/filebox/hub.sock".to_string()),
             token: Some("secret-token".to_string()),
             name: Some("Lab Server".to_string()),
             data_dir: Some("/var/lib/filebox".to_string()),
@@ -428,6 +544,10 @@ mod tests {
         let reparsed: TomlConfig = toml::from_str(&contents).unwrap();
         assert_eq!(reparsed.hub.as_deref(), Some("https://hub.example.com"));
         assert_eq!(reparsed.ssh_tunnel_port, Some(28983));
+        assert_eq!(
+            reparsed.ssh_tunnel_socket.as_deref(),
+            Some("/home/me/.local/share/filebox/hub.sock")
+        );
         assert_eq!(reparsed.token.as_deref(), Some("secret-token"));
         assert_eq!(reparsed.name.as_deref(), Some("Lab Server"));
         assert_eq!(reparsed.data_dir.as_deref(), Some("/var/lib/filebox"));
@@ -465,39 +585,99 @@ mod tests {
     }
 
     #[test]
-    fn resolve_hub_url_prefers_ssh_tunnel_port_over_same_source_hub() {
+    fn resolve_hub_url_handles_socket_port_and_env_precedence() {
         assert_eq!(
             resolve_hub_url(
+                Some("/tmp/fb/hub.sock".into()),
+                None,
+                Some("https://env.example.com".into()),
+                None,
+                Some(8983),
+                Some("https://toml.example.com".into()),
+            ),
+            Some((
+                "unix:///tmp/fb/hub.sock".into(),
+                SshOverride::Socket("/tmp/fb/hub.sock".into()),
+            ))
+        );
+        assert_eq!(
+            resolve_hub_url(
+                None,
                 Some(9000),
                 Some("https://env.example.com".into()),
+                None,
                 Some(8983),
                 Some("https://toml.example.com".into()),
             ),
-            Some(("ws://127.0.0.1:9000".into(), Some(9000)))
+            Some(("ws://127.0.0.1:9000".into(), SshOverride::Port(9000)))
         );
         assert_eq!(
             resolve_hub_url(
+                None,
                 None,
                 Some("https://env.example.com".into()),
-                Some(8983),
+                Some("/tmp/fb/hub.sock".into()),
+                None,
                 Some("https://toml.example.com".into()),
             ),
-            Some(("https://env.example.com".into(), None))
+            Some(("https://env.example.com".into(), SshOverride::None))
         );
         assert_eq!(
             resolve_hub_url(
                 None,
                 None,
+                None,
+                Some("/tmp/fb/hub.sock".into()),
+                None,
+                Some("https://toml.example.com".into()),
+            ),
+            Some((
+                "unix:///tmp/fb/hub.sock".into(),
+                SshOverride::Socket("/tmp/fb/hub.sock".into()),
+            ))
+        );
+        assert_eq!(
+            resolve_hub_url(
+                None,
+                None,
+                None,
+                None,
                 Some(8983),
                 Some("https://toml.example.com".into()),
             ),
-            Some(("ws://127.0.0.1:8983".into(), Some(8983)))
+            Some(("ws://127.0.0.1:8983".into(), SshOverride::Port(8983)))
         );
         assert_eq!(
-            resolve_hub_url(None, None, None, Some("https://toml.example.com".into())),
-            Some(("https://toml.example.com".into(), None))
+            resolve_hub_url(
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("https://toml.example.com".into())
+            ),
+            Some(("https://toml.example.com".into(), SshOverride::None))
         );
-        assert_eq!(resolve_hub_url(None, None, None, None), None);
+        assert_eq!(resolve_hub_url(None, None, None, None, None, None), None);
+    }
+
+    #[test]
+    fn validate_ssh_tunnel_socket_checks_absolute_safety_and_length() {
+        assert_eq!(
+            validate_ssh_tunnel_socket(" /home/me/.local/share/filebox/hub.sock ").unwrap(),
+            "/home/me/.local/share/filebox/hub.sock"
+        );
+        for bad in [
+            "",
+            "relative.sock",
+            "~/.local/share/filebox/hub.sock",
+            "/home/me/dir/",
+            "/home/me/../other/hub.sock",
+            "/home/me/bad:name.sock",
+            "/home/me/bad\nname.sock",
+        ] {
+            assert!(validate_ssh_tunnel_socket(bad).is_err(), "expected '{bad}' to be rejected");
+        }
     }
 
     #[test]

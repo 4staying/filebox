@@ -227,7 +227,7 @@ impl<'a> ConnectionSession<'a> {
                 } else {
                     let admission = self.tunnel_admission.clone();
                     let bandwidth = self.bandwidth.clone();
-                    let url = build_ws_url(&self.runtime.hub_url).replace("/ws/agent", "/ws/agent-data");
+                    let url = format!("{}-data", build_ws_url(&self.runtime.hub_url));
                     let agent = self.runtime.stable_agent_id.clone();
                     let tx = self.control_tx.clone();
                     self.tasks.spawn(async move {
@@ -276,7 +276,7 @@ impl<'a> ConnectionSession<'a> {
                     trusted_ports: self.runtime.resource_mgr.trusted_ports.clone(),
                     allowed_ports: self.allowed_forward_ports.clone(),
                 };
-                let url = build_ws_url(&self.runtime.hub_url).replace("/ws/agent", "/ws/agent-data");
+                let url = format!("{}-data", build_ws_url(&self.runtime.hub_url));
                 if self.runtime.port_forward && self.runtime.forwarding.start(epoch, lane, url,
                     self.runtime.stable_agent_id.clone(), ticket.clone(), mirror.clone(), policy, self.link.current()) {
                     return Ok(());
@@ -302,7 +302,7 @@ impl<'a> ConnectionSession<'a> {
                     };
                     let admission = self.tunnel_admission.clone();
                     let bandwidth = self.bandwidth.clone();
-                    let url = build_ws_url(&self.runtime.hub_url).replace("/ws/agent", "/ws/agent-data");
+                    let url = format!("{}-data", build_ws_url(&self.runtime.hub_url));
                     let agent = self.runtime.stable_agent_id.clone();
                     let tx = self.control_tx.clone();
                     self.tasks.spawn(async move {

@@ -18,7 +18,7 @@ Hub 是唯一需要被浏览器与 Agent 都可达的中心服务。生产环境
 | `listen_addr` | 监听地址 | `0.0.0.0:3000` |
 | `agent_token_hash` | Agent token 的 bcrypt hash | 初始化时写入 |
 | `users` | 登录账号 | 初始化时写入 |
-| `ssh_hosts` | 可选，`~/.ssh/config` 主机条目列表（`"alias"` 或 `{"host": "alias", "remote_port": 28983}`），用于 Hub 主动建立 SSH 反向隧道（与直连 Agent 并存） | `[]` |
+| `ssh_hosts` | 可选，`~/.ssh/config` 主机条目列表（`{"host": "alias", "remote_socket": "/abs/path.sock"}`、`{"host": "alias", "remote_port": 28983}`，或 `~/.ssh/config` 已配 `RemoteForward` 时简写 `"alias"`） | `[]` |
 
 环境变量：`FILEBOX_DEV_MODE`、`FILEBOX_LISTEN_ADDR`、`FILEBOX_FRONTEND_DIR`、`FILEBOX_CONFIG_PATH`、`FILEBOX_TRUST_XFF`、`FILEBOX_QUIC_LISTEN_ADDR`（QUIC 默认**关闭**，设为 `on`/`true`/`1` 或显式监听地址才会启用）。
 
@@ -32,7 +32,7 @@ Hub 是唯一需要被浏览器与 Agent 都可达的中心服务。生产环境
   "agent_token_hash": "...",
   "users": [...],
   "ssh_hosts": [
-    { "host": "my-cluster", "remote_port": 28983 }
+    { "host": "my-cluster", "remote_socket": "/home/you/.local/share/filebox/hub.sock" }
   ]
 }
 ```
@@ -40,15 +40,16 @@ Hub 是唯一需要被浏览器与 Agent 都可达的中心服务。生产环境
 远端 Agent（`agent.toml`）不用写 `hub`、`ws://`、`127.0.0.1` 或 `FILEBOX_ALLOW_INSECURE_HUB=1`：
 
 ```toml
-ssh_tunnel_port = 28983 # 与上面 Hub 的 remote_port 保持一致
+ssh_tunnel_socket = "/home/you/.local/share/filebox/hub.sock"
 token = "..."
 name = "Lab GPU"        # 仅用于网页侧边栏显示，随便起名，无需和 SSH 别名相同
 ```
 
-> 如果 `~/.ssh/config` 里已经写好了 `RemoteForward`，`ssh_hosts` 里也可以简写为 `"my-cluster"`。
+> 仍兼容 TCP `remote_port` / `ssh_tunnel_port`（与 `remote_socket` / `ssh_tunnel_socket` 互斥）。如果 `~/.ssh/config` 里已经写好了 `RemoteForward`，`ssh_hosts` 里也可以简写为 `"my-cluster"`。
 
 - 每个别名必须匹配 `~/.ssh/config`（或其 `Include` 文件）中明确定义的 `Host` 条目（拒绝 `Host *` 泛匹配）。主机地址、用户、端口、密钥、`ProxyJump` 和可选的 `RemoteForward` 均保留在 `~/.ssh/config` 中。
-- **与 `listen_addr` 彻底解耦（无默认端口）**：必须通过 `{"host": "...", "remote_port": ...}` 显式指定远端端口，或在 `~/.ssh/config` 里写明 `RemoteForward`；两者都没有时仅告警并跳过该主机，绝不假设全局默认端口，也不绑定 Hub 的本地端口或 nginx 端口。
+- **私有 Unix socket（推荐）**：放在用户私有目录下（不要放 `/tmp`）的绝对路径（≤ 103 字节，不支持 `~`、禁止 `..` 和 `:`）。彻底避开共享集群 TCP 端口冲突，且无需 root 就能解决半开断链残留占用：仅当 `listen path` 转发绑定失败时，Hub 才会执行 `umask 077 && mkdir -p -- '<parent>'`，并仅在目标是非符号链接的真实 socket 文件时将其 `unlink`（不触碰普通文件或符号链接）。**同一远端 `remote_socket` 路径只能由一个 Hub 实例使用**（清理命令无法区分残留 socket 与另一活跃 Hub 的监听 socket）。
+- **与 `listen_addr` 彻底解耦（无默认端口）**：必须显式配置 `remote_socket`、`remote_port`，或在 `~/.ssh/config` 里写明 `RemoteForward`；三者都没有时仅告警并跳过该主机。
 - 单机故障隔离：每台机器运行在独立任务中。配置缺失、别名非法/不存在、缺少 `ssh` 或远端不可达时，只会记录警告并跳过或重试该主机，绝不会拖累 Hub、其他 SSH 主机或直连 Agent。
 - 默认使用 `BatchMode=yes`、`ConnectTimeout=15`、`ConnectionAttempts=1`、`ServerAliveInterval=15`、`ServerAliveCountMax=3`、`TCPKeepAlive=no`、`Compression=no`、`ForwardAgent=no`、`PermitLocalCommand=no`、`ControlMaster=no`、`ControlPath=none`、`ControlPersist=no`、`ExitOnForwardFailure=yes`，按 10s–60s 平缓随机退避（10s → 10–20s → 20–40s → 30–60s 无限重试，稳定 30s 重置为 10s），并在 Hub 退出超时时主动终止残留任务。
 

@@ -27,6 +27,9 @@ mod ssh_tunnel;
 mod state;
 mod temp_proxy;
 mod ws;
+#[cfg(test)]
+#[path = "../../agent/src/ws_connect.rs"]
+mod ws_connect;
 
 #[tokio::main]
 async fn main() {

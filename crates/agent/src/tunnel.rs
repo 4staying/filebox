@@ -1,7 +1,7 @@
 use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream};
-use tokio_tungstenite::{tungstenite::{client::IntoClientRequest, Message, protocol::WebSocketConfig}, connect_async_with_config};
+use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 use filebox_protocol::tunnel::{self, Frame};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -12,15 +12,19 @@ pub async fn run(
 ) -> Result<(), Error> {
     let tcp = tokio::time::timeout(Duration::from_secs(5), dial(port)).await??;
     let _ = tcp.set_nodelay(true);
-    let mut request = url.into_client_request()?;
-    request.headers_mut().insert("x-filebox-ticket", ticket.parse()?);
-    request.headers_mut().insert("x-filebox-agent", agent.parse()?);
     let config = WebSocketConfig::default()
         .max_message_size(Some(tunnel::MAX_WS_MESSAGE))
         .max_frame_size(Some(tunnel::MAX_WS_MESSAGE))
         .write_buffer_size(512 * 1024)
         .read_buffer_size(512 * 1024);
-    let (mut socket, _) = tokio::time::timeout(Duration::from_secs(300), connect_async_with_config(request, Some(config), true)).await??;
+    let (mut socket, _) = tokio::time::timeout(
+        Duration::from_secs(300),
+        crate::ws_connect::connect_hub_ws(
+            &url,
+            &[("x-filebox-ticket", &ticket), ("x-filebox-agent", &agent)],
+            Some(config),
+        ),
+    ).await??;
     tokio::time::timeout(Duration::from_secs(10), socket.send(Message::Binary(tunnel::encode_ready().into()))).await??;
     let (sink, mut source) = socket.split();
     let sink = std::sync::Arc::new(tokio::sync::Mutex::new(sink));

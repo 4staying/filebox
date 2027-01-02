@@ -18,10 +18,8 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_tungstenite::tungstenite::Bytes;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::connect_async_with_config;
 
 use filebox_protocol::link::LinkTiming;
 use filebox_protocol::tunnel_pair::{self, Frame};
@@ -295,7 +293,7 @@ impl LaneOutbound {
     }
 }
 
-type DataSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type DataSocket = crate::ws_connect::HubWebSocket;
 
 fn quic_dialer(
     url: &str, offers: mpsc::Receiver<QuicOffer>, quality: resume::Quality,
@@ -322,10 +320,6 @@ fn quic_dialer(
 }
 
 async fn dial_lane(url: String, agent: String, ticket: String, link: LinkTiming) -> Result<DataSocket, Error> {
-    let mut request = url.into_client_request()?;
-    request.headers_mut().insert("x-filebox-ticket", ticket.parse()?);
-    request.headers_mut().insert("x-filebox-agent", agent.parse()?);
-
     let config = WebSocketConfig::default()
         .max_message_size(Some(resume::MAX_MESSAGE))
         .max_frame_size(Some(resume::MAX_MESSAGE))
@@ -334,7 +328,11 @@ async fn dial_lane(url: String, agent: String, ticket: String, link: LinkTiming)
 
     let (mut socket, _) = tokio::time::timeout(
         link.lane_open(),
-        connect_async_with_config(request, Some(config), true),
+        crate::ws_connect::connect_hub_ws(
+            &url,
+            &[("x-filebox-ticket", &ticket), ("x-filebox-agent", &agent)],
+            Some(config),
+        ),
     )
     .await??;
 

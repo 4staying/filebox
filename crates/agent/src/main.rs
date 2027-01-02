@@ -18,6 +18,7 @@ mod resources;
 mod search;
 mod sysinfo;
 mod temp_store;
+mod ws_connect;
 
 fn agent_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
