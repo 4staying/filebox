@@ -2,6 +2,24 @@
 
 All notable changes to filebox are listed here. Dates are UTC.
 
+## v5.0.0
+
+### SSH reverse tunnels
+- Added fault-isolated Hub-initiated SSH reverse tunnels (`ssh_hosts` in `hub.json`) that run alongside direct outbound Agents with no mode switch. Each host alias runs in its own isolated task, references explicit entries in `~/.ssh/config`, and reconnects forever with gentle 10s–60s randomized backoff. (#183, #184, #187, #188)
+- Added explicit remote forwarding decoupled from `listen_addr` with no hidden default port: recommend private Unix domain sockets (`remote_socket` / `ssh_tunnel_socket`) with safe post-bind-failure stale-socket recovery and `0700` parent directory creation, and retain compatible TCP port forwarding (`remote_port` / `ssh_tunnel_port`, mutually exclusive). (#185, #186, #189)
+- Agent configs using `ssh_tunnel_socket` or `ssh_tunnel_port` no longer need `hub`, `ws://`, `127.0.0.1`, or `FILEBOX_ALLOW_INSECURE_HUB=1`; literal loopback URLs are also exempted. (#185, #189)
+
+### Web port forwarding
+- Disabled QUIC by default so Web forwards use pure WSS unless explicitly enabled on the Hub via `FILEBOX_QUIC_LISTEN_ADDR` (`on`/`true`/`1` or an explicit socket address). (#182, #184)
+- Eliminated pure-WSS standby 2× bulk duplication, skipped spurious `write_path` wakeups on incoming pure ACKs, made Agent QUIC dialer allocation opt-in via `TunnelStart.quic` for instant fail-fast on `wss://`, and scaled BDP window auto-tuning (`1 MiB → 4 MiB`) and 25% `WindowUpdate` cadence for high-RTT links such as 2000ms RTT. (#190)
+
+### Sessions
+- Stopped passive background SQLite FTS sync on view mount, list refresh, session open, or status polling; added single-flight transcript parsing, bounded retries, deterministic pre-header budgets, and Kimi protocol 1.5 loop wire support. (#181)
+
+### Upgrade notes
+- Upgrade Hub and Agents together to benefit from `TunnelStart.quic` and high-RTT BDP window scaling; older peers remain wire-compatible.
+- Existing configuration files keep working unchanged. Each remote `remote_socket` path must only be used by a single Hub instance, and should reside in a private user-owned directory (not `/tmp`).
+
 ## v4.0.0
 
 ### Sessions
