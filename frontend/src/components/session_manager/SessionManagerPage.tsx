@@ -875,7 +875,7 @@ export function SessionManagerPage({
         return (
           <EmptyState
             title={t("sessionManager.contentSearchFailed", {
-              defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Text search failed, so only titles, folders and message previews can be searched right now" /* </FILEBOX_SPECIFIC_CODE> */,
+              defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Text search failed, so only titles, folders and first/last messages can be searched right now" /* </FILEBOX_SPECIFIC_CODE> */,
             })}
             hint={contentSearchError}
             primaryAction={{
@@ -901,7 +901,7 @@ export function SessionManagerPage({
                   query: trimmedQuery,
                 })
               : t("sessionManager.emptySearch", {
-                  defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "No session titles, folders or message previews match “{{query}}”" /* </FILEBOX_SPECIFIC_CODE> */,
+                  defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "No session titles, folders or first/last messages match “{{query}}”" /* </FILEBOX_SPECIFIC_CODE> */,
                   query: trimmedQuery,
                 })
           }
@@ -1219,7 +1219,7 @@ export function SessionManagerPage({
                         defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Search titles, folders, message text or session IDs" /* </FILEBOX_SPECIFIC_CODE> */,
                       })
                     : t("sessionManager.searchPlaceholder", {
-                        defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Search titles, folders, message previews or session IDs" /* </FILEBOX_SPECIFIC_CODE> */,
+                        defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Search titles, folders, first/last messages or session IDs" /* </FILEBOX_SPECIFIC_CODE> */,
                       })
                 }
                 autoComplete="off"
@@ -1296,7 +1296,7 @@ export function SessionManagerPage({
                   tone="warning"
                   title={t("sessionManager.contentSearchFailed", {
                     defaultValue:
-                      /* <FILEBOX_SPECIFIC_CODE> */ "Text search failed, so only titles, folders and message previews can be searched right now" /* </FILEBOX_SPECIFIC_CODE> */,
+                      /* <FILEBOX_SPECIFIC_CODE> */ "Text search failed, so only titles, folders and first/last messages can be searched right now" /* </FILEBOX_SPECIFIC_CODE> */,
                   })}
                   actions={
                     <Button

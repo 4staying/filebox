@@ -450,14 +450,11 @@ fn parse_session_with_status(
             .filter(|message| !message.is_empty())
             .or_else(|| path_basename(&header.cwd))
     });
-    // <FILEBOX_SPECIFIC_CODE>
-    // Display the first user message in the session list preview instead of the last message.
     let summary_text = summary
-        .first_user_message
+        .last_message
         .as_deref()
         .map(|message| truncate_summary(message, 160))
         .filter(|message| !message.is_empty());
-    // </FILEBOX_SPECIFIC_CODE>
     Ok(SessionMeta {
         provider_id: d.provider_id.to_string(),
         session_id: header.id,

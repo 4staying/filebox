@@ -2162,15 +2162,31 @@ fn parse_session_lines(
         }
     }
 
-    // Extract last_active_at from tail lines (reverse order); summary uses first_user_message.
+    // </FILEBOX_SPECIFIC_CODE>
+
+    // Extract last_active_at and summary from tail lines (reverse order)
     let mut last_active_at: Option<i64> = None;
+    let mut summary: Option<String> = None;
+
     for line in tail.iter().rev() {
         let value: Value = match serde_json::from_str(line) {
             Ok(parsed) => parsed,
             Err(_) => continue,
         };
-        if let Some(ts) = value.get("timestamp").and_then(parse_timestamp_to_ms) {
-            last_active_at = Some(ts);
+        if last_active_at.is_none() {
+            last_active_at = value.get("timestamp").and_then(parse_timestamp_to_ms);
+        }
+        if summary.is_none() && value.get("type").and_then(Value::as_str) == Some("response_item") {
+            if let Some(payload) = value.get("payload") {
+                if payload.get("type").and_then(Value::as_str) == Some("message") {
+                    let text = payload.get("content").map(extract_text).unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        summary = Some(text);
+                    }
+                }
+            }
+        }
+        if last_active_at.is_some() && summary.is_some() {
             break;
         }
     }
@@ -2178,11 +2194,6 @@ fn parse_session_lines(
     let last_active_at = last_active_at.or(fallback_last_active);
     let session_id = session_id.or_else(|| infer_session_id_from_filename(path));
     let session_id = session_id?;
-
-    let summary = first_user_message
-        .as_deref()
-        .map(|text| truncate_summary(text, 160));
-    // </FILEBOX_SPECIFIC_CODE>
 
     let title = thread_titles
         .get(&session_id)
@@ -2194,6 +2205,8 @@ fn parse_session_lines(
                 .and_then(path_basename)
                 .map(|v| v.to_string())
         });
+
+    let summary = summary.map(|text| truncate_summary(&text, 160));
 
     Some(SessionMeta {
         provider_id: PROVIDER_ID.to_string(),

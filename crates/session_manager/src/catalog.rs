@@ -21,8 +21,7 @@ use crate::sync_utils::MutexExt;
 pub type FingerprintMap = HashMap<(String, String), (u64, Option<i64>, crate::session_manager::SessionMeta)>;
 
 /// Parser format generation (tracks upstream version). Bump when cached metadata semantics change.
-/// 40068: summary now stores the first user message instead of the last message.
-pub const PARSE_VERSION: i64 = 40068;
+pub const PARSE_VERSION: i64 = 40067;
 const CATALOG_SCHEMA_VERSION: i64 = 1;
 pub const DEFAULT_MIRROR_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 

@@ -720,7 +720,6 @@ fn parse_jsonl_session_with_status(path: &Path, status: &mut ScanStatus) -> Opti
     let (head, tail) = status.record(read_head_tail_lines(path, 30, 10))?;
 
     let mut first_user_msg: Option<String> = None;
-    /* <FILEBOX_SPECIFIC_CODE> */ let mut first_user_summary: Option<String> = None; /* </FILEBOX_SPECIFIC_CODE> */
     let mut first_ts: Option<i64> = None;
     let mut last_ts: Option<i64> = None;
     let mut session_id: Option<String> = None;
@@ -778,7 +777,6 @@ fn parse_jsonl_session_with_status(path: &Path, status: &mut ScanStatus) -> Opti
         if first_user_msg.is_none() {
             if let Some(("user", text)) = jsonl_message(&value) {
                 first_user_msg = Some(truncate_summary(&text, TITLE_MAX_CHARS));
-                /* <FILEBOX_SPECIFIC_CODE> */ first_user_summary = Some(truncate_summary(&text, 160)); /* </FILEBOX_SPECIFIC_CODE> */
             }
         }
     }
@@ -826,13 +824,7 @@ fn parse_jsonl_session_with_status(path: &Path, status: &mut ScanStatus) -> Opti
         provider_id: PROVIDER_ID.to_string(),
         session_id,
         title: title.or_else(|| first_user_msg.clone()),
-        /* <FILEBOX_SPECIFIC_CODE> */
-        // Display the first user message in the session list preview instead of the last message.
-        summary: {
-            let _ = last_msg;
-            first_user_summary.or(first_user_msg)
-        },
-        /* </FILEBOX_SPECIFIC_CODE> */
+        summary: last_msg.or(first_user_msg),
         project_dir: cwd,
         created_at: first_ts,
         last_active_at: last_ts.or(first_ts),

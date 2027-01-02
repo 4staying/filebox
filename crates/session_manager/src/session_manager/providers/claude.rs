@@ -240,9 +240,9 @@ pub(super) fn scan_session_file(path: &Path) -> std::io::Result<Option<SessionMe
         }
     }
 
-    // <FILEBOX_SPECIFIC_CODE>
-    // Extract last_active_at and custom-title from tail lines; summary uses first_user_message.
+    // Extract last_active_at, summary, and custom-title from tail lines (reverse order).
     let mut last_active_at: Option<i64> = None;
+    let mut summary: Option<String> = None;
     let mut custom_title: Option<String> = None;
 
     for line in tail.iter().rev() {
@@ -263,11 +263,26 @@ pub(super) fn scan_session_file(path: &Path) -> std::io::Result<Option<SessionMe
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
         }
-        if last_active_at.is_some() && custom_title.is_some() {
+        if summary.is_none() {
+            if value.get("isMeta").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            if let Some(message) = value.get("message") {
+                let text = message.get("content").map(extract_text).unwrap_or_default();
+                let trimmed = text.trim();
+                // A local command run last, such as `/model`, ends the file with its command and output.
+                if !trimmed.is_empty()
+                    && !trimmed.starts_with("<command-name>")
+                    && !is_injected_text(trimmed)
+                {
+                    summary = Some(text);
+                }
+            }
+        }
+        if last_active_at.is_some() && summary.is_some() && custom_title.is_some() {
             break;
         }
     }
-    // </FILEBOX_SPECIFIC_CODE>
 
     // `/cd` moved the session; the last relocated record wins over the cwd the
     // transcript started with. Sessions without a relocated record keep that cwd.
@@ -283,13 +298,6 @@ pub(super) fn scan_session_file(path: &Path) -> std::io::Result<Option<SessionMe
         return Ok(None);
     };
 
-    // <FILEBOX_SPECIFIC_CODE>
-    // Display the first user message in the session list preview instead of the last message.
-    let summary = first_user_message
-        .as_deref()
-        .map(|text| truncate_summary(text, 160));
-    // </FILEBOX_SPECIFIC_CODE>
-
     // Title priority: custom-title > first user message > AI title > directory basename
     let title = custom_title
         .or(head_custom_title)
@@ -302,6 +310,8 @@ pub(super) fn scan_session_file(path: &Path) -> std::io::Result<Option<SessionMe
                 .and_then(path_basename)
                 .map(|v| v.to_string())
         });
+
+    let summary = summary.map(|text| truncate_summary(&text, 160));
 
     Ok(Some(SessionMeta {
         provider_id: PROVIDER_ID.to_string(),
