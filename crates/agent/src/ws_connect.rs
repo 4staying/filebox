@@ -78,11 +78,6 @@ pub fn parse_unix_ws_url(url: &str) -> Option<(&str, String)> {
     Some((socket_path, format!("ws://localhost/ws/{route}")))
 }
 
-pub fn is_unix_hub_url(url: &str) -> bool {
-    url.strip_prefix("unix://")
-        .is_some_and(|path| path.starts_with('/'))
-}
-
 pub async fn connect_hub_ws(
     url: &str,
     headers: &[(&str, &str)],

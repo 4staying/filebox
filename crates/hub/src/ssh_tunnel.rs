@@ -728,6 +728,8 @@ fn build_ssh_args(alias: &str, listen_addr: SocketAddr, target: &RemoteForwardTa
 
 fn build_ssh_cleanup_args(alias: &str, cleanup_cmd: &str) -> Vec<String> {
     let mut args = build_ssh_base_options();
+    args.push("-o".to_string());
+    args.push("ClearAllForwardings=yes".to_string());
     args.push("--".to_string());
     args.push(alias.to_string());
     args.push(cleanup_cmd.to_string());
@@ -745,6 +747,7 @@ async fn cleanup_stale_remote_socket(alias: &str, socket_path: &str) {
         Command::new("ssh")
             .args(&args)
             .stdin(Stdio::null())
+            .stdout(Stdio::null())
             .kill_on_drop(true)
             .output(),
     )
@@ -1079,8 +1082,10 @@ async fn supervise_host(
         }
 
         // Only clean up a stale Unix socket (and ensure its parent dir exists
-        // with mode 0700) after an actual forwarding bind failure so we never
-        // interfere with another live Hub instance.
+        // with mode 0700) after an actual forwarding bind failure rather than
+        // blindly before every connect. Note: `test -S` cannot distinguish a
+        // stale socket from a live listener, so each remote_socket path must
+        // only be used by a single Hub instance.
         if forward_bind_failed.load(std::sync::atomic::Ordering::Acquire) {
             if let RemoteForwardTarget::Socket(socket_path) = &target {
                 cleanup_stale_remote_socket(&alias, socket_path).await;
@@ -1448,6 +1453,11 @@ mod tests {
         );
         let r_idx = with_sock.iter().position(|a| a == "-R").unwrap();
         assert_eq!(with_sock[r_idx + 1], "/home/me/hub.sock:127.0.0.1:3000");
+
+        let cleanup_args = build_ssh_cleanup_args("cluster-a", "true");
+        assert!(cleanup_args.iter().any(|a| a == "ClearAllForwardings=yes"));
+        assert!(!cleanup_args.iter().any(|a| a == "-R"));
+        assert_eq!(&cleanup_args[cleanup_args.len() - 3..], &["--", "cluster-a", "true"]);
 
         let without_r = build_ssh_args("cluster-a", addr, &RemoteForwardTarget::FromSshConfig);
         assert!(!without_r.iter().any(|a| a == "-R"));

@@ -557,6 +557,18 @@ mod tests {
         assert_eq!(build_ws_url("hub.example.com:3000"), "ws://hub.example.com:3000/ws/agent");
     }
 
+    #[test]
+    fn passes_through_unix_socket_url() {
+        assert_eq!(
+            build_ws_url("unix:///home/me/.local/share/filebox/hub.sock"),
+            "unix:///home/me/.local/share/filebox/hub.sock/ws/agent"
+        );
+        assert_eq!(
+            build_ws_url("unix:///home/ws/agent/hub.sock/"),
+            "unix:///home/ws/agent/hub.sock/ws/agent"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn file_jobs_bound_queue_and_blocking_concurrency() {
         let admission = Arc::new(Semaphore::new(6));

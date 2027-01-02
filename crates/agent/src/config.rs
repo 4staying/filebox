@@ -397,10 +397,14 @@ fn expand_home(value: &str) -> PathBuf {
 }
 
 fn enforce_secure_hub_url(hub_url: &str) {
-    if is_secure_hub_url(hub_url)
-        || is_loopback_hub_url(hub_url)
-        || crate::ws_connect::is_unix_hub_url(hub_url)
-    {
+    if let Some(socket_path) = hub_url.strip_prefix("unix://") {
+        if let Err(error) = validate_ssh_tunnel_socket(socket_path) {
+            eprintln!("[agent] FATAL: invalid Unix socket hub URL '{}': {error}", hub_url);
+            std::process::exit(1);
+        }
+        return;
+    }
+    if is_secure_hub_url(hub_url) || is_loopback_hub_url(hub_url) {
         return;
     }
 

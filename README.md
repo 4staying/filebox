@@ -323,10 +323,12 @@ continue to connect normally at the same time — no mode switch is needed:
     `{"host": "my-cluster", "remote_socket": "/home/you/.local/share/filebox/hub.sock"}`
     — no TCP port collisions on shared clusters, absolute path required (≤ 103
     bytes, no `~`, `..`, or `:`). Only after a forwarding bind failure, the
-    hub runs a safe one-shot cleanup (`umask 077 && mkdir -p -- '<parent>'`
+    hub runs a one-shot cleanup (`umask 077 && mkdir -p -- '<parent>'`
     and unlinks `<sock>` only if it is a real non-symlink socket) so stale
-    half-open `sshd` sockets recover immediately without root or affecting
-    other files or concurrent hubs.
+    half-open `sshd` sockets recover immediately without root or touching
+    non-socket files. **Each remote `remote_socket` path must only be used by
+    a single Hub instance** (cleanup cannot distinguish a stale socket from a
+    live listener held by another Hub).
   - Explicit TCP port (`{"host": "my-cluster", "remote_port": 28983}`):
     mutually exclusive with `remote_socket`; forwards remote `127.0.0.1:28983`
     to the hub's local address.
