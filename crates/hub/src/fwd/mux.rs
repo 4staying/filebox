@@ -820,9 +820,10 @@ impl AsyncRead for MuxStream {
                     this.received_any_data.store(true, Ordering::Release);
                     let wire_len = raw_frame.len().saturating_sub(MUX_HEADER_LEN);
                     this.consumed_since_update += wire_len;
-                    if this.consumed_since_update >= this.target_window / 2 {
+                    let link = this.lane.quality.current();
+                    if this.consumed_since_update >= this.target_window / link.window_update_divisor() {
                         let mut increment = this.consumed_since_update;
-                        if this.window_started.elapsed() < Duration::from_millis(500)
+                        if this.window_started.elapsed() < link.window_grow_interval()
                             && this.target_window < MUX_MAX_WINDOW as usize
                         {
                             let next_window = (this.target_window * 2).min(MUX_MAX_WINDOW as usize);
@@ -1196,8 +1197,9 @@ async fn establish_lane(
         (Some(token), Some(dial))
     } else { (None, None) };
     let lane = uuid::Uuid::new_v4();
+    let quic = epoch.and_then(|epoch| super::quic::repair(&state, &agent, generation, epoch, lane));
     let open = match epoch {
-        Some(epoch) => HubMessage::TunnelStart { epoch, lane, ticket, mirror },
+        Some(epoch) => HubMessage::TunnelStart { epoch, lane, ticket, mirror, quic: quic.is_some() },
         None => HubMessage::TunnelMuxOpen { ticket, compression: true, mirror: None },
     };
     if !inner.agents.send_to_agent(&agent, open) {
@@ -1206,7 +1208,6 @@ async fn establish_lane(
     drop(inner);
     let cancel = generation_cancel.child_token();
     let paths = resume::Paths::new(pool_ready);
-    let quic = epoch.and_then(|epoch| super::quic::repair(&state, &agent, generation, epoch, lane));
     let repair = epoch.map(|epoch| -> resume::Repair<WebSocket> {
         let cancel = cancel.clone();
         let paths = paths.clone();

@@ -9,7 +9,7 @@ use filebox_protocol::message::QuicOffer;
 
 struct Lane {
     slots: [mpsc::Sender<String>; 2],
-    quic: mpsc::Sender<QuicOffer>,
+    quic: Option<mpsc::Sender<QuicOffer>>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Lane {
@@ -65,10 +65,10 @@ impl ForwardRuntime {
 
     pub fn offer_quic(&self, epoch: Uuid, id: Uuid, offer: QuicOffer) {
         if self.epoch != Some(epoch) || self.suspended.borrow().is_some() { return; }
-        if let Some(lane) = self.lanes.get(&id) {
+        if let Some(tx) = self.lanes.get(&id).and_then(|lane| lane.quic.as_ref()) {
             // Backpressure here must never delay the control socket. The Hub
             // retries with a fresh credential on timeout.
-            let _ = lane.quic.try_send(offer);
+            let _ = tx.try_send(offer);
         }
     }
 
@@ -84,7 +84,8 @@ impl ForwardRuntime {
 
     #[allow(clippy::too_many_arguments)]
     pub fn start(&mut self, epoch: Uuid, id: Uuid, url: String, agent: String, ticket: String,
-        mirror: Option<String>, policy: crate::tunnel_mux::ForwardPolicy, link: LinkTiming) -> bool {
+        mirror: Option<String>, policy: crate::tunnel_mux::ForwardPolicy, link: LinkTiming,
+        quic_enabled: bool) -> bool {
         self.lanes.retain(|_, lane| !lane.task.is_finished());
         if self.epoch != Some(epoch) || self.suspended.borrow().is_some()
             || self.lanes.contains_key(&id) || self.lanes.len() >= 8 {
@@ -93,7 +94,12 @@ impl ForwardRuntime {
         let (a, rx_a) = mpsc::channel(1);
         let (b, rx_b) = mpsc::channel(1);
         let mut lease = self.suspended.subscribe();
-        let (quic, offers) = mpsc::channel(1);
+        let (quic, offers) = if quic_enabled {
+            let (tx, rx) = mpsc::channel(1);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let run = crate::tunnel_mux::run_lane(url, agent, ticket, mirror, true, policy,
             self.admission.clone(), self.bandwidth.clone(), link, Some(crate::tunnel_mux::Recovery {
                 slots: [rx_a, rx_b], lease: lease.clone(), offers,
@@ -135,7 +141,7 @@ mod tests {
         let (a,mut rx) = mpsc::channel(1);
         let (b,_other) = mpsc::channel(1);
         let (quic, mut offers) = mpsc::channel(1);
-        runtime.lanes.insert(id,Lane { slots: [a,b], quic, task: tokio::spawn(std::future::pending()) });
+        runtime.lanes.insert(id,Lane { slots: [a,b], quic: Some(quic), task: tokio::spawn(std::future::pending()) });
         let offer = QuicOffer { ticket: Uuid::new_v4(), port: 443, cert_der: vec![1] };
         runtime.offer_quic(Uuid::new_v4(), id, offer.clone());
         runtime.offer_quic(epoch, Uuid::new_v4(), offer.clone());

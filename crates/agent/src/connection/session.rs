@@ -270,7 +270,7 @@ impl<'a> ConnectionSession<'a> {
                 }
                 Ok(())
             }
-            HubMessage::TunnelStart { epoch, lane, ticket, mirror } => {
+            HubMessage::TunnelStart { epoch, lane, ticket, mirror, quic } => {
                 let policy = crate::tunnel_mux::ForwardPolicy {
                     enabled: self.runtime.port_forward,
                     trusted_ports: self.runtime.resource_mgr.trusted_ports.clone(),
@@ -278,7 +278,7 @@ impl<'a> ConnectionSession<'a> {
                 };
                 let url = format!("{}-data", build_ws_url(&self.runtime.hub_url));
                 if self.runtime.port_forward && self.runtime.forwarding.start(epoch, lane, url,
-                    self.runtime.stable_agent_id.clone(), ticket.clone(), mirror.clone(), policy, self.link.current()) {
+                    self.runtime.stable_agent_id.clone(), ticket.clone(), mirror.clone(), policy, self.link.current(), quic) {
                     return Ok(());
                 }
                 for ticket in std::iter::once(ticket).chain(mirror) {

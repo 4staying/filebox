@@ -184,16 +184,17 @@ impl Shared {
                 return tx.send((codec.binary)(frame)).await.map_err(|_| invalid());
             }
             // During a long one-way transfer the only incoming frames may
-            // be ACKs. They prove liveness, but do not invite another ACK.
+            // be ACKs. They prove liveness, never enqueue new WS frames, and
+            // must not wake both write_path loops for futile BTreeMap scans.
             let _ = tx.try_send((codec.heartbeat)());
-        } else {
-            // Reserve before committing delivery. Queue insertion and the
-            // ACK update are synchronous under the same lock across paths.
-            let permit = tx.reserve().await.map_err(|_| invalid())?;
-            let mut journal = self.journal.lock().unwrap();
-            if let Some(body) = journal.dispatch(raw, quality)? {
-                permit.send((codec.binary)(body));
-            }
+            return Ok(());
+        }
+        // Reserve before committing delivery. Queue insertion and the
+        // ACK update are synchronous under the same lock across paths.
+        let permit = tx.reserve().await.map_err(|_| invalid())?;
+        let body = self.journal.lock().unwrap().dispatch(raw, quality)?;
+        if let Some(body) = body {
+            permit.send((codec.binary)(body));
         }
         self.wake();
         Ok(())
@@ -466,5 +467,15 @@ mod tests {
         assert_eq!(q.current(), LinkTiming::Slow);
         for _ in 0..8 { q.observe(Duration::from_millis(5)); }
         assert_eq!(q.current(), LinkTiming::Normal);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connect_fails_fast_when_quic_is_disabled() {
+        let started = Instant::now();
+        let primary: Dial<(), &'static str> = Box::pin(async { Err("ws_failed") });
+        let secondary: Dial<(), &'static str> = Box::pin(async { Err("ws_failed_2") });
+        let result = connect(primary, Some(secondary), None, Duration::from_secs(30)).await;
+        assert!(matches!(result, Err("ws_failed" | "ws_failed_2")));
+        assert_eq!(started.elapsed(), Duration::ZERO);
     }
 }

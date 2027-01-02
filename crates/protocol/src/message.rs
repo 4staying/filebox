@@ -242,7 +242,17 @@ pub enum HubMessage {
     /// Never sent unless the registration negotiated resumable mux v3.
     TunnelProbe { measured_ms: u64 },
     TunnelLease { epoch: uuid::Uuid },
-    TunnelStart { epoch: uuid::Uuid, lane: uuid::Uuid, ticket: String, mirror: Option<String> },
+    TunnelStart {
+        epoch: uuid::Uuid,
+        lane: uuid::Uuid,
+        ticket: String,
+        mirror: Option<String>,
+        /// True only when the Hub has QUIC enabled and will send `TunnelQuic`
+        /// offers. Omitted on the wire when false so legacy agents stay identical
+        /// and pure-WSS lanes avoid allocating unused QUIC dialer state.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quic: bool,
+    },
     /// Single-use credential and ephemeral trust anchor delivered only over
     /// the authenticated control connection. The host always comes from Agent config.
     TunnelQuic { epoch: uuid::Uuid, lane: uuid::Uuid, offer: QuicOffer },
@@ -395,6 +405,35 @@ mod tests {
     fn round_trip_hub(msg: &HubMessage) -> HubMessage {
         let json = serde_json::to_string(msg).unwrap();
         serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn tunnel_start_omits_false_quic_and_defaults_missing_field() {
+        let epoch = uuid::Uuid::new_v4();
+        let lane = uuid::Uuid::new_v4();
+        let off = HubMessage::TunnelStart {
+            epoch,
+            lane,
+            ticket: "t".into(),
+            mirror: None,
+            quic: false,
+        };
+        let json = serde_json::to_string(&off).unwrap();
+        assert!(!json.contains("\"quic\""), "expected quic=false omitted: {json}");
+        let parsed: HubMessage = serde_json::from_str(&json).unwrap();
+        assert!(matches!(parsed, HubMessage::TunnelStart { quic: false, .. }));
+
+        let on = HubMessage::TunnelStart {
+            epoch,
+            lane,
+            ticket: "t".into(),
+            mirror: Some("m".into()),
+            quic: true,
+        };
+        let json_on = serde_json::to_string(&on).unwrap();
+        assert!(json_on.contains("\"quic\":true"), "expected quic=true present: {json_on}");
+        let parsed_on: HubMessage = serde_json::from_str(&json_on).unwrap();
+        assert!(matches!(parsed_on, HubMessage::TunnelStart { quic: true, .. }));
     }
 
     #[test]

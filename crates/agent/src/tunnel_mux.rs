@@ -348,7 +348,7 @@ async fn dial_lane(url: String, agent: String, ticket: String, link: LinkTiming)
 pub struct Recovery {
     pub slots: [mpsc::Receiver<String>; 2],
     pub lease: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
-    pub offers: mpsc::Receiver<QuicOffer>,
+    pub offers: Option<mpsc::Receiver<QuicOffer>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -371,7 +371,7 @@ pub async fn run_lane(
     let (primary, secondary) = (dial(ticket), mirror.map(dial));
     let lease = recovery.as_ref().map(|r| r.lease.clone());
     let transport = if let Some(Recovery { slots, offers, .. }) = recovery {
-        let quic = quic_dialer(&url, offers, quality.clone());
+        let quic = offers.and_then(|offers| quic_dialer(&url, offers, quality.clone()));
         let slots = slots.map(|rx| Arc::new(tokio::sync::Mutex::new(rx)));
         let dial_quality = quality.clone();
         let repair: resume::Repair<_> = Arc::new(move |slot| {
@@ -695,6 +695,7 @@ async fn run_stream<R, W>(
     let tx_outbound = outbound.clone();
     let tx_cancelled = cancelled.clone();
     let tx_window_notify = send_window_notify.clone();
+    let rx_quality = quality.clone();
     let to_hub = async move {
         let mut buf = vec![0u8; tunnel_mux::MUX_MAX_DATA_CHUNK];
         let mut compressor = AdaptiveCompressor::new(compression);
@@ -782,9 +783,10 @@ async fn run_stream<R, W>(
                     }
 
                     consumed_since_update += wire_charge;
-                    if consumed_since_update >= target_window / 2 {
+                    let link = rx_quality.current();
+                    if consumed_since_update >= target_window / link.window_update_divisor() {
                         let mut increment = consumed_since_update;
-                        if window_started.elapsed() < Duration::from_millis(500)
+                        if window_started.elapsed() < link.window_grow_interval()
                             && target_window < MUX_MAX_WINDOW as usize
                         {
                             let next_window = (target_window * 2).min(MUX_MAX_WINDOW as usize);
