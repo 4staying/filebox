@@ -31,6 +31,9 @@ import {
   formatShortDateTime,
   getBaseName,
   getSessionLastText,
+  /* <FILEBOX_SPECIFIC_CODE> */
+  getSessionPreviewKind,
+  /* </FILEBOX_SPECIFIC_CODE> */
   highlightText,
   highlightTextRanges,
   isArchivedSession,
@@ -133,7 +136,10 @@ export function SessionItem({
 
   const title = formatSessionTitle(session);
   const untitled = !session.title && !session.projectDir;
-  const lastText = getSessionLastText(session);
+  /* <FILEBOX_SPECIFIC_CODE> */
+  const previewText = getSessionLastText(session);
+  const previewKind = getSessionPreviewKind(session.providerId);
+  /* </FILEBOX_SPECIFIC_CODE> */
   const primarySnippet = contentHit?.snippets[0];
   const snippet = primarySnippet?.text;
   /* <FILEBOX_SPECIFIC_CODE> */const extraSnippets = extraSnippetsOf(contentHit);/* </FILEBOX_SPECIFIC_CODE> */
@@ -145,12 +151,12 @@ export function SessionItem({
     ? getBaseName(session.projectDir)
     : t("sessionManager.unknownDirectory", { defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Unknown directory" /* </FILEBOX_SPECIFIC_CODE> */ });
   const hasMeta =
-    /* <FILEBOX_SPECIFIC_CODE> */showDir || Boolean(snippet || lastText) || archived;/* </FILEBOX_SPECIFIC_CODE> */
+    /* <FILEBOX_SPECIFIC_CODE> */showDir || Boolean(snippet || previewText) || archived;/* </FILEBOX_SPECIFIC_CODE> */
   const appId = isSessionAppId(session.providerId) ? session.providerId : null;
 
   const tip = [
     title,
-    snippet ?? lastText,
+    snippet ?? previewText,
     t("sessionManager.rowTimes", {
       defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Last active {{last}}, Created {{created}}" /* </FILEBOX_SPECIFIC_CODE> */,
       last: formatShortDateTime(lastActive) || "-",
@@ -210,7 +216,7 @@ export function SessionItem({
               <>
                 <Folder /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"height": 14, "width": 14, "flexShrink": 0})}/* </FILEBOX_SPECIFIC_CODE> */ strokeWidth={1.5} />
                 <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "overflow": "hidden", "textOverflow": "ellipsis"})}/* </FILEBOX_SPECIFIC_CODE> */>{dirName}</span>
-                {(snippet || lastText) && (
+                {(snippet || previewText) && (
                   <span aria-hidden="true" /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"flexShrink": 0})}/* </FILEBOX_SPECIFIC_CODE> */>
                     ·
                   </span>
@@ -233,13 +239,20 @@ export function SessionItem({
                   })}
               </span>
             ) : (
-              lastText && (
+              previewText && (
                 <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "overflow": 'hidden', "textOverflow": 'ellipsis', "whiteSpace": 'nowrap'})}/* </FILEBOX_SPECIFIC_CODE> */>
                   {/* <FILEBOX_SPECIFIC_CODE> */}
-                  {t("sessionManager.firstPrefix", {
-                    defaultValue: "First: {{text}}",
-                    text: lastText,
-                  })}
+                  {previewKind === "first"
+                    ? t("sessionManager.firstPrefix", {
+                        defaultValue: "First: {{text}}",
+                        text: previewText,
+                      })
+                    : previewKind === "last"
+                      ? t("sessionManager.lastPrefix", {
+                          defaultValue: "Last: {{text}}",
+                          text: previewText,
+                        })
+                      : previewText}
                   {/* </FILEBOX_SPECIFIC_CODE> */}
                 </span>
               )

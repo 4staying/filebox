@@ -9,7 +9,7 @@ export interface SessionSettingsShape {
   sessionContentSearchEnabled: boolean;
 }
 
-const SETTINGS_KEY = ["sessionManagerSettings"] as const;
+export const SETTINGS_KEY = ["sessionManagerSettings"] as const;
 
 export function useSettingsQuery() {
   const sessionsApi = useSessionsApi();

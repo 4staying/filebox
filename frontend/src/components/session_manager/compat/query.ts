@@ -1,7 +1,7 @@
 // Source baseline: farion1231/cc-switch v4.0.67 (commit 60e977cdca622636e9b0a7400de2b8a85625a070); session list and settings queries.
 // Filebox custom compatibility module (browser + theme tokens, no Tauri/Radix/Tailwind/cc-switch settings).
 // <FILEBOX_SPECIFIC_CODE>
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "../queryRuntime";
 import { useSessionsApi } from "../api/sessions";
 import { useSessionTransport } from "../api/transport";
@@ -56,8 +56,10 @@ export function useSessionsQuery(options?: { defer?: boolean; deferRef?: { reado
   const supportsScanTasks = sessionsApi.supportsScanTasks;
   const prevListRevision = useRef<number | null>(null);
   const pendingRefresh = useRef(false);
-  const internalDeferRef = useRef(Boolean(options?.defer));
-  internalDeferRef.current = Boolean(options?.defer ?? options?.deferRef?.current);
+  const internalDeferRef = useRef(Boolean(options?.defer ?? options?.deferRef?.current));
+  useLayoutEffect(() => {
+    internalDeferRef.current = Boolean(options?.defer ?? options?.deferRef?.current);
+  });
 
   useEffect(() => {
     if (!supportsScanTasks) return;

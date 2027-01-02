@@ -186,13 +186,39 @@ export const formatSessionTitle = (session: SessionMeta) => {
   );
 };
 
-/** 第二行的「最后：…」：summary 和标题相同时不写。 */
+/** 第二行的预览：与标题相同（或标题是其 80 字截断前缀）时不重复写。 */
 export const getSessionLastText = (session: SessionMeta) => {
   const summary = session.summary?.trim();
   if (!summary) return "";
-  if (summary === formatSessionTitle(session).trim()) return "";
+  const title = formatSessionTitle(session).trim();
+  if (summary === title) return "";
+  /* <FILEBOX_SPECIFIC_CODE> */
+  if (title.endsWith("...") && title.length > 3 && summary.startsWith(title.slice(0, -3))) {
+    return "";
+  }
+  /* </FILEBOX_SPECIFIC_CODE> */
   return summary;
 };
+
+/* <FILEBOX_SPECIFIC_CODE> */
+const FIRST_USER_MESSAGE_PROVIDERS = new Set([
+  "codex",
+  "claude",
+  "pi",
+  "omp",
+  "stepcode",
+  "hermes",
+  "codebuddy",
+  "workbuddy",
+  "agy",
+]);
+
+export const getSessionPreviewKind = (providerId: string): "first" | "last" | "summary" => {
+  if (FIRST_USER_MESSAGE_PROVIDERS.has(providerId)) return "first";
+  if (providerId === "kimi") return "last";
+  return "summary";
+};
+/* </FILEBOX_SPECIFIC_CODE> */
 
 /**
  * 分组用的目录 key：去掉末尾分隔符；Windows 路径（盘符或 UNC 开头）不分大小写、

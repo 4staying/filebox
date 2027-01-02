@@ -7,6 +7,7 @@ import { Button } from "./ui/button";
 import { Notice } from "./ui/notice";
 import { Check, ChevronDown, Loader2, Pause, Play, RefreshCw, X } from "./icons";
 import { APP_DISPLAY_NAME } from "./compat/AppGlyph";
+import { SETTINGS_KEY } from "./compat/useSettings";
 import { useQueryClient } from "./queryRuntime";
 import type { SessionProviderStatus, SessionScanSnapshot } from "./api/protocol";
 import {
@@ -269,9 +270,9 @@ export const ScanProgress = memo(function ScanProgress({ compact, readerOpen }: 
         )}
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
           <Button size="compact" variant="neutral" disabled={state.actionPending} onClick={() => {
-            void controller.rebuildIndex().then(() =>
-              queryClient.invalidateQueries({ queryKey: ["sessionManagerSettings"] }),
-            );
+            void controller.rebuildIndex().then((ok) => {
+              if (ok) void queryClient.invalidateQueries({ queryKey: SETTINGS_KEY });
+            });
           }}>
             <RefreshCw /> Rebuild index
           </Button>

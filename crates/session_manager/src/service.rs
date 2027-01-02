@@ -271,13 +271,9 @@ impl SessionManagerService {
                 }).collect(),
                 match_count: h.match_count,
             }).collect(),
-            status: {
-                let mut status = search::detailed_status();
-                status.running = result.status.running || status.running;
-                status.processed = result.status.processed.max(status.processed);
-                status.total = result.status.total.max(status.total);
-                status
-            },
+            /* <FILEBOX_SPECIFIC_CODE> */
+            status: search::detailed_status(),
+            /* </FILEBOX_SPECIFIC_CODE> */
         })
     }
 

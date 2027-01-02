@@ -247,8 +247,8 @@ export class ScanProgressController {
     }
   }
 
-  private async runAction(fn: () => Promise<SessionManagerResponse>, resetsEpoch = false) {
-    if (this.state.actionPending) return;
+  private async runAction(fn: () => Promise<SessionManagerResponse>, resetsEpoch = false): Promise<boolean> {
+    if (this.state.actionPending) return false;
     if (resetsEpoch) {
       this.epoch++;
       if (this.abort) {
@@ -261,14 +261,16 @@ export class ScanProgressController {
     this.patch({ actionPending: true });
     try {
       const res = await fn();
-      if (runEpoch !== this.epoch) return;
+      if (runEpoch !== this.epoch) return false;
       if (res.type === "session_scan") this.applySnapshot(res.status, true);
       else if (res.type === "index_status") this.patch({ indexStatus: res.status });
       this.refreshNow();
+      return true;
     } catch (error) {
       if (runEpoch === this.epoch) {
         this.patch({ transportError: error instanceof Error ? error.message : String(error) });
       }
+      return false;
     } finally {
       if (runEpoch === this.epoch) this.patch({ actionPending: false });
     }

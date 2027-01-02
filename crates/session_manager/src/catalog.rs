@@ -89,21 +89,31 @@ struct Mirror {
 impl Mirror {
     fn insert(&mut self, meta: SessionMeta, generation: u64, budget: usize) {
         let pk = primary_key(&meta);
-        let existed = self.by_id.contains_key(&pk);
-        if !self.complete && !existed {
-            // Already over budget once: never grow the mirror beyond the bounded subset.
+        let bytes = row_overhead(&meta);
+        let Some(old_bytes) = self.by_id.get(&pk).map(row_overhead) else {
+            if !self.complete {
+                // Already over budget once: never grow the mirror beyond the bounded subset.
+                return;
+            }
+            if self.approx_bytes.saturating_add(bytes) > budget {
+                // Budget exhausted: mirror holds a bounded subset; SQL fallback serves exact pages.
+                self.complete = false;
+                return;
+            }
+            self.approx_bytes = self.approx_bytes.saturating_add(bytes);
+            self.ordered.insert(sort_key(&meta), pk.clone());
+            self.gens.insert(pk.clone(), generation);
+            self.by_id.insert(pk, meta);
+            return;
+        };
+        if self.approx_bytes.saturating_sub(old_bytes).saturating_add(bytes) > budget {
+            self.complete = false;
             return;
         }
         if let Some(old) = self.by_id.remove(&pk) {
             self.ordered.remove(&sort_key(&old));
             self.gens.remove(&pk);
             self.approx_bytes = self.approx_bytes.saturating_sub(row_overhead(&old));
-        }
-        let bytes = row_overhead(&meta);
-        if self.approx_bytes.saturating_add(bytes) > budget {
-            // Budget exhausted: mirror holds a bounded subset; SQL fallback serves exact pages.
-            self.complete = false;
-            return;
         }
         self.approx_bytes = self.approx_bytes.saturating_add(bytes);
         self.ordered.insert(sort_key(&meta), pk.clone());

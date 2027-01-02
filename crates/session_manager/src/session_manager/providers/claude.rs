@@ -240,9 +240,9 @@ pub(super) fn scan_session_file(path: &Path) -> std::io::Result<Option<SessionMe
         }
     }
 
-    // Extract last_active_at, summary, and custom-title from tail lines (reverse order).
+    // <FILEBOX_SPECIFIC_CODE>
+    // Extract last_active_at and custom-title from tail lines; summary uses first_user_message.
     let mut last_active_at: Option<i64> = None;
-    let mut summary: Option<String> = None;
     let mut custom_title: Option<String> = None;
 
     for line in tail.iter().rev() {
@@ -263,26 +263,11 @@ pub(super) fn scan_session_file(path: &Path) -> std::io::Result<Option<SessionMe
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
         }
-        if summary.is_none() {
-            if value.get("isMeta").and_then(Value::as_bool) == Some(true) {
-                continue;
-            }
-            if let Some(message) = value.get("message") {
-                let text = message.get("content").map(extract_text).unwrap_or_default();
-                let trimmed = text.trim();
-                // A local command run last, such as `/model`, ends the file with its command and output.
-                if !trimmed.is_empty()
-                    && !trimmed.starts_with("<command-name>")
-                    && !is_injected_text(trimmed)
-                {
-                    summary = Some(text);
-                }
-            }
-        }
-        if last_active_at.is_some() && summary.is_some() && custom_title.is_some() {
+        if last_active_at.is_some() && custom_title.is_some() {
             break;
         }
     }
+    // </FILEBOX_SPECIFIC_CODE>
 
     // `/cd` moved the session; the last relocated record wins over the cwd the
     // transcript started with. Sessions without a relocated record keep that cwd.
@@ -300,7 +285,6 @@ pub(super) fn scan_session_file(path: &Path) -> std::io::Result<Option<SessionMe
 
     // <FILEBOX_SPECIFIC_CODE>
     // Display the first user message in the session list preview instead of the last message.
-    let _ = summary;
     let summary = first_user_message
         .as_deref()
         .map(|text| truncate_summary(text, 160));
