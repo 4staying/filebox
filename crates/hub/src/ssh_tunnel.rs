@@ -34,6 +34,7 @@ const CONNECT_TIMEOUT_SECS: u64 = 15;
 const SERVER_ALIVE_INTERVAL_SECS: u64 = 15;
 const SERVER_ALIVE_COUNT_MAX: u64 = 3;
 const SSH_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(20);
 const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_INCLUDE_DEPTH: usize = 8;
 const MAX_CONFIG_FILES_VISITED: usize = 64;
@@ -46,9 +47,9 @@ pub struct SshSupervisor {
     tasks: Vec<JoinHandle<()>>,
 }
 
-struct AbortOnDrop(JoinHandle<()>);
+struct AbortOnDrop<T = ()>(JoinHandle<T>);
 
-impl Drop for AbortOnDrop {
+impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
@@ -742,46 +743,78 @@ async fn cleanup_stale_remote_socket(alias: &str, socket_path: &str) {
         return;
     };
     let args = build_ssh_cleanup_args(alias, &cmd);
-    let result = tokio::time::timeout(
-        SSH_PROBE_TIMEOUT,
-        Command::new("ssh")
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await;
-    match result {
-        Ok(Ok(output)) if output.status.success() => {
-            tracing::info!(
-                host = %alias,
-                socket = %socket_path,
-                "Prepared remote directory and cleared stale SSH Unix socket"
-            );
-        }
-        Ok(Ok(output)) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            tracing::warn!(
-                host = %alias,
-                socket = %socket_path,
-                status = %output.status,
-                stderr = %stderr.trim(),
-                "Remote Unix socket cleanup failed (refusing to delete non-socket or symlink)"
-            );
-        }
-        Ok(Err(error)) => {
+    let mut child = match Command::new("ssh")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
             tracing::warn!(host = %alias, socket = %socket_path, %error, "Failed to spawn SSH socket cleanup");
+            return;
+        }
+    };
+    let stderr_task = child.stderr.take().map(|mut stderr| {
+        AbortOnDrop(tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut buf = Vec::with_capacity(512);
+            let _ = (&mut stderr)
+                .take(MAX_STDERR_LINE_BYTES as u64)
+                .read_to_end(&mut buf)
+                .await;
+            // Drain any remaining stderr so the remote process never blocks on SIGPIPE/EPIPE
+            // while keeping Hub memory strictly bounded.
+            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+            buf
+        }))
+    });
+    let wait_res = tokio::time::timeout(CLEANUP_TIMEOUT, child.wait()).await;
+    let status = match wait_res {
+        Ok(Ok(status)) => status,
+        Ok(Err(error)) => {
+            tracing::warn!(host = %alias, socket = %socket_path, %error, "Failed waiting for SSH socket cleanup");
+            return;
         }
         Err(_) => {
-            tracing::warn!(host = %alias, socket = %socket_path, "Timed out cleaning up stale remote SSH Unix socket");
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            tracing::warn!(host = %alias, socket = %socket_path, timeout_secs = CLEANUP_TIMEOUT.as_secs(), "Timed out cleaning up stale remote SSH Unix socket");
+            return;
         }
+    };
+    let stderr_bytes = if let Some(mut task) = stderr_task {
+        tokio::time::timeout(Duration::from_millis(200), &mut task.0)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if status.success() {
+        tracing::info!(
+            host = %alias,
+            socket = %socket_path,
+            "Verified remote socket directory and cleared stale socket if present"
+        );
+    } else {
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        tracing::warn!(
+            host = %alias,
+            socket = %socket_path,
+            %status,
+            stderr = %truncate_utf8(stderr.trim(), MAX_STDERR_LINE_BYTES),
+            "Remote Unix socket cleanup failed (refusing to delete non-socket or symlink)"
+        );
     }
 }
 
-fn is_forward_bind_failure(stderr_line: &str) -> bool {
+fn is_unix_forward_bind_failure(stderr_line: &str) -> bool {
     let lower = stderr_line.to_ascii_lowercase();
-    lower.contains("remote port forwarding failed")
+    lower.contains("remote port forwarding failed for listen path")
 }
 
 fn next_backoff(uptime: Duration, current_backoff: u64) -> (u64, u64) {
@@ -1021,7 +1054,7 @@ async fn supervise_host(
                             let line = String::from_utf8_lossy(&buf);
                             let trimmed = line.trim_end_matches(['\r', '\n']);
                             if !trimmed.is_empty() {
-                                if is_forward_bind_failure(trimmed) {
+                                if is_unix_forward_bind_failure(trimmed) {
                                     flag.store(true, std::sync::atomic::Ordering::Release);
                                 }
                                 tracing::warn!(
@@ -1088,8 +1121,12 @@ async fn supervise_host(
         // only be used by a single Hub instance.
         if forward_bind_failed.load(std::sync::atomic::Ordering::Acquire) {
             if let RemoteForwardTarget::Socket(socket_path) = &target {
-                cleanup_stale_remote_socket(&alias, socket_path).await;
-                if *shutdown_rx.borrow() {
+                let stopped = tokio::select! {
+                    biased;
+                    _ = wait_for_shutdown(&mut shutdown_rx) => true,
+                    _ = cleanup_stale_remote_socket(&alias, socket_path) => false,
+                };
+                if stopped || *shutdown_rx.borrow() {
                     break;
                 }
             }
@@ -1462,10 +1499,18 @@ mod tests {
         let without_r = build_ssh_args("cluster-a", addr, &RemoteForwardTarget::FromSshConfig);
         assert!(!without_r.iter().any(|a| a == "-R"));
         assert_eq!(&without_r[without_r.len() - 2..], &["--", "cluster-a"]);
-        assert!(is_forward_bind_failure(
+        assert!(is_unix_forward_bind_failure(
             "Error: remote port forwarding failed for listen path /home/me/hub.sock"
         ));
-        assert!(!is_forward_bind_failure("Permission denied (publickey)."));
+        assert!(is_unix_forward_bind_failure(
+            "Warning: remote port forwarding failed for listen path /home/me/hub.sock"
+        ));
+        assert!(!is_unix_forward_bind_failure(
+            "Error: remote port forwarding failed for listen port 28983"
+        ));
+        assert!(!is_unix_forward_bind_failure("Permission denied (publickey)."));
+        assert_eq!(shell_single_quote("/home/o'neil/hub.sock"), "'/home/o'\\''neil/hub.sock'");
+        assert!(CLEANUP_TIMEOUT > Duration::from_secs(CONNECT_TIMEOUT_SECS));
     }
 
     #[test]

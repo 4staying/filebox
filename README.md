@@ -322,8 +322,10 @@ continue to connect normally at the same time — no mode switch is needed:
   - **Private Unix socket (recommended)**:
     `{"host": "my-cluster", "remote_socket": "/home/you/.local/share/filebox/hub.sock"}`
     — no TCP port collisions on shared clusters, absolute path required (≤ 103
-    bytes, no `~`, `..`, or `:`). Only after a forwarding bind failure, the
-    hub runs a one-shot cleanup (`umask 077 && mkdir -p -- '<parent>'`
+    bytes, no `~`, `..`, or `:`). Put it under a private user-owned directory
+    (not `/tmp`) so permissions stay restricted even if `sshd` overrides
+    `StreamLocalBindMask`. Only after a `listen path` forwarding bind failure,
+    the hub runs a one-shot cleanup (`umask 077 && mkdir -p -- '<parent>'`
     and unlinks `<sock>` only if it is a real non-symlink socket) so stale
     half-open `sshd` sockets recover immediately without root or touching
     non-socket files. **Each remote `remote_socket` path must only be used by

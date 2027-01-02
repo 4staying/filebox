@@ -48,7 +48,7 @@ name = "Lab GPU"        # 仅用于网页侧边栏显示，随便起名，无需
 > 仍兼容 TCP `remote_port` / `ssh_tunnel_port`（与 `remote_socket` / `ssh_tunnel_socket` 互斥）。如果 `~/.ssh/config` 里已经写好了 `RemoteForward`，`ssh_hosts` 里也可以简写为 `"my-cluster"`。
 
 - 每个别名必须匹配 `~/.ssh/config`（或其 `Include` 文件）中明确定义的 `Host` 条目（拒绝 `Host *` 泛匹配）。主机地址、用户、端口、密钥、`ProxyJump` 和可选的 `RemoteForward` 均保留在 `~/.ssh/config` 中。
-- **私有 Unix socket（推荐）**：填绝对路径（≤ 103 字节，不支持 `~`、禁止 `..` 和 `:`）。彻底避开共享集群 TCP 端口冲突，且无需 root 就能解决半开断链残留占用：仅当转发绑定失败时，Hub 才会执行 `umask 077 && mkdir -p -- '<parent>'`，并仅在目标是非符号链接的真实 socket 文件时将其 `unlink`（不触碰普通文件或符号链接）。**同一远端 `remote_socket` 路径只能由一个 Hub 实例使用**（清理命令无法区分残留 socket 与另一活跃 Hub 的监听 socket）。
+- **私有 Unix socket（推荐）**：放在用户私有目录下（不要放 `/tmp`）的绝对路径（≤ 103 字节，不支持 `~`、禁止 `..` 和 `:`）。彻底避开共享集群 TCP 端口冲突，且无需 root 就能解决半开断链残留占用：仅当 `listen path` 转发绑定失败时，Hub 才会执行 `umask 077 && mkdir -p -- '<parent>'`，并仅在目标是非符号链接的真实 socket 文件时将其 `unlink`（不触碰普通文件或符号链接）。**同一远端 `remote_socket` 路径只能由一个 Hub 实例使用**（清理命令无法区分残留 socket 与另一活跃 Hub 的监听 socket）。
 - **与 `listen_addr` 彻底解耦（无默认端口）**：必须显式配置 `remote_socket`、`remote_port`，或在 `~/.ssh/config` 里写明 `RemoteForward`；三者都没有时仅告警并跳过该主机。
 - 单机故障隔离：每台机器运行在独立任务中。配置缺失、别名非法/不存在、缺少 `ssh` 或远端不可达时，只会记录警告并跳过或重试该主机，绝不会拖累 Hub、其他 SSH 主机或直连 Agent。
 - 默认使用 `BatchMode=yes`、`ConnectTimeout=15`、`ConnectionAttempts=1`、`ServerAliveInterval=15`、`ServerAliveCountMax=3`、`TCPKeepAlive=no`、`Compression=no`、`ForwardAgent=no`、`PermitLocalCommand=no`、`ControlMaster=no`、`ControlPath=none`、`ControlPersist=no`、`ExitOnForwardFailure=yes`，按 10s–60s 平缓随机退避（10s → 10–20s → 20–40s → 30–60s 无限重试，稳定 30s 重置为 10s），并在 Hub 退出超时时主动终止残留任务。
