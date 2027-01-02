@@ -190,9 +190,9 @@ export function SessionManagerPage({
   const supportsScanTasks = sessionsApi.supportsScanTasks;
   // </FILEBOX_SPECIFIC_CODE>
   // <FILEBOX_SPECIFIC_CODE>
-  const readingDeferRef = useRef(false);
+  const [readerKey, setReaderKey] = useState<string | null>(null);
   const { data, dataUpdatedAt, isSuccess, isLoading, error: listError, refetch } =
-    useSessionsQuery({ deferRef: readingDeferRef });
+    useSessionsQuery({ defer: Boolean(readerKey) });
   // </FILEBOX_SPECIFIC_CODE>
   const sessions = useMemo(() => data ?? [], [data]);
   const { data: settings } = useSettingsQuery();
@@ -224,11 +224,8 @@ export function SessionManagerPage({
   );
   const [groupMode, setGroupMode] = useState<GroupMode>(readGroupMode);
   const [expanded, setExpanded] = useState<Set<string>>(readExpanded);
-  const [readerKey, setReaderKey] = useState<string | null>(null);
   // <FILEBOX_SPECIFIC_CODE>
-  useEffect(() => {
-    readingDeferRef.current = Boolean(readerKey);
-  }, [readerKey]);
+  // readerKey is declared above useSessionsQuery so deferred refreshes flush on close.
   // </FILEBOX_SPECIFIC_CODE>
   // 点了行下方某条摘录打开的：跳到那条消息，而不是最相关的那条
   const [readerJump, setReaderJump] = useState<{
@@ -813,7 +810,7 @@ export function SessionManagerPage({
             <ChevronDown
               aria-hidden="true"
               strokeWidth={2}
-              /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"height": 16, "width": 16, "flexShrink": 0, "color": c.textSecondary}), ...((!open ? {} : {}))})}/* </FILEBOX_SPECIFIC_CODE> */
+              /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({...({"height": 16, "width": 16, "flexShrink": 0, "color": c.textSecondary, "transition": "transform 120ms ease"}), ...(!open ? { transform: "rotate(-90deg)" } : {})})}/* </FILEBOX_SPECIFIC_CODE> */
             />
             <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "overflow": "hidden", "textOverflow": "ellipsis", "whiteSpace": 'nowrap'})}/* </FILEBOX_SPECIFIC_CODE> */>{group.label}</span>
             {fullPath && (
@@ -963,7 +960,7 @@ export function SessionManagerPage({
           appFilter === "all"
             ? undefined
             : t("sessionManager.emptyAppHint", {
-                defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "CC Switch reads session data from {{path}}" /* </FILEBOX_SPECIFIC_CODE> */,
+                defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Filebox reads session data from {{path}}" /* </FILEBOX_SPECIFIC_CODE> */,
                 path: SESSION_SOURCE_PATHS[appFilter][0],
               })
         }
@@ -996,7 +993,7 @@ export function SessionManagerPage({
             >
               {t("sessionManager.helpBody", {
                 defaultValue:
-                  /* <FILEBOX_SPECIFIC_CODE> */ "CC Switch reads the session records each app keeps on this computer. See “Where sessions are stored” in the ⋯ menu. Claude Desktop has no session records of its own." /* </FILEBOX_SPECIFIC_CODE> */,
+                  /* <FILEBOX_SPECIFIC_CODE> */ "Filebox reads the session records each app keeps on this computer. See “Where sessions are stored” in the ⋯ menu. Claude Desktop has no session records of its own." /* </FILEBOX_SPECIFIC_CODE> */,
               })}
             </HelpTip>
           }

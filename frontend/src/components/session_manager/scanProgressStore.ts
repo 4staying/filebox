@@ -226,7 +226,9 @@ export class ScanProgressController {
           this.patch({ indexStatus: idxRes.status });
         }
       }
-      this.patch({ transportError: null });
+      if (this.state.transportError !== null) {
+        this.patch({ transportError: null });
+      }
     } catch (error) {
       if (!controller.signal.aborted && !this.disposed && tickEpoch === this.epoch) {
         this.patch({ transportError: error instanceof Error ? error.message : String(error) });

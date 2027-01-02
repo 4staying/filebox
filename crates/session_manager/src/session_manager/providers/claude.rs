@@ -298,6 +298,14 @@ pub(super) fn scan_session_file(path: &Path) -> std::io::Result<Option<SessionMe
         return Ok(None);
     };
 
+    // <FILEBOX_SPECIFIC_CODE>
+    // Display the first user message in the session list preview instead of the last message.
+    let _ = summary;
+    let summary = first_user_message
+        .as_deref()
+        .map(|text| truncate_summary(text, 160));
+    // </FILEBOX_SPECIFIC_CODE>
+
     // Title priority: custom-title > first user message > AI title > directory basename
     let title = custom_title
         .or(head_custom_title)
@@ -310,8 +318,6 @@ pub(super) fn scan_session_file(path: &Path) -> std::io::Result<Option<SessionMe
                 .and_then(path_basename)
                 .map(|v| v.to_string())
         });
-
-    let summary = summary.map(|text| truncate_summary(&text, 160));
 
     Ok(Some(SessionMeta {
         provider_id: PROVIDER_ID.to_string(),

@@ -49,13 +49,15 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) 
   signal?.addEventListener("abort", done, { once: true });
 });
 
-export function useSessionsQuery(options?: { deferRef?: { readonly current: boolean } }) {
+export function useSessionsQuery(options?: { defer?: boolean; deferRef?: { readonly current: boolean } }) {
   const sessionsApi = useSessionsApi();
   const transport = useSessionTransport();
   const queryClient = useQueryClient();
   const supportsScanTasks = sessionsApi.supportsScanTasks;
   const prevListRevision = useRef<number | null>(null);
   const pendingRefresh = useRef(false);
+  const internalDeferRef = useRef(Boolean(options?.defer));
+  internalDeferRef.current = Boolean(options?.defer ?? options?.deferRef?.current);
 
   useEffect(() => {
     if (!supportsScanTasks) return;
@@ -67,7 +69,7 @@ export function useSessionsQuery(options?: { deferRef?: { readonly current: bool
         prevListRevision.current = next;
         // While a session is open, do not reshuffle or replace the underlying
         // list; merge once when the reader closes instead (plan 12.1 / 12.2).
-        if (options?.deferRef?.current) {
+        if (internalDeferRef.current || options?.deferRef?.current) {
           pendingRefresh.current = true;
           return;
         }
@@ -78,7 +80,7 @@ export function useSessionsQuery(options?: { deferRef?: { readonly current: bool
 
   // Runs after every render; flushes deferred scan merges once the reader closes.
   useEffect(() => {
-    if (options?.deferRef?.current || !pendingRefresh.current) return;
+    if (internalDeferRef.current || options?.deferRef?.current || !pendingRefresh.current) return;
     pendingRefresh.current = false;
     void queryClient.invalidateQueries({ queryKey: ["sessions"] });
   });

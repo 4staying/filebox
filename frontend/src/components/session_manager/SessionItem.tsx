@@ -235,10 +235,12 @@ export function SessionItem({
             ) : (
               lastText && (
                 <span /* <FILEBOX_SPECIFIC_CODE> */style={mergeStyles({"minWidth": 0, "overflow": 'hidden', "textOverflow": 'ellipsis', "whiteSpace": 'nowrap'})}/* </FILEBOX_SPECIFIC_CODE> */>
-                  {t("sessionManager.lastPrefix", {
-                    defaultValue: /* <FILEBOX_SPECIFIC_CODE> */ "Last: {{text}}" /* </FILEBOX_SPECIFIC_CODE> */,
+                  {/* <FILEBOX_SPECIFIC_CODE> */}
+                  {t("sessionManager.firstPrefix", {
+                    defaultValue: "First: {{text}}",
                     text: lastText,
                   })}
+                  {/* </FILEBOX_SPECIFIC_CODE> */}
                 </span>
               )
             )}

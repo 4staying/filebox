@@ -2085,6 +2085,71 @@ fn parse_session_lines(
         }
     }
 
+    // <FILEBOX_SPECIFIC_CODE>
+    // Also read past HEAD_LINES when metadata or first_user_message was preceded by preamble
+    // (bounded to keep list scans fast; compressed files keep the single HEAD_LINES read).
+    if first_user_message.is_none()
+        && head.len() == HEAD_LINES
+        && !codex_rollout_file::is_compressed(path)
+    {
+        use std::io::Read;
+        if let Ok(file) = File::open(path) {
+            let reader = BufReader::new(file.take(512 * 1024));
+            for line in reader.lines().skip(HEAD_LINES).take(70).flatten() {
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if created_at.is_none() {
+                    created_at = value.get("timestamp").and_then(parse_timestamp_to_ms);
+                }
+                if value.get("type").and_then(Value::as_str) == Some("session_meta") {
+                    if let Some(payload) = value.get("payload") {
+                        if is_subagent_source(payload.get("source")) {
+                            return None;
+                        }
+                        if session_id.is_none() {
+                            session_id = payload
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .map(|s| s.to_string());
+                        }
+                        if project_dir.is_none() {
+                            project_dir = payload
+                                .get("cwd")
+                                .and_then(Value::as_str)
+                                .map(|s| s.to_string());
+                        }
+                        if let Some(ts) = payload.get("timestamp").and_then(parse_timestamp_to_ms) {
+                            created_at.get_or_insert(ts);
+                        }
+                    }
+                }
+                if first_user_message.is_none()
+                    && value.get("type").and_then(Value::as_str) == Some("response_item")
+                {
+                    if let Some(payload) = value.get("payload") {
+                        if payload.get("type").and_then(Value::as_str) == Some("message")
+                            && payload.get("role").and_then(Value::as_str) == Some("user")
+                        {
+                            let text = payload.get("content").map(extract_text).unwrap_or_default();
+                            if let Some(title) = title_candidate_from_user_message(&text) {
+                                first_user_message = Some(title);
+                            }
+                        }
+                    }
+                }
+                if session_id.is_some()
+                    && project_dir.is_some()
+                    && created_at.is_some()
+                    && first_user_message.is_some()
+                {
+                    break;
+                }
+            }
+        }
+    }
+    // </FILEBOX_SPECIFIC_CODE>
+
     // Extract last_active_at and summary from tail lines (reverse order)
     let mut last_active_at: Option<i64> = None;
     let mut summary: Option<String> = None;
@@ -2116,6 +2181,14 @@ fn parse_session_lines(
     let session_id = session_id.or_else(|| infer_session_id_from_filename(path));
     let session_id = session_id?;
 
+    // <FILEBOX_SPECIFIC_CODE>
+    // Display the first user message in the session list preview instead of the last message.
+    let _ = summary;
+    let summary = first_user_message
+        .as_deref()
+        .map(|text| truncate_summary(text, 160));
+    // </FILEBOX_SPECIFIC_CODE>
+
     let title = thread_titles
         .get(&session_id)
         .map(|t| truncate_summary(t, TITLE_MAX_CHARS))
@@ -2126,8 +2199,6 @@ fn parse_session_lines(
                 .and_then(path_basename)
                 .map(|v| v.to_string())
         });
-
-    let summary = summary.map(|text| truncate_summary(&text, 160));
 
     Some(SessionMeta {
         provider_id: PROVIDER_ID.to_string(),
@@ -2154,6 +2225,11 @@ fn title_candidate_from_user_message(text: &str) -> Option<String> {
     if trimmed.is_empty()
         || trimmed.starts_with("# AGENTS.md")
         || trimmed.starts_with("<environment_context>")
+        /* <FILEBOX_SPECIFIC_CODE> */
+        || INJECTED_USER_PREFIXES
+            .iter()
+            .any(|prefix| trimmed.starts_with(prefix))
+        /* </FILEBOX_SPECIFIC_CODE> */
     {
         return None;
     }

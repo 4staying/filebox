@@ -21,7 +21,8 @@ use crate::sync_utils::MutexExt;
 pub type FingerprintMap = HashMap<(String, String), (u64, Option<i64>, crate::session_manager::SessionMeta)>;
 
 /// Parser format generation (tracks upstream version). Bump when cached metadata semantics change.
-pub const PARSE_VERSION: i64 = 40067;
+/// 40068: summary now stores the first user message instead of the last message.
+pub const PARSE_VERSION: i64 = 40068;
 const CATALOG_SCHEMA_VERSION: i64 = 1;
 pub const DEFAULT_MIRROR_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 
@@ -88,13 +89,18 @@ struct Mirror {
 impl Mirror {
     fn insert(&mut self, meta: SessionMeta, generation: u64, budget: usize) {
         let pk = primary_key(&meta);
+        let existed = self.by_id.contains_key(&pk);
+        if !self.complete && !existed {
+            // Already over budget once: never grow the mirror beyond the bounded subset.
+            return;
+        }
         if let Some(old) = self.by_id.remove(&pk) {
             self.ordered.remove(&sort_key(&old));
             self.gens.remove(&pk);
             self.approx_bytes = self.approx_bytes.saturating_sub(row_overhead(&old));
         }
         let bytes = row_overhead(&meta);
-        if self.complete && self.approx_bytes.saturating_add(bytes) > budget {
+        if self.approx_bytes.saturating_add(bytes) > budget {
             // Budget exhausted: mirror holds a bounded subset; SQL fallback serves exact pages.
             self.complete = false;
             return;
