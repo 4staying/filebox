@@ -49,6 +49,28 @@ impl LinkTiming {
             Self::Extreme => 8 * 1024,
         }
     }
+
+    /// Elapsed time window during which receiving a `WindowUpdate` batch
+    /// triggers doubling the per-stream BDP window (1 MiB -> 2 MiB -> 4 MiB).
+    /// Scaling with RTT prevents high-latency links (e.g. 2000ms RTT) from
+    /// staying permanently pinned at 1 MiB (512 KB/s).
+    pub fn window_grow_interval(self) -> Duration {
+        match self {
+            Self::Normal => Duration::from_millis(500),
+            Self::Slow => Duration::from_secs(3),
+            Self::Extreme => Duration::from_secs(10),
+        }
+    }
+
+    /// Denominator of `target_window` consumed before emitting a
+    /// `WindowUpdate`. Reporting at 25% on slow/extreme links returns credit
+    /// earlier so the sender keeps the high-RTT pipe filled without stalls.
+    pub fn window_update_divisor(self) -> usize {
+        match self {
+            Self::Normal => 2,
+            Self::Slow | Self::Extreme => 4,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -65,6 +87,11 @@ mod tests {
             assert!(timing.hub_idle() <= Duration::from_secs(240));
             assert!(timing.lane_open() > Duration::from_millis(5 * ms));
             assert!(timing.chunk_bytes() > crate::tunnel_mux::MUX_INTERACTIVE_THRESHOLD);
+            assert!(timing.window_grow_interval() >= Duration::from_millis(500));
+            assert!(matches!(timing.window_update_divisor(), 2 | 4));
         }
+        assert!(LinkTiming::Slow.window_grow_interval() > Duration::from_millis(2000));
+        assert_eq!(LinkTiming::Slow.window_update_divisor(), 4);
+        assert_eq!(LinkTiming::Normal.window_update_divisor(), 2);
     }
 }

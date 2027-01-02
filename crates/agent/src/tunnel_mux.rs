@@ -695,6 +695,7 @@ async fn run_stream<R, W>(
     let tx_outbound = outbound.clone();
     let tx_cancelled = cancelled.clone();
     let tx_window_notify = send_window_notify.clone();
+    let rx_quality = quality.clone();
     let to_hub = async move {
         let mut buf = vec![0u8; tunnel_mux::MUX_MAX_DATA_CHUNK];
         let mut compressor = AdaptiveCompressor::new(compression);
@@ -782,9 +783,10 @@ async fn run_stream<R, W>(
                     }
 
                     consumed_since_update += wire_charge;
-                    if consumed_since_update >= target_window / 2 {
+                    let link = rx_quality.current();
+                    if consumed_since_update >= target_window / link.window_update_divisor() {
                         let mut increment = consumed_since_update;
-                        if window_started.elapsed() < Duration::from_millis(500)
+                        if window_started.elapsed() < link.window_grow_interval()
                             && target_window < MUX_MAX_WINDOW as usize
                         {
                             let next_window = (target_window * 2).min(MUX_MAX_WINDOW as usize);

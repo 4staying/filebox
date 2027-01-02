@@ -820,9 +820,10 @@ impl AsyncRead for MuxStream {
                     this.received_any_data.store(true, Ordering::Release);
                     let wire_len = raw_frame.len().saturating_sub(MUX_HEADER_LEN);
                     this.consumed_since_update += wire_len;
-                    if this.consumed_since_update >= this.target_window / 2 {
+                    let link = this.lane.quality.current();
+                    if this.consumed_since_update >= this.target_window / link.window_update_divisor() {
                         let mut increment = this.consumed_since_update;
-                        if this.window_started.elapsed() < Duration::from_millis(500)
+                        if this.window_started.elapsed() < link.window_grow_interval()
                             && this.target_window < MUX_MAX_WINDOW as usize
                         {
                             let next_window = (this.target_window * 2).min(MUX_MAX_WINDOW as usize);
